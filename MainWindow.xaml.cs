@@ -48,6 +48,9 @@ public partial class MainWindow : Window
 
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WM_MOUSEACTIVATE = 0x0021;
+    private const int MA_NOACTIVATE = 3;
+    private bool _overlayHookAttached;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -70,6 +73,29 @@ public partial class MainWindow : Window
         {
             SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_NOACTIVATE);
         }
+
+        if (!_overlayHookAttached)
+        {
+            _overlayHookAttached = true;
+            System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.AddHook(OverlayWndProc);
+            fg.Activated += (_, _) =>
+            {
+                if (_isPlayerActive && IsVisible)
+                {
+                    Dispatcher.BeginInvoke(() => Activate());
+                }
+            };
+        }
+    }
+
+    private IntPtr OverlayWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_MOUSEACTIVATE)
+        {
+            handled = true;
+            return (IntPtr)MA_NOACTIVATE;
+        }
+        return IntPtr.Zero;
     }
 
     private LibVLC? _libVlc;

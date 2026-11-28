@@ -460,7 +460,7 @@
 
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="PlayPauseBtn"
-                                    Width="106"
+                                    MinWidth="112"
                                     Style="{StaticResource PrimaryButtonStyle}"
                                     Margin="0,0,8,0"
                                     Click="OnPlayPauseClick">

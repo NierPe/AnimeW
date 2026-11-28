@@ -1245,6 +1245,9 @@
 
   function renderCatalogView() {
     renderContinueWatching();
+    if (el.genreSelect) {
+      el.genreSelect.classList.toggle("hidden", state.activeNav === "nsfw");
+    }
 
     const filtered = getFilteredAndSortedItems();
 
@@ -1768,14 +1771,23 @@
       el.loadMoreBtn.disabled = true;
       el.loadMoreBtn.textContent = "Cargando...";
       try {
-        const sourceUrl = (state.config.lastSourceUrl || "").trim();
+        const isNsfwMode = state.activeNav === "nsfw";
         const saved = state.config.savedSources || [];
+        const poolSources = isNsfwMode
+          ? saved.filter((s) => isAdultSourceUrl(s.url))
+          : saved.filter((s) => !isAdultSourceUrl(s.url));
+        let sourceUrl = (state.config.lastSourceUrl || "").trim();
+        if (isNsfwMode && !isAdultSourceUrl(sourceUrl)) {
+          sourceUrl = poolSources[0]?.url || "";
+        } else if (!isNsfwMode && isAdultSourceUrl(sourceUrl)) {
+          sourceUrl = poolSources[0]?.url || "";
+        }
         const singleSourceUrl = sourceUrl.toLowerCase() === "all"
-          ? (saved[0]?.url || sourceUrl)
+          ? (poolSources[0]?.url || sourceUrl)
           : sourceUrl;
         const queryText = state.currentSearchText.trim();
         const genreSlug = (state.activeGenre || "").trim();
-        const effectiveUrl = (queryText || genreSlug) && saved.length > 1 ? "all" : singleSourceUrl;
+        const effectiveUrl = (queryText || genreSlug) && poolSources.length > 1 ? "all" : singleSourceUrl;
 
         state.currentPage += 1;
         const data = await api("/api/catalog/fetch", {
