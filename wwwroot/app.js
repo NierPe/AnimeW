@@ -324,7 +324,10 @@
   // =========================================================
   async function deleteDownloadedFile(fileName) {
     try {
-      await api(`/api/downloads?fileName=${encodeURIComponent(fileName)}`, { method: "DELETE" });
+      await api("/api/downloads/delete", {
+        method: "POST",
+        body: JSON.stringify({ fileName })
+      });
       await refreshDownloads();
     } catch (err) {
       showAlert("No se pudo eliminar la descarga: " + err.message);

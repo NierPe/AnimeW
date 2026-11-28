@@ -989,7 +989,9 @@ body {
   border: none;
   color: #fb7185;
   cursor: pointer;
-  padding: 0 2px;
+  padding: 3px 4px;
+  min-width: 22px;
+  min-height: 22px;
   display: inline-flex;
   align-items: center;
   justify-content: center;

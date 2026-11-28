@@ -212,6 +212,38 @@ public sealed class LocalApiServer : IAsyncDisposable
             return Results.Json(new { ok = true });
         });
 
+        app.MapPost("/api/downloads/delete", async (PlayOfflineRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.FileName))
+                return Results.BadRequest(new { error = "Nombre de archivo requerido." });
+
+            var safeName = Path.GetFileName(Uri.UnescapeDataString(req.FileName));
+            var fullPath = Path.Combine(Store.DownloadsDirectory, safeName);
+
+            if (string.Equals(Streamer.ActiveFileFullPath, fullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                await Streamer.StopSessionAsync();
+            }
+
+            if (File.Exists(fullPath))
+            {
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        File.Delete(fullPath);
+                        break;
+                    }
+                    catch (IOException) when (attempt < 4)
+                    {
+                        await Task.Delay(200);
+                    }
+                }
+            }
+
+            return Results.Json(new { ok = true, exists = File.Exists(fullPath) });
+        });
+
         app.MapDelete("/api/downloads", async (string? fileName) =>
         {
             if (string.IsNullOrWhiteSpace(fileName))
