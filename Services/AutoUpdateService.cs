@@ -10,7 +10,7 @@ namespace AnimeW.Services;
 
 public sealed partial class AutoUpdateService
 {
-    public const string CurrentVersion = "0.1";
+    public const string CurrentVersion = "1.0";
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
@@ -84,84 +84,83 @@ public sealed partial class AutoUpdateService
 
     private async Task<UpdateCandidate?> FindLatestGitHubUpdateAsync(string owner, string repo, CancellationToken ct)
     {
-        var apiUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases?per_page=15";
-        using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
-        req.Headers.UserAgent.ParseAdd("AnimeW-Updater/1.0");
-        req.Headers.Accept.ParseAdd("application/vnd.github+json");
+        var latestPageUrl = $"https://github.com/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/latest";
+        using var req = new HttpRequestMessage(HttpMethod.Get, latestPageUrl);
+        req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
 
-        using var resp = await _http.SendAsync(req, ct);
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return null;
         }
         resp.EnsureSuccessStatusCode();
-        var json = await resp.Content.ReadAsStringAsync(ct);
 
-        using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+        var finalUri = resp.RequestMessage?.RequestUri?.AbsolutePath ?? string.Empty;
+        var tagMarker = "/releases/tag/";
+        var tagIdx = finalUri.IndexOf(tagMarker, StringComparison.OrdinalIgnoreCase);
+        if (tagIdx < 0)
         {
             return null;
         }
 
-        var currentParsed = ParseSemVer(CurrentVersion);
-        UpdateCandidate? bestRelease = null;
-
-        foreach (var rel in doc.RootElement.EnumerateArray())
+        var rawTag = Uri.UnescapeDataString(finalUri[(tagIdx + tagMarker.Length)..].Trim('/'));
+        if (string.IsNullOrWhiteSpace(rawTag))
         {
-            if (rel.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True)
+            return null;
+        }
+
+        var assetsUrl = $"https://github.com/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/expanded_assets/{Uri.EscapeDataString(rawTag)}";
+        using var assetsReq = new HttpRequestMessage(HttpMethod.Get, assetsUrl);
+        assetsReq.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
+
+        using var assetsResp = await _http.SendAsync(assetsReq, HttpCompletionOption.ResponseContentRead, ct);
+        assetsResp.EnsureSuccessStatusCode();
+        var assetsHtml = await assetsResp.Content.ReadAsStringAsync(ct);
+
+        var currentParsed = ParseSemVer(CurrentVersion);
+        var tagVer = ParseSemVer(rawTag);
+
+        string? bestName = null;
+        string? bestUrl = null;
+        var bestPriority = -1;
+        var bestVer = new Version(0, 0);
+
+        foreach (Match m in GitHubAssetHrefRegex().Matches(assetsHtml))
+        {
+            var href = m.Groups[1].Value;
+            var fileName = Uri.UnescapeDataString(Path.GetFileName(href));
+            if (string.IsNullOrWhiteSpace(fileName)) continue;
+
+            var ext = Path.GetExtension(fileName);
+            int priority = -1;
+            if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = 3;
+            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && fileName.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = 2;
+            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)) priority = 1;
+            if (priority < 0) continue;
+
+            var fileVer = ParseSemVer(fileName);
+            var effectiveVer = fileVer > tagVer ? fileVer : tagVer;
+
+            if (priority > bestPriority || (priority == bestPriority && effectiveVer > bestVer))
             {
-                continue;
-            }
-
-            var tagName = rel.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
-            var candidateVer = ParseSemVer(tagName);
-            if (candidateVer <= currentParsed)
-            {
-                continue;
-            }
-
-            if (!rel.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
-            {
-                continue;
-            }
-
-            string? bestName = null;
-            string? bestUrl = null;
-            var bestPriority = -1;
-
-            foreach (var asset in assetsEl.EnumerateArray())
-            {
-                var name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
-                var dlUrl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() ?? "" : "";
-                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dlUrl)) continue;
-
-                var ext = Path.GetExtension(name);
-                int priority = -1;
-                if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = 3;
-                else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && name.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = 2;
-                else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)) priority = 1;
-
-                if (priority > bestPriority)
-                {
-                    bestPriority = priority;
-                    bestName = name;
-                    bestUrl = dlUrl;
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(bestName) || string.IsNullOrWhiteSpace(bestUrl))
-            {
-                continue;
-            }
-
-            if (bestRelease is null || candidateVer > bestRelease.ParsedVersion)
-            {
-                var cleanVer = candidateVer.ToString();
-                bestRelease = new UpdateCandidate(bestName, cleanVer, candidateVer, bestUrl);
+                bestPriority = priority;
+                bestName = fileName;
+                bestUrl = $"https://github.com{href}";
+                bestVer = effectiveVer;
             }
         }
 
-        return bestRelease;
+        if (string.IsNullOrWhiteSpace(bestName) || string.IsNullOrWhiteSpace(bestUrl))
+        {
+            return null;
+        }
+
+        if (bestVer <= currentParsed)
+        {
+            return null;
+        }
+
+        return new UpdateCandidate(bestName, bestVer.ToString(), bestVer, bestUrl);
     }
 
     private async Task DownloadAndApplyUpdateAsync(UpdateCandidate candidate, CancellationToken ct)
@@ -275,4 +274,7 @@ public sealed partial class AutoUpdateService
 
     [GeneratedRegex(@"(\d+(?:\.\d+)+)")]
     private static partial Regex SemVerDigitsRegex();
+
+    [GeneratedRegex(@"href=""(/[^""]+/releases/download/[^""]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex GitHubAssetHrefRegex();
 }
