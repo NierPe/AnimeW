@@ -32,6 +32,12 @@
           </span>
           <span class="rail-label">Descargas</span>
         </button>
+        <button type="button" class="rail-btn" data-nav="nsfw" title="Contenido +18">
+          <span class="rail-icon">
+            <span style="font-size: 12px; font-weight: 800; color: #f47521; letter-spacing: -0.5px;">+18</span>
+          </span>
+          <span class="rail-label">Contenido +18</span>
+        </button>
       </nav>
 
       <div class="rail-bottom">
@@ -151,6 +157,24 @@
             </div>
           </div>
           <div id="downloadsGrid" class="poster-wall-grid"></div>
+        </section>
+
+        <!-- Vista Contenido +18 (TioHentai) -->
+        <section id="nsfwSection" class="catalog-section hidden">
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2>🔞 Contenido +18</h2>
+              <span id="nsfwCountBadge" class="count-badge">0 series</span>
+            </div>
+            <div class="toolbar-right">
+              <button type="button" id="nsfwLoadMoreBtn" class="btn btn-secondary btn-sm hidden">Ver más</button>
+            </div>
+          </div>
+          <div id="nsfwEmptyMsg" class="empty-card compact hidden" style="margin: 24px auto;">
+            <h2>Sin fuente +18 configurada</h2>
+            <p>Agrega <strong>https://tiohentai.com/</strong> en ⚙ Opciones para ver el contenido +18 aquí.</p>
+          </div>
+          <div id="nsfwGrid" class="poster-wall-grid"></div>
         </section>
 
         <!-- Vista Principal Catálogo / Board -->

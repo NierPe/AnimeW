@@ -14,6 +14,8 @@
     activeNav: "board", // board | series | library
     catalog: null,
     items: [],
+    nsfwItems: [],
+    nsfwPage: 1,
     downloads: [],
     activeQualityFilter: "all",
     activeGenre: "",
@@ -56,6 +58,11 @@
     downloadsSection: document.getElementById("downloadsSection"),
     downloadsCountBadge: document.getElementById("downloadsCountBadge"),
     downloadsGrid: document.getElementById("downloadsGrid"),
+    nsfwSection: document.getElementById("nsfwSection"),
+    nsfwCountBadge: document.getElementById("nsfwCountBadge"),
+    nsfwGrid: document.getElementById("nsfwGrid"),
+    nsfwEmptyMsg: document.getElementById("nsfwEmptyMsg"),
+    nsfwLoadMoreBtn: document.getElementById("nsfwLoadMoreBtn"),
 
     catalogSection: document.getElementById("catalogSection"),
     continueWatchingSection: document.getElementById("continueWatchingSection"),
@@ -210,34 +217,46 @@
     return `linear-gradient(135deg, hsla(${h1}, 68%, 27%, 0.95), hsla(${h2}, 72%, 14%, 0.98))`;
   }
 
+  function isAdultSourceUrl(url) {
+    return /tiohentai/i.test(url || "");
+  }
+
+  function isAdultItem(item) {
+    if (!item) return false;
+    return /tiohentai/i.test(`${item.releaseGroup || ""} ${item.category || ""} ${item.webStreamPageUrl || ""}`);
+  }
+
   function switchNavigation(navName) {
     state.activeNav = navName;
     for (const b of el.railBtns) {
       b.classList.toggle("active", b.dataset.nav === navName);
     }
 
+    el.catalogSection.classList.add("hidden");
+    el.librarySection.classList.add("hidden");
+    if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
+    if (el.nsfwSection) el.nsfwSection.classList.add("hidden");
+    el.emptyState.classList.add("hidden");
+    el.noResultsState.classList.add("hidden");
+
     if (navName === "library") {
-      el.catalogSection.classList.add("hidden");
-      if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
-      el.emptyState.classList.add("hidden");
-      el.noResultsState.classList.add("hidden");
       renderLibraryView();
       el.librarySection.classList.remove("hidden");
       return;
     }
 
     if (navName === "downloads") {
-      el.catalogSection.classList.add("hidden");
-      el.librarySection.classList.add("hidden");
-      el.emptyState.classList.add("hidden");
-      el.noResultsState.classList.add("hidden");
       renderDownloadsView();
       if (el.downloadsSection) el.downloadsSection.classList.remove("hidden");
       return;
     }
 
-    el.librarySection.classList.add("hidden");
-    if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
+    if (navName === "nsfw") {
+      if (el.nsfwSection) el.nsfwSection.classList.remove("hidden");
+      fetchAndRenderNsfwCatalog();
+      return;
+    }
+
     if (state.items.length > 0) {
       el.catalogSection.classList.remove("hidden");
       renderCatalogView();
@@ -1038,10 +1057,16 @@
   }
 
   async function fetchAndRenderCatalog() {
-    const sourceUrl = (state.config.lastSourceUrl || "").trim();
+    const saved = state.config.savedSources || [];
+    let sourceUrl = (state.config.lastSourceUrl || "").trim();
+    if (isAdultSourceUrl(sourceUrl)) {
+      const sfw = saved.find((s) => !isAdultSourceUrl(s.url));
+      sourceUrl = sfw ? sfw.url : "";
+    }
     if (!sourceUrl) {
       el.catalogSection.classList.add("hidden");
       el.librarySection.classList.add("hidden");
+      if (el.nsfwSection) el.nsfwSection.classList.add("hidden");
       el.noResultsState.classList.add("hidden");
       el.loadingState.classList.add("hidden");
       el.emptyState.classList.remove("hidden");
@@ -1075,11 +1100,11 @@
 
     try {
       const remoteSort = state.sortBy === "seeders" ? "seeders" : "recent";
-      const saved = state.config.savedSources || [];
+      const sfwSaved = saved.filter((s) => !isAdultSourceUrl(s.url));
       const singleSourceUrl = sourceUrl.toLowerCase() === "all"
-        ? (saved[0]?.url || sourceUrl)
+        ? (sfwSaved[0]?.url || sourceUrl)
         : sourceUrl;
-      const effectiveUrl = (queryText || genreSlug) && saved.length > 1 ? "all" : singleSourceUrl;
+      const effectiveUrl = (queryText || genreSlug) && sfwSaved.length > 1 ? "all" : singleSourceUrl;
 
       const data = await api("/api/catalog/fetch", {
         method: "POST",
@@ -1157,7 +1182,7 @@
   }
 
   function getFilteredAndSortedItems() {
-    let list = [...state.items];
+    let list = state.items.filter((item) => !isAdultItem(item));
 
     if (state.activeQualityFilter === "recent") {
       list = list.filter((item) => item.isRecent);
@@ -1195,6 +1220,151 @@
     }
 
     return list;
+  }
+
+  async function fetchAndRenderNsfwCatalog(append = false) {
+    if (!el.nsfwGrid) return;
+    const saved = state.config.savedSources || [];
+    const adultSource = saved.find((s) => isAdultSourceUrl(s.url))
+      || (isAdultSourceUrl(state.config.lastSourceUrl) ? { url: state.config.lastSourceUrl } : null);
+
+    if (!adultSource) {
+      if (el.nsfwEmptyMsg) el.nsfwEmptyMsg.classList.remove("hidden");
+      if (el.nsfwLoadMoreBtn) el.nsfwLoadMoreBtn.classList.add("hidden");
+      el.nsfwGrid.innerHTML = "";
+      if (el.nsfwCountBadge) el.nsfwCountBadge.textContent = "0 series";
+      return;
+    }
+
+    if (el.nsfwEmptyMsg) el.nsfwEmptyMsg.classList.add("hidden");
+    if (!append) {
+      state.nsfwPage = 1;
+      state.nsfwItems = [];
+      el.nsfwGrid.innerHTML = "<div style='color:#94a3b8;padding:16px;'>Cargando contenido +18...</div>";
+    } else {
+      state.nsfwPage += 1;
+      if (el.nsfwLoadMoreBtn) {
+        el.nsfwLoadMoreBtn.disabled = true;
+        el.nsfwLoadMoreBtn.textContent = "Cargando...";
+      }
+    }
+
+    try {
+      const data = await api("/api/catalog/fetch", {
+        method: "POST",
+        body: JSON.stringify({
+          url: adultSource.url,
+          query: state.currentSearchText.trim() || null,
+          page: state.nsfwPage,
+          forceLightweight: false,
+          sortMode: "recent"
+        })
+      });
+
+      const incoming = data.items || [];
+      if (append) {
+        const seen = new Set(state.nsfwItems.map((x) => (x.animeTitle || x.title).toLowerCase()));
+        for (const it of incoming) {
+          const k = (it.animeTitle || it.title).toLowerCase();
+          if (!seen.has(k)) {
+            seen.add(k);
+            state.nsfwItems.push(it);
+          }
+        }
+      } else {
+        state.nsfwItems = incoming;
+      }
+
+      renderNsfwView();
+    } catch (err) {
+      showAlert(err.message);
+      el.nsfwGrid.innerHTML = "";
+    } finally {
+      if (el.nsfwLoadMoreBtn) {
+        el.nsfwLoadMoreBtn.disabled = false;
+        el.nsfwLoadMoreBtn.textContent = "Ver más";
+      }
+    }
+  }
+
+  function renderNsfwView() {
+    if (!el.nsfwGrid) return;
+    const groups = new Map();
+    for (const item of state.nsfwItems) {
+      const key = (item.animeTitle || item.title).toLowerCase();
+      if (!groups.has(key)) {
+        groups.set(key, { lead: item, count: 1 });
+      } else {
+        groups.get(key).count++;
+      }
+    }
+
+    const allGroups = Array.from(groups.values());
+    if (el.nsfwCountBadge) el.nsfwCountBadge.textContent = `${allGroups.length} series`;
+    if (el.nsfwLoadMoreBtn) el.nsfwLoadMoreBtn.classList.toggle("hidden", allGroups.length === 0);
+
+    el.nsfwGrid.innerHTML = "";
+    for (const { lead, count } of allGroups) {
+      const card = document.createElement("div");
+      card.className = "stremio-poster-card";
+
+      const wrap = document.createElement("div");
+      wrap.className = "stremio-poster-wrap";
+      wrap.style.background = gradientForTitle(lead.animeTitle || lead.title);
+
+      if (lead.coverImageUrl) {
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.src = resolveSafeCoverUrl(lead.coverImageUrl);
+        img.addEventListener("error", () => img.remove());
+        wrap.appendChild(img);
+      }
+
+      const cnt = document.createElement("span");
+      cnt.className = "poster-streams-count";
+      cnt.textContent = `${count} ep${count === 1 ? "" : "s"}`;
+      wrap.appendChild(cnt);
+
+      const foot = document.createElement("div");
+      foot.className = "stremio-poster-footer";
+      const nm = document.createElement("div");
+      nm.className = `stremio-poster-name ${fontClassForTitle(lead.animeTitle || lead.title)}`;
+      nm.textContent = lead.animeTitle || lead.title;
+
+      const sb = document.createElement("div");
+      sb.className = "stremio-poster-sub";
+      sb.textContent = lead.episodeTag ? `${lead.episodeTag} · ${lead.publishedDisplay}` : lead.publishedDisplay;
+
+      const posterActions = document.createElement("div");
+      posterActions.className = "card-actions";
+      posterActions.style.marginTop = "6px";
+      posterActions.style.gap = "5px";
+
+      const quickPlayBtn = document.createElement("button");
+      quickPlayBtn.type = "button";
+      quickPlayBtn.className = "btn btn-cr-play btn-xs";
+      quickPlayBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>Ver</span>`;
+      quickPlayBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        startStreamingItem(lead);
+      });
+
+      const quickInfoBtn = document.createElement("button");
+      quickInfoBtn.type = "button";
+      quickInfoBtn.className = "btn btn-secondary btn-xs";
+      quickInfoBtn.title = "Ver todos los episodios";
+      quickInfoBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="0.8" fill="#93c5fd"/></svg>`;
+      quickInfoBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openAllEpisodesForAnime(lead);
+      });
+
+      posterActions.append(quickPlayBtn, quickInfoBtn);
+      foot.append(nm, sb, posterActions);
+      card.append(wrap, foot);
+      card.addEventListener("click", () => openAllEpisodesForAnime(lead));
+      el.nsfwGrid.appendChild(card);
+    }
   }
 
   function renderCatalogView() {
@@ -1622,7 +1792,8 @@
     e.preventDefault();
     el.mainSearchInput.blur();
     state.currentSearchText = el.mainSearchInput.value.trim();
-    if (state.activeNav === "library") switchNavigation("board");
+    if (state.activeNav === "nsfw") fetchAndRenderNsfwCatalog(false);
+    else if (state.activeNav === "library" || state.activeNav === "downloads") switchNavigation("board");
     else fetchAndRenderCatalog();
   });
 
@@ -1790,6 +1961,10 @@
     if (e.target === el.settingsModal) closeSettingsModal();
   });
 
+  if (el.nsfwLoadMoreBtn) {
+    el.nsfwLoadMoreBtn.addEventListener("click", () => fetchAndRenderNsfwCatalog(true));
+  }
+
   el.settingsSourceForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const url = el.settingsUrlInput.value.trim();
@@ -1802,7 +1977,12 @@
     });
 
     closeSettingsModal();
-    await fetchAndRenderCatalog();
+    if (isAdultSourceUrl(url)) {
+      switchNavigation("nsfw");
+    } else {
+      switchNavigation("board");
+      await fetchAndRenderCatalog();
+    }
   });
 
   el.engineSettingsForm.addEventListener("submit", async (e) => {
