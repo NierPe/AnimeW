@@ -495,6 +495,7 @@ public partial class MainWindow : Window
                     newInput.Dispose();
                     return;
                 }
+                _mediaPlayer.Mute = false;
                 _mediaPlayer.Play(newMedia);
                 oldMedia?.Dispose();
                 oldInput?.Dispose();
@@ -543,6 +544,7 @@ public partial class MainWindow : Window
                     newMedia.Dispose();
                     return;
                 }
+                _mediaPlayer.Mute = false;
                 _mediaPlayer.Play(newMedia);
                 oldMedia?.Dispose();
                 oldInput?.Dispose();
@@ -840,17 +842,21 @@ public partial class MainWindow : Window
         });
     }
 
-    private void OnPlayPauseClick(object sender, RoutedEventArgs e)
+    private void OnPlayPauseClick(object sender, RoutedEventArgs e) => TogglePlayPause();
+
+    private void TogglePlayPause()
     {
         if (_mediaPlayer is null) return;
         var willPlay = !_mediaPlayer.IsPlaying;
         if (willPlay)
         {
             _mediaPlayer.Play();
+            _mediaPlayer.Mute = false;
         }
         else
         {
-            _mediaPlayer.Pause();
+            _mediaPlayer.Mute = true;
+            _mediaPlayer.SetPause(true);
         }
         TriggerCenterPlayPauseEffect(willPlay);
     }
@@ -1022,16 +1028,7 @@ public partial class MainWindow : Window
 
         if (e.ClickCount == 1 && _mediaPlayer is not null)
         {
-            var willPlay = !_mediaPlayer.IsPlaying;
-            if (willPlay)
-            {
-                _mediaPlayer.Play();
-            }
-            else
-            {
-                _mediaPlayer.Pause();
-            }
-            TriggerCenterPlayPauseEffect(willPlay);
+            TogglePlayPause();
             Focus();
             Keyboard.Focus(NativePlayerRoot);
             e.Handled = true;
