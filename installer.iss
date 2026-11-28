@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E7E9C4B-5A2F-4D3E-9B1A-2C6F8E4A9D10}
 AppName=AnimeW
-AppVersion=0.2
+AppVersion=1.4
 AppPublisher=NierPe
 DefaultDirName={autopf32}\AnimeW
 DefaultGroupName=AnimeW

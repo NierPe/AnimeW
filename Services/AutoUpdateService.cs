@@ -10,7 +10,7 @@ namespace AnimeW.Services;
 
 public sealed partial class AutoUpdateService
 {
-    public const string CurrentVersion = "0.2";
+    public const string CurrentVersion = "1.4";
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
