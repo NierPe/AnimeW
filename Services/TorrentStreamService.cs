@@ -46,6 +46,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly AnimeFlvService _animeFlv;
     private readonly TioAnimeService _tioAnime;
+    private readonly BiblioKudoService _biblioKudo;
     private readonly ClientEngine _engine;
     private readonly ConcurrentDictionary<string, byte[]> _torrentFileCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
@@ -83,6 +84,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
         _http = http;
         _animeFlv = new AnimeFlvService(http);
         _tioAnime = new TioAnimeService(http, _animeFlv);
+        _biblioKudo = new BiblioKudoService(http, _animeFlv);
 
         // Parámetros inspirados en server-settings.json (btProfile: "ultra-fast" de Stremio):
         // StaleRequestTimeout reducido de 40s a 9s (inspirado en btRequestTimeout de Stremio) para evitar
@@ -232,11 +234,12 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 }
                 else
                 {
-                    var isTio = Uri.TryCreate(webPageUrl, UriKind.Absolute, out var webUri) &&
-                                TioAnimeService.IsTioAnimeUri(webUri);
-                    var resolved = isTio
+                    var hasWebUri = Uri.TryCreate(webPageUrl, UriKind.Absolute, out var webUri);
+                    var resolved = hasWebUri && TioAnimeService.IsTioAnimeUri(webUri!)
                         ? await _tioAnime.ResolveEpisodeStreamAsync(webPageUrl!, ct)
-                        : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl!, ct);
+                        : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
+                            ? await _biblioKudo.ResolveEpisodeStreamAsync(webPageUrl!, ct)
+                            : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl!, ct);
                     resolvedUrl = resolved.StreamUrl;
                     serverName = resolved.ServerName;
                     referer = resolved.Referer;

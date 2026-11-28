@@ -50,12 +50,14 @@ public sealed partial class FeedDiscoveryService
     private readonly HttpClient _http;
     private readonly AnimeFlvService _animeFlv;
     private readonly TioAnimeService _tioAnime;
+    private readonly BiblioKudoService _biblioKudo;
 
     public FeedDiscoveryService(HttpClient http)
     {
         _http = http;
         _animeFlv = new AnimeFlvService(http);
         _tioAnime = new TioAnimeService(http, _animeFlv);
+        _biblioKudo = new BiblioKudoService(http, _animeFlv);
     }
 
     public async Task<CatalogResponse> FetchCatalogAsync(
@@ -116,6 +118,11 @@ public sealed partial class FeedDiscoveryService
         if (TioAnimeService.IsTioAnimeUri(baseUri))
         {
             return await _tioAnime.FetchCatalogAsync(baseUri, rawSearchQuery, genre, page, ct);
+        }
+
+        if (BiblioKudoService.IsBiblioKudoUri(baseUri))
+        {
+            return await _biblioKudo.FetchCatalogAsync(baseUri, rawSearchQuery, page, ct);
         }
 
         // 2) URL directa a archivo .torrent
