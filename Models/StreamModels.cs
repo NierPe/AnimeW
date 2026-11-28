@@ -133,7 +133,7 @@ public sealed class AppConfig
     public bool CleanCacheOnExit { get; set; } = false;
     public string? CustomPlayerPath { get; set; }
     public bool AutoUpdateEnabled { get; set; } = true;
-    public string UpdateFolderUrl { get; set; } = "https://app.mediafire.com/folder/5t179wadqxyzb";
+    public string UpdateFolderUrl { get; set; } = "https://github.com/NierPe/AnimeW";
     public bool HasSeenWelcome { get; set; } = false;
     public List<SavedSource> SavedSources { get; set; } = [];
     public List<WatchHistoryItem> ContinueWatching { get; set; } = [];

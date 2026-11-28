@@ -150,7 +150,7 @@ public sealed class LocalApiServer : IAsyncDisposable
             {
                 var cfg = await Store.GetConfigAsync();
                 var url = string.IsNullOrWhiteSpace(cfg.UpdateFolderUrl)
-                    ? AutoUpdateService.DefaultMediaFireFolderUrl
+                    ? AutoUpdateService.DefaultGitHubRepoUrl
                     : cfg.UpdateFolderUrl;
                 var result = await Updater.CheckAndApplyAsync(url, ct);
                 return Results.Json(result);

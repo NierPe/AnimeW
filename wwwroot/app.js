@@ -953,7 +953,12 @@
     el.torrentProfileSelect.value = state.config.torrentProfile || "ultra-fast";
     el.cacheSizeSelect.value = String(state.config.maxCacheSizeGb || 6);
     if (el.autoUpdateToggle) el.autoUpdateToggle.checked = state.config.autoUpdateEnabled !== false;
-    if (el.updateFolderInput) el.updateFolderInput.value = state.config.updateFolderUrl || "https://app.mediafire.com/folder/5t179wadqxyzb";
+    if (el.updateFolderInput) {
+      const u = state.config.updateFolderUrl || "";
+      el.updateFolderInput.value = (!u || /mediafire\.com/i.test(u))
+        ? "https://github.com/NierPe/AnimeW"
+        : u;
+    }
     if (el.updateStatusText) el.updateStatusText.textContent = "";
     renderSettingsSourcesList();
     el.settingsModal.classList.remove("hidden");
@@ -2008,21 +2013,6 @@
         })
       });
       if (el.updateStatusText) el.updateStatusText.textContent = "Preferencias de actualización guardadas.";
-    });
-  }
-
-  const useGitHubUpdateBtn = document.getElementById("useGitHubUpdateBtn");
-  const useMediaFireUpdateBtn = document.getElementById("useMediaFireUpdateBtn");
-  if (useGitHubUpdateBtn && el.updateFolderInput) {
-    useGitHubUpdateBtn.addEventListener("click", () => {
-      el.updateFolderInput.value = "https://github.com/NierPe/AnimeW";
-      if (el.updateStatusText) el.updateStatusText.textContent = "Origen seleccionado: GitHub Releases (pulsa Guardar para aplicar).";
-    });
-  }
-  if (useMediaFireUpdateBtn && el.updateFolderInput) {
-    useMediaFireUpdateBtn.addEventListener("click", () => {
-      el.updateFolderInput.value = "https://app.mediafire.com/folder/5t179wadqxyzb";
-      if (el.updateStatusText) el.updateStatusText.textContent = "Origen seleccionado: MediaFire (pulsa Guardar para aplicar).";
     });
   }
 

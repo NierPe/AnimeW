@@ -11,7 +11,6 @@ namespace AnimeW.Services;
 public sealed partial class AutoUpdateService
 {
     public const string CurrentVersion = "0.1";
-    public const string DefaultMediaFireFolderUrl = "https://app.mediafire.com/folder/5t179wadqxyzb";
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
@@ -34,10 +33,7 @@ public sealed partial class AutoUpdateService
             {
                 var cfg = await _store.GetConfigAsync();
                 if (!cfg.AutoUpdateEnabled) return;
-                var url = string.IsNullOrWhiteSpace(cfg.UpdateFolderUrl)
-                    ? DefaultMediaFireFolderUrl
-                    : cfg.UpdateFolderUrl;
-
+                var url = ResolveEffectiveRepoUrl(cfg.UpdateFolderUrl);
                 await CheckAndApplyAsync(url, CancellationToken.None);
             }
             catch
@@ -46,7 +42,7 @@ public sealed partial class AutoUpdateService
         });
     }
 
-    public async Task<UpdateCheckResult> CheckAndApplyAsync(string folderUrl, CancellationToken ct = default)
+    public async Task<UpdateCheckResult> CheckAndApplyAsync(string? repoUrl, CancellationToken ct = default)
     {
         if (Interlocked.Exchange(ref _isChecking, 1) == 1)
         {
@@ -55,32 +51,20 @@ public sealed partial class AutoUpdateService
 
         try
         {
-            if (TryExtractGitHubRepo(folderUrl, out var owner, out var repo))
+            var effectiveUrl = ResolveEffectiveRepoUrl(repoUrl);
+            if (!TryExtractGitHubRepo(effectiveUrl, out var owner, out var repo))
             {
-                var ghCandidate = await FindLatestGitHubUpdateAsync(owner, repo, ct);
-                if (ghCandidate is null)
-                {
-                    return new UpdateCheckResult(false, CurrentVersion, null, $"Ya tienes la última versión ({CurrentVersion}).");
-                }
-
-                await DownloadAndApplyUpdateAsync(ghCandidate, ct);
-                return new UpdateCheckResult(true, CurrentVersion, ghCandidate.VersionString, $"Actualizando desde GitHub a {ghCandidate.VersionString}...");
+                return new UpdateCheckResult(false, CurrentVersion, null, "URL de repositorio de GitHub inválida.");
             }
 
-            var folderKey = ExtractFolderKey(folderUrl);
-            if (string.IsNullOrWhiteSpace(folderKey))
-            {
-                return new UpdateCheckResult(false, CurrentVersion, null, "URL de actualización inválida (usa un repo de GitHub o carpeta de MediaFire).");
-            }
-
-            var candidate = await FindLatestUpdateAsync(folderKey, ct);
+            var candidate = await FindLatestGitHubUpdateAsync(owner, repo, ct);
             if (candidate is null)
             {
                 return new UpdateCheckResult(false, CurrentVersion, null, $"Ya tienes la última versión ({CurrentVersion}).");
             }
 
             await DownloadAndApplyUpdateAsync(candidate, ct);
-            return new UpdateCheckResult(true, CurrentVersion, candidate.VersionString, $"Actualizando a {candidate.VersionString}...");
+            return new UpdateCheckResult(true, CurrentVersion, candidate.VersionString, $"Actualizando desde GitHub a {candidate.VersionString}...");
         }
         finally
         {
@@ -88,60 +72,14 @@ public sealed partial class AutoUpdateService
         }
     }
 
-    private async Task<UpdateCandidate?> FindLatestUpdateAsync(string folderKey, CancellationToken ct)
+    private static string ResolveEffectiveRepoUrl(string? configuredUrl)
     {
-        var apiUrl = $"https://www.mediafire.com/api/1.4/folder/get_content.php?content_type=files&folder_key={Uri.EscapeDataString(folderKey)}&response_format=json";
-        using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
-        req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
-
-        using var resp = await _http.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
-        var json = await resp.Content.ReadAsStringAsync(ct);
-
-        using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("response", out var responseEl) ||
-            !responseEl.TryGetProperty("folder_content", out var contentEl) ||
-            !contentEl.TryGetProperty("files", out var filesEl) ||
-            filesEl.ValueKind != JsonValueKind.Array)
+        if (string.IsNullOrWhiteSpace(configuredUrl) ||
+            configuredUrl.Contains("mediafire.com", StringComparison.OrdinalIgnoreCase))
         {
-            return null;
+            return DefaultGitHubRepoUrl;
         }
-
-        var currentParsed = ParseSemVer(CurrentVersion);
-        UpdateCandidate? best = null;
-
-        foreach (var file in filesEl.EnumerateArray())
-        {
-            var filename = file.TryGetProperty("filename", out var fn) ? fn.GetString() ?? "" : "";
-            if (string.IsNullOrWhiteSpace(filename)) continue;
-
-            var ext = Path.GetExtension(filename);
-            if (!ext.Equals(".zip", StringComparison.OrdinalIgnoreCase) &&
-                !ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var verMatch = VersionInFilenameRegex().Match(filename);
-            if (!verMatch.Success) continue;
-
-            var verStr = verMatch.Groups[1].Value;
-            var candidateVer = ParseSemVer(verStr);
-            if (candidateVer <= currentParsed) continue;
-
-            var normalLink = file.TryGetProperty("links", out var links) &&
-                             links.TryGetProperty("normal_download", out var nl)
-                ? nl.GetString() ?? ""
-                : "";
-            if (string.IsNullOrWhiteSpace(normalLink)) continue;
-
-            if (best is null || candidateVer > best.ParsedVersion)
-            {
-                best = new UpdateCandidate(filename, verStr, candidateVer, normalLink, IsDirectDownload: false);
-            }
-        }
-
-        return best;
+        return configuredUrl.Trim();
     }
 
     private async Task<UpdateCandidate?> FindLatestGitHubUpdateAsync(string owner, string repo, CancellationToken ct)
@@ -203,19 +141,11 @@ public sealed partial class AutoUpdateService
             return null;
         }
 
-        return new UpdateCandidate(bestName, verStr, candidateVer, bestUrl, IsDirectDownload: true);
+        return new UpdateCandidate(bestName, verStr, candidateVer, bestUrl);
     }
 
     private async Task DownloadAndApplyUpdateAsync(UpdateCandidate candidate, CancellationToken ct)
     {
-        var directUrl = candidate.IsDirectDownload
-            ? candidate.NormalDownloadUrl
-            : await ResolveMediaFireDirectUrlAsync(candidate.NormalDownloadUrl, ct);
-        if (string.IsNullOrWhiteSpace(directUrl))
-        {
-            throw new InvalidOperationException("No se pudo obtener el enlace directo de descarga de la actualización.");
-        }
-
         var updatesDir = Path.Combine(_store.DataDirectory, "updates");
         var stagingDir = Path.Combine(updatesDir, "staging");
         if (Directory.Exists(stagingDir))
@@ -226,7 +156,7 @@ public sealed partial class AutoUpdateService
         Directory.CreateDirectory(stagingDir);
 
         var downloadPath = Path.Combine(updatesDir, candidate.Filename);
-        using (var req = new HttpRequestMessage(HttpMethod.Get, directUrl))
+        using (var req = new HttpRequestMessage(HttpMethod.Get, candidate.DownloadUrl))
         {
             req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -292,33 +222,6 @@ public sealed partial class AutoUpdateService
         UpdateReadyToRestart?.Invoke();
     }
 
-    private async Task<string?> ResolveMediaFireDirectUrlAsync(string pageUrl, CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Get, pageUrl);
-        req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-        using var resp = await _http.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
-        var html = await resp.Content.ReadAsStringAsync(ct);
-
-        var match = MediaFireDownloadBtnRegex().Match(html);
-        if (match.Success) return match.Groups[1].Value;
-
-        var fallback = MediaFireDirectHostRegex().Match(html);
-        return fallback.Success ? fallback.Groups[1].Value : null;
-    }
-
-    private static string? ExtractFolderKey(string url)
-    {
-        var m = FolderKeyRegex().Match(url ?? string.Empty);
-        return m.Success ? m.Groups[1].Value : null;
-    }
-
-    private static Version ParseSemVer(string v)
-    {
-        var clean = v.Trim().TrimStart('v', 'V');
-        return Version.TryParse(clean, out var parsed) ? parsed : new Version(0, 0);
-    }
-
     private static bool TryExtractGitHubRepo(string url, out string owner, out string repo)
     {
         var m = GitHubRepoRegex().Match(url ?? string.Empty);
@@ -333,20 +236,14 @@ public sealed partial class AutoUpdateService
         return false;
     }
 
-    private sealed record UpdateCandidate(string Filename, string VersionString, Version ParsedVersion, string NormalDownloadUrl, bool IsDirectDownload = false);
+    private static Version ParseSemVer(string v)
+    {
+        var clean = v.Trim().TrimStart('v', 'V');
+        return Version.TryParse(clean, out var parsed) ? parsed : new Version(0, 0);
+    }
+
+    private sealed record UpdateCandidate(string Filename, string VersionString, Version ParsedVersion, string DownloadUrl);
 
     [GeneratedRegex(@"github\.com/([a-zA-Z0-9_.\-]+)/([a-zA-Z0-9_.\-]+?)(?:\.git|/|#|\?|$)", RegexOptions.IgnoreCase)]
     private static partial Regex GitHubRepoRegex();
-
-    [GeneratedRegex(@"folder/([a-zA-Z0-9]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex FolderKeyRegex();
-
-    [GeneratedRegex(@"[_\-\sv](\d+\.\d+(?:\.\d+)?)", RegexOptions.IgnoreCase)]
-    private static partial Regex VersionInFilenameRegex();
-
-    [GeneratedRegex(@"id=""downloadButton""[^>]*href=""(https?://[^""]+)""|href=""(https?://[^""]+)""[^>]*id=""downloadButton""", RegexOptions.IgnoreCase)]
-    private static partial Regex MediaFireDownloadBtnRegex();
-
-    [GeneratedRegex(@"(https?://download\d+\.mediafire\.com/[^\s""'<>]+)", RegexOptions.IgnoreCase)]
-    private static partial Regex MediaFireDirectHostRegex();
 }
