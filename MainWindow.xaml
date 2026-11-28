@@ -179,6 +179,25 @@
                                    FontWeight="SemiBold" />
                     </Border>
 
+                    <!-- Botón flotante "Saltar Intro / Ending" -->
+                    <Border x:Name="SkipIntroOverlayContainer"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,28,104"
+                            Visibility="Collapsed">
+                        <Button x:Name="SkipIntroOverlayBtn"
+                                Style="{StaticResource DarkButtonStyle}"
+                                BorderBrush="#F47521"
+                                BorderThickness="1.5"
+                                Padding="16,10"
+                                FontSize="13.5"
+                                FontWeight="Bold"
+                                Cursor="Hand"
+                                Click="OnSkipIntroClick">
+                            <TextBlock x:Name="SkipIntroOverlayLabel" Text="⏭ Saltar Intro" VerticalAlignment="Center" />
+                        </Button>
+                    </Border>
+
                     <!-- Botón flotante estilo Netflix/Crunchyroll "Siguiente Episodio" -->
                     <Border x:Name="NextEpisodeOverlayContainer"
                             HorizontalAlignment="Right"

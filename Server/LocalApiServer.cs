@@ -161,6 +161,19 @@ public sealed class LocalApiServer : IAsyncDisposable
             }
         });
 
+        app.MapGet("/api/schedule", async (CancellationToken ct) =>
+        {
+            try
+            {
+                var items = await Artwork.GetWeeklyScheduleAsync(ct);
+                return Results.Json(new { items });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         app.MapPost("/api/library/toggle", async (LibraryAnimeItem item) =>
         {
             if (string.IsNullOrWhiteSpace(item.AnimeTitle))

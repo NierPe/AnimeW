@@ -14,6 +14,8 @@
     activeNav: "board", // board | series | library
     catalog: null,
     items: [],
+    scheduleItems: [],
+    activeScheduleDay: -1,
     downloads: [],
     activeQualityFilter: "all",
     activeGenre: "",
@@ -56,6 +58,10 @@
     downloadsSection: document.getElementById("downloadsSection"),
     downloadsCountBadge: document.getElementById("downloadsCountBadge"),
     downloadsGrid: document.getElementById("downloadsGrid"),
+    scheduleSection: document.getElementById("scheduleSection"),
+    scheduleCountBadge: document.getElementById("scheduleCountBadge"),
+    scheduleDayPills: document.getElementById("scheduleDayPills"),
+    scheduleGrid: document.getElementById("scheduleGrid"),
 
     catalogSection: document.getElementById("catalogSection"),
     continueWatchingSection: document.getElementById("continueWatchingSection"),
@@ -229,6 +235,7 @@
     el.catalogSection.classList.add("hidden");
     el.librarySection.classList.add("hidden");
     if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
+    if (el.scheduleSection) el.scheduleSection.classList.add("hidden");
     el.emptyState.classList.add("hidden");
     el.noResultsState.classList.add("hidden");
 
@@ -241,6 +248,12 @@
     if (navName === "downloads") {
       renderDownloadsView();
       if (el.downloadsSection) el.downloadsSection.classList.remove("hidden");
+      return;
+    }
+
+    if (navName === "schedule") {
+      if (el.scheduleSection) el.scheduleSection.classList.remove("hidden");
+      fetchAndRenderSchedule();
       return;
     }
 
@@ -266,6 +279,106 @@
   // =========================================================
   // CONTINUAR VIENDO (Stremio Board)
   // =========================================================
+  async function fetchAndRenderSchedule() {
+    if (!el.scheduleGrid) return;
+    if (state.scheduleItems.length === 0) {
+      el.scheduleGrid.innerHTML = "<div style='color:#94a3b8;padding:16px;'>Cargando calendario semanal...</div>";
+      try {
+        const data = await api("/api/schedule");
+        state.scheduleItems = data.items || [];
+      } catch (err) {
+        el.scheduleGrid.innerHTML = `<div style='color:#f87171;padding:16px;'>Error cargando calendario: ${err.message}</div>`;
+        return;
+      }
+    }
+    renderScheduleView();
+  }
+
+  function renderScheduleView() {
+    if (!el.scheduleGrid || !el.scheduleDayPills) return;
+    const dayNames = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+    const todayDow = new Date().getDay();
+
+    const pills = [
+      { key: -1, label: "Todos (7 días)" },
+      { key: todayDow, label: `Hoy (${dayNames[todayDow]})` }
+    ];
+    for (let offset = 1; offset < 7; offset++) {
+      const dow = (todayDow + offset) % 7;
+      pills.push({ key: dow, label: dayNames[dow] });
+    }
+
+    el.scheduleDayPills.innerHTML = "";
+    for (const p of pills) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip" + (state.activeScheduleDay === p.key ? " active" : "");
+      btn.textContent = p.label;
+      btn.addEventListener("click", () => {
+        state.activeScheduleDay = p.key;
+        renderScheduleView();
+      });
+      el.scheduleDayPills.appendChild(btn);
+    }
+
+    const filtered = state.activeScheduleDay === -1
+      ? state.scheduleItems
+      : state.scheduleItems.filter((it) => new Date(it.airingAtUnix * 1000).getDay() === state.activeScheduleDay);
+
+    if (el.scheduleCountBadge) el.scheduleCountBadge.textContent = `${filtered.length} estrenos`;
+    el.scheduleGrid.innerHTML = "";
+
+    for (const item of filtered) {
+      const dt = new Date(item.airingAtUnix * 1000);
+      const timeStr = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const dayLabel = `${dayNames[dt.getDay()]} · ${timeStr}`;
+      const inLib = isAnimeInLibrary(item.title);
+
+      const card = document.createElement("div");
+      card.className = "stremio-poster-card";
+
+      const wrap = document.createElement("div");
+      wrap.className = "stremio-poster-wrap";
+      wrap.style.background = gradientForTitle(item.title);
+
+      if (item.coverUrl) {
+        const img = document.createElement("img");
+        img.loading = "lazy";
+        img.src = item.coverUrl;
+        img.addEventListener("error", () => img.remove());
+        wrap.appendChild(img);
+      }
+
+      if (item.averageScore) {
+        const sc = document.createElement("span");
+        sc.className = "poster-score-pill";
+        sc.textContent = `★ ${item.averageScore}%`;
+        wrap.appendChild(sc);
+      }
+
+      const cnt = document.createElement("span");
+      cnt.className = "poster-streams-count";
+      cnt.textContent = `Ep. ${item.episode}`;
+      wrap.appendChild(cnt);
+
+      const foot = document.createElement("div");
+      foot.className = "stremio-poster-footer";
+
+      const nm = document.createElement("div");
+      nm.className = `stremio-poster-name ${fontClassForTitle(item.title)}`;
+      nm.textContent = item.title;
+
+      const sb = document.createElement("div");
+      sb.className = "stremio-poster-sub";
+      sb.textContent = inLib ? `♥ En biblioteca · ${dayLabel}` : dayLabel;
+
+      foot.append(nm, sb);
+      card.append(wrap, foot);
+      card.addEventListener("click", () => triggerSearchWithTitle(item.title, false));
+      el.scheduleGrid.appendChild(card);
+    }
+  }
+
   function renderContinueWatching() {
     const list = state.config.continueWatching || [];
     if (list.length === 0 || state.activeNav !== "board" || state.currentSearchText) {

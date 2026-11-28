@@ -120,6 +120,10 @@ public partial class MainWindow : Window
     private DateTime _lastMouseActivityUtc = DateTime.UtcNow;
     private readonly DispatcherTimer _hudTimer;
     private int _savedVolumeBeforeMute = 90;
+    private readonly AniSkipService _aniSkip = new(new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(8) });
+    private AniSkipService.SkipTimestamps? _skipTimestamps;
+    private bool _nextPreloadedForSession;
+    private bool _fallbackIntroSkipped;
 
     public MainWindow()
     {
@@ -362,6 +366,11 @@ public partial class MainWindow : Window
             _pendingResumeMs = meta.ResumePositionMs;
             _tracksPopulatedForCurrentStream = false;
             _spanishSubAutoSelected = false;
+            _skipTimestamps = null;
+            _nextPreloadedForSession = false;
+            _fallbackIntroSkipped = false;
+            SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
+            _ = LoadSkipTimesAsync(meta.AnimeTitle, meta.EpisodeTag);
             _currentTitleFillRatio = 0.08;
             _animatedPulseRatio = 0.08;
 
@@ -717,6 +726,20 @@ public partial class MainWindow : Window
             NextEpisodeOverlayContainer.Visibility = Visibility.Collapsed;
         }
 
+        if (hasNext && len > 120_000 && remainingMs > 0 && remainingMs <= 120_000 && !_nextPreloadedForSession)
+        {
+            _nextPreloadedForSession = true;
+            if (_currentSessionMeta is { } nextMeta)
+            {
+                _ = _server.Streamer.PreloadNextEpisodeAsync(
+                    nextMeta.NextEpisodeTorrentUrl,
+                    nextMeta.NextEpisodeMagnetUri,
+                    nextMeta.NextEpisodeWebStreamPageUrl);
+            }
+        }
+
+        UpdateSkipIntroOverlay(pos, len);
+
         if ((DateTime.UtcNow - _lastMouseActivityUtc).TotalSeconds > 2.5 &&
             _mediaPlayer?.IsPlaying == true &&
             !_isDraggingSlider &&
@@ -866,6 +889,7 @@ public partial class MainWindow : Window
         SeekbarPreviewPopup.IsOpen = false;
         PlayerHudToast.Opacity = 0;
         NextEpisodeOverlayContainer.Visibility = Visibility.Collapsed;
+        SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
         BrowserView.Visibility = Visibility.Visible;
         Focus();
 
@@ -1371,6 +1395,76 @@ public partial class MainWindow : Window
             }
         }
         return _currentSessionMeta?.HasNextEpisode == true;
+    }
+
+    private async Task LoadSkipTimesAsync(string? animeTitle, string? episodeTag)
+    {
+        var result = await _aniSkip.GetSkipTimesAsync(animeTitle, episodeTag);
+        await Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPlayerActive)
+            {
+                _skipTimestamps = result;
+            }
+        });
+    }
+
+    private void UpdateSkipIntroOverlay(long posMs, long lenMs)
+    {
+        if (!_isPlayerActive || _mediaPlayer is null || lenMs <= 60_000)
+        {
+            SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (_skipTimestamps?.Opening is { } op && posMs >= op.StartMs && posMs < op.EndMs - 1500)
+        {
+            SkipIntroOverlayLabel.Text = "⏭ Saltar Intro";
+            SkipIntroOverlayContainer.Visibility = Visibility.Visible;
+            return;
+        }
+
+        if (_skipTimestamps?.Ending is { } ed && posMs >= ed.StartMs && posMs < ed.EndMs - 1500)
+        {
+            SkipIntroOverlayLabel.Text = "⏭ Saltar Ending";
+            SkipIntroOverlayContainer.Visibility = Visibility.Visible;
+            return;
+        }
+
+        if (_skipTimestamps is null && !_fallbackIntroSkipped && lenMs > 240_000 && posMs >= 3_000 && posMs <= 115_000)
+        {
+            SkipIntroOverlayLabel.Text = "⏭ Saltar Intro (+85s)";
+            SkipIntroOverlayContainer.Visibility = Visibility.Visible;
+            return;
+        }
+
+        SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnSkipIntroClick(object sender, RoutedEventArgs e)
+    {
+        if (_mediaPlayer is null || _mediaPlayer.Length <= 0) return;
+        var pos = _mediaPlayer.Time;
+        var len = _mediaPlayer.Length;
+
+        if (_skipTimestamps?.Opening is { } op && pos >= op.StartMs && pos < op.EndMs)
+        {
+            _mediaPlayer.Time = Math.Clamp(op.EndMs, 0, len - 500);
+            ShowHudToast("⏭ Intro saltada");
+        }
+        else if (_skipTimestamps?.Ending is { } ed && pos >= ed.StartMs && pos < ed.EndMs)
+        {
+            _mediaPlayer.Time = Math.Clamp(ed.EndMs, 0, len - 500);
+            ShowHudToast("⏭ Ending saltado");
+        }
+        else
+        {
+            _fallbackIntroSkipped = true;
+            _mediaPlayer.Time = Math.Clamp(pos + 85_000, 0, len - 500);
+            ShowHudToast("⏭ Intro saltada (+85s)");
+        }
+
+        SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
     }
 
     private async void OnNextEpisodeClick(object sender, RoutedEventArgs e)

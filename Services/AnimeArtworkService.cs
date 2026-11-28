@@ -22,6 +22,17 @@ public sealed partial class AnimeArtworkService
     private readonly string _cacheFilePath;
     private readonly ConcurrentDictionary<string, AnimeArtworkInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _saveLock = new(1, 1);
+    private List<ScheduleEntry>? _scheduleCache;
+    private DateTimeOffset _scheduleCachedAt = DateTimeOffset.MinValue;
+
+    public sealed record ScheduleEntry(
+        string Title,
+        int Episode,
+        long AiringAtUnix,
+        string? CoverUrl,
+        string? BannerUrl,
+        int? AverageScore,
+        List<string> Genres);
 
     public AnimeArtworkService(SourceStoreService store, HttpClient http)
     {
@@ -491,4 +502,105 @@ public sealed partial class AnimeArtworkService
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex MultiSpaceRegex();
+
+    public async Task<List<ScheduleEntry>> GetWeeklyScheduleAsync(CancellationToken ct = default)
+    {
+        if (_scheduleCache is not null && DateTimeOffset.UtcNow - _scheduleCachedAt < TimeSpan.FromMinutes(30))
+        {
+            return _scheduleCache;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var startDay = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
+        var startUnix = startDay.ToUnixTimeSeconds();
+        var endUnix = startDay.AddDays(7).ToUnixTimeSeconds();
+
+        const string query = """
+            query ($start: Int, $end: Int) {
+              Page(page: 1, perPage: 50) {
+                airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, sort: TIME) {
+                  episode
+                  airingAt
+                  media {
+                    isAdult
+                    averageScore
+                    genres
+                    title { romaji english }
+                    coverImage { extraLarge large }
+                    bannerImage
+                  }
+                }
+              }
+            }
+            """;
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            query,
+            variables = new { start = startUnix, end = endUnix }
+        });
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, AniListEndpoint)
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json")
+        };
+        req.Headers.UserAgent.ParseAdd("AnimeW/1.0");
+
+        using var resp = await _http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(ct);
+
+        var list = new List<ScheduleEntry>();
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.TryGetProperty("data", out var dataEl) &&
+            dataEl.TryGetProperty("Page", out var pageEl) &&
+            pageEl.TryGetProperty("airingSchedules", out var arrEl) &&
+            arrEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arrEl.EnumerateArray())
+            {
+                if (!item.TryGetProperty("media", out var mediaEl)) continue;
+                if (mediaEl.TryGetProperty("isAdult", out var adultEl) && adultEl.ValueKind == JsonValueKind.True) continue;
+
+                var ep = item.TryGetProperty("episode", out var epEl) ? epEl.GetInt32() : 1;
+                var airingAt = item.TryGetProperty("airingAt", out var airEl) ? airEl.GetInt64() : 0;
+
+                string title = "";
+                if (mediaEl.TryGetProperty("title", out var tEl))
+                {
+                    title = (tEl.TryGetProperty("english", out var enEl) ? enEl.GetString() : null)
+                            ?? (tEl.TryGetProperty("romaji", out var roEl) ? roEl.GetString() : null)
+                            ?? "";
+                }
+                if (string.IsNullOrWhiteSpace(title)) continue;
+
+                string? cover = null;
+                if (mediaEl.TryGetProperty("coverImage", out var covEl))
+                {
+                    cover = (covEl.TryGetProperty("extraLarge", out var xlEl) ? xlEl.GetString() : null)
+                            ?? (covEl.TryGetProperty("large", out var lgEl) ? lgEl.GetString() : null);
+                }
+                var banner = mediaEl.TryGetProperty("bannerImage", out var banEl) ? banEl.GetString() : null;
+                int? score = mediaEl.TryGetProperty("averageScore", out var scEl) && scEl.ValueKind == JsonValueKind.Number
+                    ? scEl.GetInt32()
+                    : null;
+
+                var genres = new List<string>();
+                if (mediaEl.TryGetProperty("genres", out var genEl) && genEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var g in genEl.EnumerateArray())
+                    {
+                        var gs = g.GetString();
+                        if (!string.IsNullOrWhiteSpace(gs)) genres.Add(gs);
+                    }
+                }
+
+                list.Add(new ScheduleEntry(title, ep, airingAt, cover, banner, score, genres));
+            }
+        }
+
+        _scheduleCache = list;
+        _scheduleCachedAt = DateTimeOffset.UtcNow;
+        return list;
+    }
 }

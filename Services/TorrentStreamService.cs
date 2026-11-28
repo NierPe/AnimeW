@@ -47,6 +47,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private readonly AnimeFlvService _animeFlv;
     private readonly TioAnimeService _tioAnime;
     private readonly BiblioKudoService _biblioKudo;
+    private readonly SemaphoreSlim _preloadLock = new(1, 1);
+    private string? _preloadedWebUrl;
+    private AnimeFlvService.ResolvedWebStream? _preloadedWebStream;
     private readonly ClientEngine _engine;
     private readonly ConcurrentDictionary<string, byte[]> _torrentFileCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _sessionLock = new(1, 1);
@@ -234,12 +237,18 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 }
                 else
                 {
-                    var hasWebUri = Uri.TryCreate(webPageUrl, UriKind.Absolute, out var webUri);
-                    var resolved = hasWebUri && TioAnimeService.IsTioAnimeUri(webUri!)
-                        ? await _tioAnime.ResolveEpisodeStreamAsync(webPageUrl!, ct)
-                        : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
-                            ? await _biblioKudo.ResolveEpisodeStreamAsync(webPageUrl!, ct)
-                            : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl!, ct);
+                    AnimeFlvService.ResolvedWebStream resolved;
+                    if (string.Equals(_preloadedWebUrl, webPageUrl, StringComparison.OrdinalIgnoreCase) &&
+                        _preloadedWebStream is not null)
+                    {
+                        resolved = _preloadedWebStream;
+                        _preloadedWebUrl = null;
+                        _preloadedWebStream = null;
+                    }
+                    else
+                    {
+                        resolved = await ResolveWebPageInternalAsync(webPageUrl!, ct);
+                    }
                     resolvedUrl = resolved.StreamUrl;
                     serverName = resolved.ServerName;
                     referer = resolved.Referer;
@@ -388,6 +397,47 @@ public sealed class TorrentStreamService : IAsyncDisposable
         {
             _sessionLock.Release();
         }
+    }
+
+    public async Task PreloadNextEpisodeAsync(string? torrentUrl, string? magnetUri, string? webPageUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(torrentUrl))
+        {
+            _ = PrefetchTorrentAsync(torrentUrl, CancellationToken.None);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(webPageUrl)) return;
+        if (string.Equals(_preloadedWebUrl, webPageUrl, StringComparison.OrdinalIgnoreCase) && _preloadedWebStream is not null)
+        {
+            return;
+        }
+
+        if (!await _preloadLock.WaitAsync(0)) return;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+            var resolved = await ResolveWebPageInternalAsync(webPageUrl, cts.Token);
+            _preloadedWebUrl = webPageUrl;
+            _preloadedWebStream = resolved;
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _preloadLock.Release();
+        }
+    }
+
+    private async Task<AnimeFlvService.ResolvedWebStream> ResolveWebPageInternalAsync(string webPageUrl, CancellationToken ct)
+    {
+        var hasWebUri = Uri.TryCreate(webPageUrl, UriKind.Absolute, out var webUri);
+        return hasWebUri && TioAnimeService.IsTioAnimeUri(webUri!)
+            ? await _tioAnime.ResolveEpisodeStreamAsync(webPageUrl, ct)
+            : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
+                ? await _biblioKudo.ResolveEpisodeStreamAsync(webPageUrl, ct)
+                : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl, ct);
     }
 
     private static string ComputeStableKey(string? torrentUrl, string? magnetUri)
