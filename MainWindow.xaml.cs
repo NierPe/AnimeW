@@ -46,6 +46,32 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out NativePoint lpPoint);
 
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    private void OnVideoClickSurfaceLoaded(object sender, RoutedEventArgs e) => ApplyNoActivateToOverlayWindow();
+
+    private void ApplyNoActivateToOverlayWindow()
+    {
+        var fg = Window.GetWindow(VideoClickSurface);
+        if (fg is null || ReferenceEquals(fg, this)) return;
+
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(fg).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_NOACTIVATE) == 0)
+        {
+            SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_NOACTIVATE);
+        }
+    }
+
     private LibVLC? _libVlc;
     private LibVLCSharp.Shared.MediaPlayer? _mediaPlayer;
     private Media? _currentMedia;
@@ -364,6 +390,13 @@ public partial class MainWindow : Window
             _barsVisible = true;
             NativePlayerRoot.Visibility = Visibility.Visible;
             BrowserView.Visibility = Visibility.Collapsed;
+            VideoClickSurface.IsHitTestVisible = true;
+            var fg = Window.GetWindow(VideoClickSurface);
+            if (fg is not null && !ReferenceEquals(fg, this))
+            {
+                if (!fg.IsVisible) fg.Show();
+                ApplyNoActivateToOverlayWindow();
+            }
             Focus();
             Keyboard.Focus(NativePlayerRoot);
             _telemetryTimer.Start();
@@ -796,12 +829,19 @@ public partial class MainWindow : Window
         PlayerBottomBar.Visibility = Visibility.Collapsed;
         _barsVisible = false;
         BufferingCard.Visibility = Visibility.Collapsed;
+        VideoClickSurface.IsHitTestVisible = false;
+        var fg = Window.GetWindow(VideoClickSurface);
+        if (fg is not null && !ReferenceEquals(fg, this) && fg.IsVisible)
+        {
+            fg.Hide();
+        }
         VlcVideoView.Visibility = Visibility.Collapsed;
         NativePlayerRoot.Visibility = Visibility.Collapsed;
         SeekbarPreviewPopup.IsOpen = false;
         PlayerHudToast.Opacity = 0;
         NextEpisodeOverlayContainer.Visibility = Visibility.Collapsed;
         BrowserView.Visibility = Visibility.Visible;
+        Focus();
 
         if (_isFullscreen)
         {

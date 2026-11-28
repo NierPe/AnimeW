@@ -133,6 +133,7 @@
                     <!-- Superficie clicable no transparente al 100% (#01000000) para capturar clics sobre el HwndHost -->
                     <Grid x:Name="VideoClickSurface"
                           Background="#01000000"
+                          Loaded="OnVideoClickSurfaceLoaded"
                           MouseLeftButtonDown="OnVideoSurfaceMouseDown"
                           MouseWheel="OnVideoMouseWheel" />
 
