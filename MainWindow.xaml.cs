@@ -363,6 +363,9 @@ public partial class MainWindow : Window
             PlayerBottomBar.Visibility = Visibility.Visible;
             _barsVisible = true;
             NativePlayerRoot.Visibility = Visibility.Visible;
+            BrowserView.Visibility = Visibility.Collapsed;
+            Focus();
+            Keyboard.Focus(NativePlayerRoot);
             _telemetryTimer.Start();
             _cursorPollTimer.Start();
         });
@@ -840,14 +843,16 @@ public partial class MainWindow : Window
     private void OnPlayPauseClick(object sender, RoutedEventArgs e)
     {
         if (_mediaPlayer is null) return;
-        if (_mediaPlayer.IsPlaying)
-        {
-            _mediaPlayer.Pause();
-        }
-        else
+        var willPlay = !_mediaPlayer.IsPlaying;
+        if (willPlay)
         {
             _mediaPlayer.Play();
         }
+        else
+        {
+            _mediaPlayer.Pause();
+        }
+        TriggerCenterPlayPauseEffect(willPlay);
     }
 
     private void OnRewindClick(object sender, RoutedEventArgs e) => SeekRelativeMs(-10_000);
@@ -1027,6 +1032,9 @@ public partial class MainWindow : Window
                 _mediaPlayer.Pause();
             }
             TriggerCenterPlayPauseEffect(willPlay);
+            Focus();
+            Keyboard.Focus(NativePlayerRoot);
+            e.Handled = true;
         }
     }
 

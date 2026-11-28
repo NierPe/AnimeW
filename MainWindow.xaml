@@ -122,16 +122,19 @@
         <wv2:WebView2 x:Name="BrowserView" Visibility="Hidden" />
 
         <!-- 2) Reproductor Nativo Integrado (MKV / x265 10-bit / AV1 / Subtítulos ASS / Dual Audio) -->
-        <Grid x:Name="NativePlayerRoot" Visibility="Collapsed" Background="#000000" MouseMove="OnPlayerMouseMove">
+        <Grid x:Name="NativePlayerRoot" Visibility="Collapsed" Background="#000000" Focusable="True" MouseMove="OnPlayerMouseMove">
             <!-- Lienzo de video nativo acelerado por GPU (siempre a tamaño completo, sin encogerse) -->
             <vlc:VideoView x:Name="VlcVideoView"
                            Background="Black"
                            Visibility="Collapsed"
                            MouseDoubleClick="OnVideoDoubleClick">
                 <!-- Escenario de carga + barras flotantes dentro de VideoView -->
-                <Grid Background="Transparent"
-                      MouseLeftButtonDown="OnVideoSurfaceMouseDown"
-                      MouseWheel="OnVideoMouseWheel">
+                <Grid Background="Transparent" PreviewKeyDown="OnWindowPreviewKeyDown">
+                    <!-- Superficie clicable no transparente al 100% (#01000000) para capturar clics sobre el HwndHost -->
+                    <Grid x:Name="VideoClickSurface"
+                          Background="#01000000"
+                          MouseLeftButtonDown="OnVideoSurfaceMouseDown"
+                          MouseWheel="OnVideoMouseWheel" />
 
                     <!-- Efecto central translúcido Play / Pause al hacer clic en el video -->
                     <Grid x:Name="CenterPlayPauseFeedback"
