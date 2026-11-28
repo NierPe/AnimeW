@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnimeW — Plataforma de Streaming</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Chakra+Petch:wght@700&family=Cinzel:wght@800&family=Outfit:wght@400;600;800&family=Russo+One&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Barra lateral vertical estilo Stremio (Board / Series / Biblioteca / Opciones) -->
+    <aside class="stremio-rail">
+      <nav class="rail-nav">
+        <button type="button" class="rail-btn active" data-nav="board" title="Inicio y Subidas Recientes">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg>
+          </span>
+          <span class="rail-label">Inicio</span>
+        </button>
+        <button type="button" class="rail-btn" data-nav="library" title="Mi Biblioteca Guardada">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24"><path d="M12 20.5s-7-4.5-9-9.2C1.4 7.5 4.2 4 7.8 4c2 0 3.5 1.1 4.2 2.4C12.7 5.1 14.2 4 16.2 4c3.6 0 6.4 3.5 4.8 7.3-2 4.7-9 9.2-9 9.2z"/></svg>
+          </span>
+          <span class="rail-label">Biblioteca</span>
+        </button>
+      </nav>
+
+      <div class="rail-bottom">
+        <button type="button" id="openSettingsBtn" class="rail-btn" title="Opciones, Fuente Web y Motor Stremio">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span>
+          <span class="rail-label">Opciones</span>
+        </button>
+        <div id="appVersionBadge" class="rail-version">Version 0.1</div>
+      </div>
+    </aside>
+
+    <!-- Área principal derecha -->
+    <div class="workspace-area">
+      <!-- Cabecera superior con Cápsula de Búsqueda Neo-Glass -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand-text-group" id="recentHomeBtn">
+            <div class="brand-name">Anime<span>W</span></div>
+          </div>
+        </div>
+
+        <div class="search-center-stage">
+          <form id="searchForm" class="aurora-search-capsule" autocomplete="off">
+            <span class="capsule-icon">
+              <svg class="glow-icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/></svg>
+            </span>
+
+            <div class="capsule-field">
+              <div id="searchTypoMirror" class="search-typo-mirror" aria-hidden="true"></div>
+              <input
+                id="mainSearchInput"
+                type="text"
+                placeholder="Busca tu anime"
+                spellcheck="false"
+              />
+            </div>
+
+            <button type="submit" class="capsule-submit-btn">
+              Buscar
+            </button>
+          </form>
+
+          <div id="searchSuggestMenu" class="suggest-dropdown hidden"></div>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" id="refreshBtn" class="btn btn-ghost btn-sm" title="Actualizar catálogo">
+            <svg class="glow-icon-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            Actualizar
+          </button>
+        </div>
+      </header>
+
+      <main class="main-container">
+        <div id="alertBanner" class="alert-banner hidden"></div>
+
+        <!-- Configuración inicial -->
+        <section id="emptyState" class="empty-state hidden">
+          <div class="empty-card">
+            <div class="empty-badge">⚙ Configuración inicial rápida</div>
+            <h1>Configura tu fuente de torrents en Opciones</h1>
+            <p>
+              Pulsa <strong>⚙ Opciones</strong> en la barra izquierda para introducir la dirección web o feed RSS desde
+              donde leer los torrents.
+            </p>
+            <div class="empty-actions">
+              <button type="button" id="emptyOpenSettingsBtn" class="btn btn-primary btn-lg">
+                ⚙ Abrir Opciones y poner la Web
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Sin resultados -->
+        <section id="noResultsState" class="empty-state hidden">
+          <div class="empty-card compact">
+            <h2>No encontramos coincidencias para esa búsqueda</h2>
+            <p id="noResultsText">Prueba con otro nombre o desactiva temporalmente el filtro x265.</p>
+            <div class="empty-actions">
+              <button type="button" id="resetSearchBtn" class="btn btn-primary">
+                Volver al Inicio
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Estado cargando con tipografía del anime llenándose -->
+        <section id="loadingState" class="loading-state hidden">
+          <div id="loadingTitleFill" class="loading-typo-fill" data-text="RECIENTES">RECIENTES</div>
+          <p id="loadingText">Obteniendo capítulos y carátulas oficiales...</p>
+        </section>
+
+        <!-- Vista Mi Biblioteca (Stremio Library) -->
+        <section id="librarySection" class="catalog-section hidden">
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2>♥ Mi Biblioteca</h2>
+              <span id="libraryCountBadge" class="count-badge">0 animes</span>
+            </div>
+          </div>
+          <div id="libraryGrid" class="poster-wall-grid"></div>
+        </section>
+
+        <!-- Vista Principal Catálogo / Board -->
+        <section id="catalogSection" class="catalog-section hidden">
+          <!-- Fila "Continuar Viendo" estilo Stremio Board -->
+          <div id="continueWatchingSection" class="continue-section hidden">
+            <div class="section-row-header">
+              <h3>▶ Continuar Viendo</h3>
+              <span class="row-sub">Reanuda exactamente en el minuto donde lo dejaste</span>
+            </div>
+            <div id="continueWatchingRow" class="continue-row"></div>
+          </div>
+
+          <!-- Destacado #1 más reciente -->
+          <div id="heroBanner" class="hero-banner hidden"></div>
+
+          <!-- Barra de herramientas del catálogo -->
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2 id="feedTitleHeading">Subidas recientes</h2>
+              <span id="itemCountBadge" class="count-badge">0 archivos</span>
+              <span id="activeModePill" class="priority-pill">⚡ Más recientes primero</span>
+            </div>
+
+            <div class="toolbar-right">
+              <select id="genreSelect" class="sort-select" title="Buscar por género en todas las webs">
+                <option value="">🎭 Todos los géneros</option>
+                <option value="accion">Acción</option>
+                <option value="artes-marciales">Artes Marciales</option>
+                <option value="aventura">Aventuras</option>
+                <option value="carreras">Carreras</option>
+                <option value="ciencia-ficcion">Ciencia Ficción</option>
+                <option value="comedia">Comedia</option>
+                <option value="demencia">Demencia</option>
+                <option value="demonios">Demonios</option>
+                <option value="deportes">Deportes</option>
+                <option value="drama">Drama</option>
+                <option value="ecchi">Ecchi</option>
+                <option value="escolares">Escolares</option>
+                <option value="espacial">Espacial</option>
+                <option value="fantasia">Fantasía</option>
+                <option value="gore">Gore</option>
+                <option value="harem">Harem</option>
+                <option value="historico">Histórico</option>
+                <option value="horror">Horror</option>
+                <option value="infantil">Infantil</option>
+                <option value="isekai">Isekai</option>
+                <option value="josei">Josei</option>
+                <option value="juegos">Juegos</option>
+                <option value="magia">Magia</option>
+                <option value="mecha">Mecha</option>
+                <option value="militar">Militar</option>
+                <option value="misterio">Misterio</option>
+                <option value="musica">Música</option>
+                <option value="parodia">Parodia</option>
+                <option value="policia">Policía</option>
+                <option value="psicologico">Psicológico</option>
+                <option value="recuentos-de-la-vida">Recuentos de la vida</option>
+                <option value="romance">Romance</option>
+                <option value="samurai">Samurai</option>
+                <option value="seinen">Seinen</option>
+                <option value="shoujo">Shoujo</option>
+                <option value="shounen">Shounen</option>
+                <option value="sobrenatural">Sobrenatural</option>
+                <option value="superpoderes">Superpoderes</option>
+                <option value="suspenso">Suspenso</option>
+                <option value="terror">Terror</option>
+                <option value="vampiros">Vampiros</option>
+                <option value="yaoi">Yaoi</option>
+                <option value="yuri">Yuri</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Cuadrícula de pósters -->
+          <div id="catalogGrid" class="catalog-grid"></div>
+
+          <div id="loadMoreWrap" class="load-more-wrap hidden">
+            <button type="button" id="loadMoreBtn" class="btn btn-cr-play">Ver más</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Panel Inmersivo MetaDetails + StreamsList (Inspirado directamente en Stremio) -->
+  <div id="metaDetailsDrawer" class="meta-drawer-backdrop hidden">
+    <div id="metaDrawerCard" class="meta-drawer-card">
+      <div id="metaDrawerBg" class="meta-drawer-bg"></div>
+      <div class="meta-drawer-scrim"></div>
+
+      <button type="button" id="closeMetaDrawerBtn" class="meta-close-btn">✕ Cerrar</button>
+
+      <div class="meta-drawer-content">
+        <!-- Columna izquierda: Póster, Sinopsis, Rating y Biblioteca -->
+        <div class="meta-left-col">
+          <img id="metaPosterImg" class="meta-poster-img" alt="Poster" />
+          <div id="metaSeriesTitle" class="meta-series-title">ANIME</div>
+
+          <div id="metaBadgesRow" class="meta-badges-row"></div>
+
+          <p id="metaSynopsis" class="meta-synopsis"></p>
+
+          <button type="button" id="toggleLibraryBtn" class="btn btn-secondary" style="width: 100%; margin-top: 10px;">
+            + Añadir a Mi Biblioteca
+          </button>
+        </div>
+
+        <!-- Columna derecha: Selector de Episodios + StreamsList estilo Stremio/Torrentio -->
+        <div class="meta-right-col">
+          <div class="streams-header">
+            <div>
+              <h3>Fuentes y Capítulos Disponibles</h3>
+              <span id="metaStreamsSubtitle" class="row-sub">Selecciona un episodio y elige la fuente que prefieras (x265 o máxima calidad)</span>
+            </div>
+          </div>
+
+          <div id="metaEpisodePills" class="episode-pills-bar"></div>
+
+          <div id="metaStreamsList" class="stremio-streams-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de ⚙ Opciones (Fuente Web + Perfil de Motor Stremio + Caché) -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="settings-card">
+      <div class="settings-header">
+        <div>
+          <h2>⚙ Opciones · Fuente y Motor</h2>
+          <p>Configura la dirección web de torrents y el perfil de rendimiento del motor P2P.</p>
+        </div>
+        <button type="button" id="closeSettingsBtn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+
+      <form id="settingsSourceForm" class="settings-section">
+        <label class="field-label" for="settingsUrlInput">Dirección Web (HTML) o Feed RSS activa</label>
+        <input
+          id="settingsUrlInput"
+          type="text"
+          class="settings-input"
+          placeholder="https://..."
+          spellcheck="false"
+          required
+        />
+
+        <div class="settings-row">
+          <input
+            id="settingsNameInput"
+            type="text"
+            class="settings-input"
+            placeholder="Nombre opcional (ej. Fuente Principal Anime)"
+          />
+          <button type="submit" class="btn btn-primary">
+            Guardar y Usar Web
+          </button>
+        </div>
+      </form>
+
+      <div class="settings-section">
+        <div class="section-subtitle">Fuentes guardadas</div>
+        <div id="savedSourcesList" class="settings-sources-list"></div>
+        <button type="button" id="loadSampleBtn" class="btn btn-ghost btn-sm" style="margin-top: 6px;">
+          Cargar feed abierto de prueba (PeerTube CC)
+        </button>
+      </div>
+
+      <!-- Ajustes de Streaming inspirados en server-settings.json de Stremio -->
+      <form id="engineSettingsForm" class="settings-section magnet-box">
+        <div class="section-subtitle">⚡ Motor de Streaming (Inspirado en Stremio)</div>
+        <div class="settings-row">
+          <div style="flex: 1;">
+            <label class="mini-label" for="torrentProfileSelect">Perfil de conexiones BitTorrent</label>
+            <select id="torrentProfileSelect" class="settings-input">
+              <option value="ultra-fast">⚡ Ultra Rápido (220 peers/torrent · Recomendado)</option>
+              <option value="fast">🚀 Rápido (130 peers/torrent)</option>
+              <option value="default">🛡 Equilibrado (70 peers/torrent)</option>
+            </select>
+          </div>
+          <div style="width: 175px;">
+            <label class="mini-label" for="cacheSizeSelect">Límite Caché Disco</label>
+            <select id="cacheSizeSelect" class="settings-input">
+              <option value="2">2 GB</option>
+              <option value="6">6 GB (Recomendado)</option>
+              <option value="12">12 GB</option>
+              <option value="25">25 GB</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-secondary" style="align-self: flex-end;">
+            Aplicar
+          </button>
+        </div>
+      </form>
+
+      <form id="autoUpdateForm" class="settings-section magnet-box">
+        <div class="section-subtitle">Actualizaciones automáticas</div>
+        <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+          <input id="autoUpdateToggle" type="checkbox" checked />
+          <span>Buscar e instalar actualizaciones automáticamente al iniciar</span>
+        </label>
+        <div class="settings-row">
+          <input
+            id="updateFolderInput"
+            type="text"
+            class="settings-input"
+            placeholder="https://app.mediafire.com/folder/5t179wadqxyzb"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn btn-secondary">Guardar</button>
+          <button type="button" id="checkUpdateNowBtn" class="btn btn-cr-play" style="flex: 0 0 auto;">Buscar ahora</button>
+        </div>
+        <div id="updateStatusText" style="font-size: 12px; color: var(--text-muted); margin-top: 6px;"></div>
+      </form>
+
+      <form id="directMagnetForm" class="settings-section magnet-box">
+        <label class="field-label" for="directMagnetInput">Reproducción rápida de enlace Magnet suelto</label>
+        <div class="settings-row">
+          <input
+            id="directMagnetInput"
+            type="text"
+            class="settings-input"
+            placeholder="magnet:?xt=urn:btih:..."
+            spellcheck="false"
+          />
+          <button type="submit" class="btn btn-secondary">
+            ▶ Reproducir
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Bienvenida (Primera ejecución) -->
+  <div id="welcomeModal" class="modal-backdrop hidden">
+    <div class="settings-card" style="max-width: 560px;">
+      <div class="settings-header">
+        <div>
+          <h2>Bienvenido a Anime<span style="color: var(--primary);">W</span></h2>
+          <p>Webs recomendadas para ver y buscar anime al instante.</p>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <div class="section-subtitle">Cómo empezar</div>
+        <p style="font-size: 12.5px; color: var(--text-muted); line-height: 1.55;">
+          AnimeW es un reproductor multimedia configurable. Para cargar tu catálogo, entra en <strong>⚙ Opciones</strong> en la barra izquierda y añade la dirección web, feed RSS o fuente compatible que prefieras.
+        </p>
+      </div>
+
+      <div class="settings-section magnet-box">
+        <div class="section-subtitle">Apoya el proyecto</div>
+        <p style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 8px;">
+          Si te gusta AnimeW y quieres apoyar su desarrollo, puedes enviar una donación a esta wallet:
+        </p>
+        <div class="settings-row" style="align-items: center;">
+          <input
+            id="supportWalletInput"
+            type="text"
+            class="settings-input"
+            value="Wallet : BEP20- 0x132809aE259f5Ae49cE57B0A9F2cefdAfb667a4d"
+            readonly
+            style="font-size: 11.5px; font-family: monospace;"
+          />
+          <button type="button" id="copyWalletBtn" class="btn btn-secondary btn-sm" style="flex: 0 0 auto;">Copiar</button>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
+        <button type="button" id="welcomeCloseBtn" class="btn btn-primary">Entendido, comenzar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

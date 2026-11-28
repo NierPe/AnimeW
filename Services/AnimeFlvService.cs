@@ -1,0 +1,961 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AnimeW.Models;
+
+namespace AnimeW.Services;
+
+public sealed partial class AnimeFlvService
+{
+    private readonly HttpClient _http;
+
+    public AnimeFlvService(HttpClient http)
+    {
+        _http = http;
+    }
+
+    public static bool IsAnimeFlvUri(Uri uri)
+        => uri.Host.Contains("animeflv", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<CatalogResponse> FetchCatalogAsync(
+        Uri baseUri,
+        string? rawQuery,
+        string? genre = null,
+        int page = 1,
+        CancellationToken ct = default)
+    {
+        var origin = $"{baseUri.Scheme}://{baseUri.Authority}";
+        var query = rawQuery?.Trim() ?? string.Empty;
+        var cleanGenre = genre?.Trim() ?? string.Empty;
+        var safePage = Math.Max(1, page);
+
+        if (!string.IsNullOrWhiteSpace(cleanGenre))
+        {
+            var genreMatches = await TrySearchWpGenreApiAsync(origin, cleanGenre, safePage, ct);
+            var genreItems = genreMatches.Select((e, idx) => new CatalogItem
+            {
+                Title = e.Title,
+                AnimeTitle = e.Title,
+                CoverImageUrl = e.CoverUrl,
+                WebStreamPageUrl = e.Url,
+                ReleaseGroup = "AnimeFLV",
+                PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                PublishedDisplay = "Género · AnimeFLV",
+                IsRecent = false,
+                Category = "AnimeFLV",
+                Genres = [cleanGenre],
+                PageOrder = idx
+            }).ToList();
+
+            return new CatalogResponse
+            {
+                SourceUrl = origin,
+                SourceType = "animeflv",
+                FeedTitle = $"AnimeFLV · Género: {cleanGenre}",
+                AppliedQuery = cleanGenre,
+                Items = genreItems
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            if (safePage > 1)
+            {
+                var pagedAnimes = await TryFetchWpCatalogPageAsync(origin, safePage, ct);
+                var pageItems = pagedAnimes.Select((e, idx) => new CatalogItem
+                {
+                    Title = e.Title,
+                    AnimeTitle = e.Title,
+                    CoverImageUrl = e.CoverUrl,
+                    WebStreamPageUrl = e.Url,
+                    ReleaseGroup = "AnimeFLV",
+                    PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                    PublishedDisplay = "Catálogo · AnimeFLV",
+                    IsRecent = false,
+                    Category = "AnimeFLV",
+                    PageOrder = idx
+                }).ToList();
+
+                return new CatalogResponse
+                {
+                    SourceUrl = origin,
+                    SourceType = "animeflv",
+                    FeedTitle = $"AnimeFLV · Página {safePage}",
+                    AppliedQuery = string.Empty,
+                    Items = pageItems
+                };
+            }
+
+            var html = await GetHtmlAsync(origin, origin, ct);
+            var items = ParseLatestEpisodes(html, origin);
+
+            return new CatalogResponse
+            {
+                SourceUrl = origin,
+                SourceType = "animeflv",
+                FeedTitle = "AnimeFLV · Últimos Episodios",
+                AppliedQuery = string.Empty,
+                Items = items
+            };
+        }
+
+        // 1) Intentar búsqueda vía WordPress REST API (/wp-json/wp/v2/categories?search=...)
+        var wpApiMatches = await TrySearchWpCategoriesApiAsync(origin, query, ct);
+
+        List<AnimeSearchEntry> animeEntries;
+        if (wpApiMatches.Count > 0)
+        {
+            animeEntries = wpApiMatches;
+        }
+        else
+        {
+            // 2) Fallback: enlaces del directorio en la portada
+            var homeHtml = await GetHtmlAsync(origin, origin, ct);
+            var wpDirectoryMatches = SearchWpDirectoryLinks(homeHtml, origin, query);
+
+            if (wpDirectoryMatches.Count > 0)
+            {
+                animeEntries = wpDirectoryMatches;
+            }
+            else
+            {
+                // 3) Fallback al buscador clásico /browse?q=... (www3.animeflv.net)
+                var searchUrl = $"{origin}/browse?q={Uri.EscapeDataString(query)}";
+                try
+                {
+                    var searchHtml = await GetHtmlAsync(searchUrl, origin, ct);
+                    animeEntries = ParseSearchAnimes(searchHtml, origin);
+                }
+                catch
+                {
+                    animeEntries = [];
+                }
+            }
+        }
+
+        var episodeItems = new List<CatalogItem>();
+        var topAnimes = animeEntries.Take(2).ToList();
+        var animeTasks = topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, ct)).ToArray();
+        var episodeLists = await Task.WhenAll(animeTasks);
+
+        foreach (var list in episodeLists)
+        {
+            episodeItems.AddRange(list);
+        }
+
+        if (episodeItems.Count == 0 && animeEntries.Count > 0)
+        {
+            var idx = 0;
+            foreach (var entry in animeEntries)
+            {
+                episodeItems.Add(new CatalogItem
+                {
+                    Title = entry.Title,
+                    AnimeTitle = entry.Title,
+                    CoverImageUrl = entry.CoverUrl,
+                    WebStreamPageUrl = entry.Url,
+                    PublishedAt = DateTimeOffset.UtcNow,
+                    PublishedDisplay = "AnimeFLV",
+                    IsRecent = true,
+                    Category = "AnimeFLV",
+                    PageOrder = idx++
+                });
+            }
+        }
+
+        return new CatalogResponse
+        {
+            SourceUrl = origin,
+            SourceType = "animeflv",
+            FeedTitle = $"AnimeFLV · \"{query}\"",
+            AppliedQuery = query,
+            Items = episodeItems
+        };
+    }
+
+    public async Task<ResolvedWebStream> ResolveEpisodeStreamAsync(string pageUrl, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri))
+        {
+            throw new ArgumentException("URL de episodio de AnimeFLV inválida.");
+        }
+
+        var origin = $"{pageUri.Scheme}://{pageUri.Authority}";
+        var html = await GetHtmlAsync(pageUrl, origin, ct);
+
+        if (pageUri.AbsolutePath.StartsWith("/anime/", StringComparison.OrdinalIgnoreCase))
+        {
+            var episodes = ParseEpisodesFromAnimePage(html, origin, string.Empty, null);
+            if (episodes.Count == 0 || string.IsNullOrWhiteSpace(episodes[0].WebStreamPageUrl))
+            {
+                throw new InvalidOperationException("No se encontraron episodios disponibles en AnimeFLV.");
+            }
+            pageUrl = episodes[0].WebStreamPageUrl!;
+            html = await GetHtmlAsync(pageUrl, origin, ct);
+        }
+
+        var candidates = ParseAllVideoCandidates(html);
+        if (candidates.Count == 0)
+        {
+            throw new InvalidOperationException("El episodio no tiene servidores de reproducción disponibles.");
+        }
+
+        var preferredOrder = new[] { "mp4upload", "yourupload", "voe", "sw", "streamwish", "filemoon", "stape", "streamtape", "hls", "zilla", "byse", "okru" };
+        var ordered = candidates
+            .OrderBy(c =>
+            {
+                var idx = Array.FindIndex(preferredOrder, p =>
+                    c.Server.Contains(p, StringComparison.OrdinalIgnoreCase) ||
+                    c.CodeUrl.Contains(p, StringComparison.OrdinalIgnoreCase));
+                return idx >= 0 ? idx : 99;
+            })
+            .ToList();
+
+        var errors = new List<string>();
+        foreach (var candidate in ordered)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.CodeUrl)) continue;
+            try
+            {
+                var resolved = await TryExtractDirectStreamAsync(candidate, pageUrl, ct);
+                if (resolved is not null)
+                {
+                    return resolved;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{candidate.Server}: {ex.Message}");
+            }
+        }
+
+        throw new InvalidOperationException(
+            errors.Count > 0
+                ? $"No se pudo extraer un stream directo de AnimeFLV ({string.Join(" | ", errors.Take(3))})."
+                : "No se pudo extraer ningún stream compatible de AnimeFLV.");
+    }
+
+    private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(AnimeSearchEntry entry, string origin, CancellationToken ct)
+    {
+        try
+        {
+            var html = await GetHtmlAsync(entry.Url, origin, ct);
+            return ParseEpisodesFromAnimePage(html, origin, entry.Title, entry.CoverUrl);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static List<CatalogItem> ParseLatestEpisodes(string html, string origin)
+    {
+        var items = new List<CatalogItem>();
+        var idx = 0;
+
+        // 1) Formato WordPress (animeflv.or.at): <div class="Episode"><a href="..."><figure class="Image"><img src="..."></figure><h2 class="Title">...</h2><p>Episodio <span>9</span></p></a></div>
+        foreach (Match m in WpEpisodeCardRegex().Matches(html))
+        {
+            var href = m.Groups["href"].Value.Trim();
+            var rawImg = m.Groups["img"].Value.Trim();
+            var title = WebUtility.HtmlDecode(m.Groups["title"].Value.Trim());
+            var epNum = m.Groups["ep"].Value.Trim();
+            if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(title)) continue;
+
+            var epTag = !string.IsNullOrWhiteSpace(epNum) ? $"Ep. {epNum}" : ExtractEpisodeNumberTag(title);
+            var cleanAnime = StripEpisodeSuffix(title);
+            var fullUrl = CombineUrl(origin, href);
+            var coverUrl = string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg);
+
+            items.Add(new CatalogItem
+            {
+                Title = title,
+                AnimeTitle = cleanAnime,
+                EpisodeTag = epTag,
+                CoverImageUrl = coverUrl,
+                WebStreamPageUrl = fullUrl,
+                ReleaseGroup = "AnimeFLV",
+                PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                PublishedDisplay = "Reciente · AnimeFLV",
+                IsRecent = true,
+                Category = "AnimeFLV",
+                PageOrder = idx++
+            });
+        }
+
+        if (items.Count > 0) return items;
+
+        // 2) Formato clásico (www3.animeflv.net): <ul class="ListEpisodios ...">
+        var listMatch = LatestEpisodesBlockRegex().Match(html);
+        var scope = listMatch.Success ? listMatch.Value : html;
+
+        foreach (Match m in EpisodeCardRegex().Matches(scope))
+        {
+            var href = m.Groups["href"].Value.Trim();
+            var rawImg = m.Groups["img"].Value.Trim();
+            var capi = WebUtility.HtmlDecode(m.Groups["capi"].Value.Trim());
+            var title = WebUtility.HtmlDecode(m.Groups["title"].Value.Trim());
+            if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(title)) continue;
+
+            var epTag = ExtractEpisodeNumberTag(capi);
+            var fullUrl = CombineUrl(origin, href);
+            var coverUrl = string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg);
+
+            items.Add(new CatalogItem
+            {
+                Title = string.IsNullOrWhiteSpace(epTag) ? title : $"{title} - {epTag}",
+                AnimeTitle = title,
+                EpisodeTag = epTag,
+                CoverImageUrl = coverUrl,
+                WebStreamPageUrl = fullUrl,
+                ReleaseGroup = "AnimeFLV",
+                PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                PublishedDisplay = "Reciente · AnimeFLV",
+                IsRecent = true,
+                Category = "AnimeFLV",
+                PageOrder = idx++
+            });
+        }
+
+        return items;
+    }
+
+    private async Task<List<AnimeSearchEntry>> TryFetchWpCatalogPageAsync(string origin, int page, CancellationToken ct)
+    {
+        var results = new List<AnimeSearchEntry>();
+        try
+        {
+            var apiUrl = $"{origin}/wp-json/wp/v2/categories?parent=1&per_page=24&page={page}";
+            var json = await GetHtmlAsync(apiUrl, origin, ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return results;
+
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var count = item.TryGetProperty("count", out var c) ? c.GetInt32() : 0;
+                var name = item.TryGetProperty("name", out var n) ? WebUtility.HtmlDecode(n.GetString() ?? "") : "";
+                var link = item.TryGetProperty("link", out var l) ? l.GetString() ?? "" : "";
+                if (count <= 0 || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(link)) continue;
+                results.Add(new AnimeSearchEntry(name, link, null));
+            }
+        }
+        catch
+        {
+        }
+        return results;
+    }
+
+    private async Task<List<AnimeSearchEntry>> TrySearchWpGenreApiAsync(string origin, string genreSlug, int page, CancellationToken ct)
+    {
+        var results = new List<AnimeSearchEntry>();
+        try
+        {
+            var genreUrl = $"{origin}/wp-json/wp/v2/genre?slug={Uri.EscapeDataString(genreSlug.ToLowerInvariant())}";
+            var genreJson = await GetHtmlAsync(genreUrl, origin, ct);
+            using var gDoc = JsonDocument.Parse(genreJson);
+            if (gDoc.RootElement.ValueKind != JsonValueKind.Array || gDoc.RootElement.GetArrayLength() == 0)
+                return results;
+
+            var genreId = gDoc.RootElement[0].GetProperty("id").GetInt32();
+            var postsUrl = $"{origin}/wp-json/wp/v2/posts?genre={genreId}&per_page=24&page={page}";
+            var postsJson = await GetHtmlAsync(postsUrl, origin, ct);
+            using var pDoc = JsonDocument.Parse(postsJson);
+            if (pDoc.RootElement.ValueKind != JsonValueKind.Array) return results;
+
+            foreach (var post in pDoc.RootElement.EnumerateArray())
+            {
+                var titleObj = post.TryGetProperty("title", out var t) ? t : default;
+                var rawTitle = titleObj.ValueKind == JsonValueKind.Object && titleObj.TryGetProperty("rendered", out var r)
+                    ? WebUtility.HtmlDecode(r.GetString() ?? "")
+                    : "";
+                var link = post.TryGetProperty("link", out var l) ? l.GetString() ?? "" : "";
+                if (string.IsNullOrWhiteSpace(rawTitle) || string.IsNullOrWhiteSpace(link)) continue;
+                results.Add(new AnimeSearchEntry(StripEpisodeSuffix(rawTitle), link, null));
+            }
+        }
+        catch
+        {
+        }
+        return results;
+    }
+
+    private async Task<List<AnimeSearchEntry>> TrySearchWpCategoriesApiAsync(string origin, string query, CancellationToken ct)
+    {
+        var results = new List<AnimeSearchEntry>();
+        try
+        {
+            var apiUrl = $"{origin}/wp-json/wp/v2/categories?search={Uri.EscapeDataString(query)}&per_page=10";
+            var json = await GetHtmlAsync(apiUrl, origin, ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return results;
+
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                var count = item.TryGetProperty("count", out var c) ? c.GetInt32() : 0;
+                var name = item.TryGetProperty("name", out var n) ? WebUtility.HtmlDecode(n.GetString() ?? "") : "";
+                var link = item.TryGetProperty("link", out var l) ? l.GetString() ?? "" : "";
+                if (count <= 0 || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(link)) continue;
+                results.Add(new AnimeSearchEntry(name, link, null));
+            }
+        }
+        catch
+        {
+        }
+        return results;
+    }
+
+    private static List<AnimeSearchEntry> SearchWpDirectoryLinks(string html, string origin, string query)
+    {
+        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0) return [];
+
+        var matches = new List<(AnimeSearchEntry Entry, int Score)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Match m in WpDirectoryLinkRegex().Matches(html))
+        {
+            var title = WebUtility.HtmlDecode(m.Groups["title"].Value.Trim());
+            var href = m.Groups["href"].Value.Trim();
+            if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(href)) continue;
+
+            var fullUrl = CombineUrl(origin, href);
+            if (!seen.Add(fullUrl)) continue;
+
+            var allMatch = tokens.All(t => title.Contains(t, StringComparison.OrdinalIgnoreCase));
+            if (!allMatch) continue;
+
+            var score = title.StartsWith(query, StringComparison.OrdinalIgnoreCase) ? 100 : 50;
+            matches.Add((new AnimeSearchEntry(title, fullUrl, null), score));
+        }
+
+        return matches
+            .OrderByDescending(x => x.Score)
+            .ThenBy(x => x.Entry.Title.Length)
+            .Select(x => x.Entry)
+            .ToList();
+    }
+
+    private static List<AnimeSearchEntry> ParseSearchAnimes(string html, string origin)
+    {
+        var entries = new List<AnimeSearchEntry>();
+        foreach (Match m in SearchAnimeCardRegex().Matches(html))
+        {
+            var href = m.Groups["href"].Value.Trim();
+            var rawImg = m.Groups["img"].Value.Trim();
+            var title = WebUtility.HtmlDecode(m.Groups["title"].Value.Trim());
+            if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(title)) continue;
+
+            entries.Add(new AnimeSearchEntry(
+                title,
+                CombineUrl(origin, href),
+                string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg)));
+        }
+        return entries;
+    }
+
+    private static List<CatalogItem> ParseEpisodesFromAnimePage(string html, string origin, string fallbackTitle, string? fallbackCover)
+    {
+        var items = new List<CatalogItem>();
+
+        // 1) Formato WordPress (animeflv.or.at): <script type="application/json" class="animeflv-episodes-data">[...]</script>
+        var wpDataMatch = WpEpisodesDataRegex().Match(html);
+        if (wpDataMatch.Success)
+        {
+            var posterMatch = WpAnimePosterRegex().Match(html);
+            var cover = posterMatch.Success ? CombineUrl(origin, posterMatch.Groups[1].Value) : fallbackCover;
+            var animeTitle = string.IsNullOrWhiteSpace(fallbackTitle) ? "Anime" : fallbackTitle;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(wpDataMatch.Groups[1].Value);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    var idx = 0;
+                    foreach (var ep in doc.RootElement.EnumerateArray())
+                    {
+                        var permalink = ep.TryGetProperty("permalink", out var p) ? p.GetString() : null;
+                        var num = ep.TryGetProperty("number", out var n) ? n.ToString() : null;
+                        if (string.IsNullOrWhiteSpace(permalink)) continue;
+
+                        var epTag = !string.IsNullOrWhiteSpace(num) ? $"Ep. {num}" : null;
+                        items.Add(new CatalogItem
+                        {
+                            Title = string.IsNullOrWhiteSpace(epTag) ? animeTitle : $"{animeTitle} - {epTag}",
+                            AnimeTitle = animeTitle,
+                            EpisodeTag = epTag,
+                            CoverImageUrl = cover,
+                            WebStreamPageUrl = permalink,
+                            ReleaseGroup = "AnimeFLV",
+                            PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                            PublishedDisplay = "AnimeFLV",
+                            IsRecent = idx < 3,
+                            Category = "AnimeFLV",
+                            PageOrder = idx++
+                        });
+                    }
+                    if (items.Count > 0) return items;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // 2) Formato clásico (www3.animeflv.net): var anime_info = [...]; var episodes = [[...]];
+        var infoMatch = AnimeInfoVarRegex().Match(html);
+        var classicTitle = fallbackTitle;
+        var slug = string.Empty;
+
+        if (infoMatch.Success)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(infoMatch.Groups[1].Value);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() >= 3)
+                {
+                    var t = doc.RootElement[1].GetString();
+                    var s = doc.RootElement[2].GetString();
+                    if (!string.IsNullOrWhiteSpace(t)) classicTitle = t;
+                    if (!string.IsNullOrWhiteSpace(s)) slug = s;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(slug)) return items;
+
+        var epMatch = EpisodesVarRegex().Match(html);
+        if (!epMatch.Success) return items;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(epMatch.Groups[1].Value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return items;
+
+            var idx = 0;
+            foreach (var ep in doc.RootElement.EnumerateArray())
+            {
+                if (ep.ValueKind != JsonValueKind.Array || ep.GetArrayLength() < 1) continue;
+                var epNum = ep[0].ToString();
+                var epTag = $"Ep. {epNum}";
+                var epUrl = $"{origin}/ver/{slug}-{epNum}";
+
+                items.Add(new CatalogItem
+                {
+                    Title = $"{classicTitle} - {epTag}",
+                    AnimeTitle = classicTitle,
+                    EpisodeTag = epTag,
+                    CoverImageUrl = fallbackCover,
+                    WebStreamPageUrl = epUrl,
+                    ReleaseGroup = "AnimeFLV",
+                    PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                    PublishedDisplay = "AnimeFLV",
+                    IsRecent = idx < 3,
+                    Category = "AnimeFLV",
+                    PageOrder = idx++
+                });
+            }
+        }
+        catch
+        {
+        }
+
+        return items;
+    }
+
+    private static List<VideoServerCandidate> ParseAllVideoCandidates(string html)
+    {
+        var list = new List<VideoServerCandidate>();
+
+        // 1) Formato WordPress (animeflv.or.at): botones con data-src en Base64
+        foreach (Match m in WpServerButtonRegex().Matches(html))
+        {
+            var server = WebUtility.HtmlDecode(m.Groups["server"].Value.Trim());
+            var b64 = m.Groups["src"].Value.Trim();
+            var decoded = TryDecodeBase64(b64);
+            if (!string.IsNullOrWhiteSpace(decoded) && decoded.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(new VideoServerCandidate("SUB", server, server, decoded));
+            }
+        }
+
+        if (list.Count > 0) return list;
+
+        // 2) Formato clásico (www3.animeflv.net): var videos = {...};
+        var videosMatch = VideosJsonRegex().Match(html);
+        if (!videosMatch.Success) return list;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(videosMatch.Groups[1].Value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return list;
+
+            foreach (var langProp in doc.RootElement.EnumerateObject())
+            {
+                if (langProp.Value.ValueKind != JsonValueKind.Array) continue;
+                foreach (var entry in langProp.Value.EnumerateArray())
+                {
+                    var server = entry.TryGetProperty("server", out var s) ? s.GetString() ?? "" : "";
+                    var title = entry.TryGetProperty("title", out var t) ? t.GetString() ?? server : server;
+                    var code = entry.TryGetProperty("code", out var c) ? c.GetString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(code))
+                    {
+                        list.Add(new VideoServerCandidate(langProp.Name, server, title, code));
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+        return list;
+    }
+
+    public async Task<ResolvedWebStream?> TryExtractFromEmbedAsync(
+        string serverName,
+        string embedOrDirectUrl,
+        string referer,
+        CancellationToken ct)
+        => await TryExtractDirectStreamAsync(new VideoServerCandidate("SUB", serverName, serverName, embedOrDirectUrl), referer, ct);
+
+    private async Task<ResolvedWebStream?> TryExtractDirectStreamAsync(
+        VideoServerCandidate candidate,
+        string referer,
+        CancellationToken ct)
+    {
+        var embedUrl = candidate.CodeUrl.StartsWith("//", StringComparison.Ordinal)
+            ? "https:" + candidate.CodeUrl
+            : candidate.CodeUrl;
+
+        // Si ya es un enlace directo .mp4 / .m3u8 o un endpoint HLS como player.zilla-networks.com/m3u8/...
+        if (DirectMediaUrlRegex().IsMatch(embedUrl) ||
+            embedUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase))
+        {
+            if (embedUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                embedUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase))
+            {
+                if (await IsHlsPlayableAsync(embedUrl, referer, ct))
+                {
+                    return new ResolvedWebStream(embedUrl, candidate.Title, referer);
+                }
+                return null;
+            }
+            return new ResolvedWebStream(embedUrl, candidate.Title, referer);
+        }
+
+        var html = await GetHtmlAsync(embedUrl, referer, ct);
+
+        // Si la respuesta ya es una playlist HLS (#EXTM3U)
+        if (html.TrimStart().StartsWith("#EXTM3U", StringComparison.Ordinal))
+        {
+            if (await IsHlsPlaylistPlayableAsync(html, embedUrl, referer, ct))
+            {
+                return new ResolvedWebStream(embedUrl, candidate.Title, referer);
+            }
+            return null;
+        }
+
+        // 0) MP4Upload: player.src({ type: "video/mp4", src: "..." })
+        if (candidate.Server.Contains("mp4upload", StringComparison.OrdinalIgnoreCase) ||
+            embedUrl.Contains("mp4upload", StringComparison.OrdinalIgnoreCase))
+        {
+            var mp4Match = Mp4UploadSrcRegex().Match(html);
+            if (mp4Match.Success)
+            {
+                var mp4Url = mp4Match.Groups[1].Value.Trim();
+                return new ResolvedWebStream(mp4Url, "MP4Upload", "https://www.mp4upload.com/");
+            }
+        }
+
+        // 1) YourUpload
+        if (candidate.Server.Contains("yourupload", StringComparison.OrdinalIgnoreCase))
+        {
+            var ogMatch = OgVideoRegex().Match(html);
+            var fileMatch = JsFileUrlRegex().Match(html);
+            var mediaUrl = ogMatch.Success ? ogMatch.Groups[1].Value : fileMatch.Success ? fileMatch.Groups[1].Value : null;
+            if (!string.IsNullOrWhiteSpace(mediaUrl))
+            {
+                return new ResolvedWebStream(WebUtility.HtmlDecode(mediaUrl), "YourUpload", "https://www.yourupload.com/");
+            }
+        }
+
+        // 2) VOE (seguir redirección JS si existe)
+        if (candidate.Server.Contains("voe", StringComparison.OrdinalIgnoreCase))
+        {
+            var jsRedir = JsRedirectRegex().Match(html);
+            if (jsRedir.Success)
+            {
+                embedUrl = jsRedir.Groups[1].Value;
+                html = await GetHtmlAsync(embedUrl, referer, ct);
+            }
+
+            var hlsMatch = VoeHlsRegex().Match(html);
+            if (hlsMatch.Success)
+            {
+                var raw = hlsMatch.Groups[1].Value;
+                var decoded = raw.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? raw
+                    : TryDecodeBase64(raw);
+                if (!string.IsNullOrWhiteSpace(decoded) && decoded.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ResolvedWebStream(decoded, "VOE", embedUrl);
+                }
+            }
+        }
+
+        // 3) Extracción genérica de .m3u8 / .mp4 en scripts del embed
+        var genericMatch = GenericStreamSourceRegex().Match(html);
+        if (genericMatch.Success)
+        {
+            return new ResolvedWebStream(genericMatch.Groups[1].Value, candidate.Title, embedUrl);
+        }
+
+        // 4) Respaldo con yt-dlp si está disponible
+        var ytDlpUrl = await TryResolveWithYtDlpAsync(embedUrl, ct);
+        if (!string.IsNullOrWhiteSpace(ytDlpUrl))
+        {
+            return new ResolvedWebStream(ytDlpUrl, $"{candidate.Title} (yt-dlp)", embedUrl);
+        }
+
+        return null;
+    }
+
+    private async Task<bool> IsHlsPlayableAsync(string m3u8Url, string referer, CancellationToken ct)
+    {
+        try
+        {
+            var playlist = await GetHtmlAsync(m3u8Url, referer, ct);
+            return await IsHlsPlaylistPlayableAsync(playlist, m3u8Url, referer, ct);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<bool> IsHlsPlaylistPlayableAsync(string playlist, string baseM3u8Url, string referer, CancellationToken ct)
+    {
+        if (!playlist.TrimStart().StartsWith("#EXTM3U", StringComparison.Ordinal)) return false;
+
+        string? firstSegUrl = null;
+        var mapMatch = HlsMapUriRegex().Match(playlist);
+        if (mapMatch.Success)
+        {
+            firstSegUrl = mapMatch.Groups[1].Value.Trim();
+        }
+        else
+        {
+            foreach (var rawLine in playlist.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (line.StartsWith('#')) continue;
+                firstSegUrl = line;
+                break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(firstSegUrl)) return true;
+        if (!firstSegUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(baseM3u8Url, UriKind.Absolute, out var baseUri) &&
+            Uri.TryCreate(baseUri, firstSegUrl, out var absSeg))
+        {
+            firstSegUrl = absSeg.ToString();
+        }
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, firstSegUrl);
+            req.Headers.UserAgent.ParseAdd(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            req.Headers.TryAddWithoutValidation("Referer", referer);
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 63);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private async Task<string> GetHtmlAsync(string url, string? referer, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if (!string.IsNullOrWhiteSpace(referer))
+        {
+            req.Headers.TryAddWithoutValidation("Referer", referer);
+        }
+
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadAsStringAsync(ct);
+    }
+
+    private static async Task<string?> TryResolveWithYtDlpAsync(string embedUrl, CancellationToken ct)
+    {
+        var ytDlpExe = ResolveYtDlpPath();
+        if (ytDlpExe is null) return null;
+
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = ytDlpExe,
+                    Arguments = $"-g --no-warnings \"{embedUrl}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            proc.Start();
+            var output = await proc.StandardOutput.ReadToEndAsync(ct);
+            await proc.WaitForExitAsync(ct);
+
+            if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(output))
+            {
+                var firstLine = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
+                if (!string.IsNullOrWhiteSpace(firstLine) && firstLine.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    return firstLine;
+                }
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    private static string? ResolveYtDlpPath()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        var local = Path.Combine(baseDir, "tools", "yt-dlp.exe");
+        if (File.Exists(local)) return local;
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var candidate = Path.Combine(dir.Trim(), "yt-dlp.exe");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static string? TryDecodeBase64(string value)
+    {
+        try
+        {
+            var bytes = Convert.FromBase64String(value);
+            return Encoding.UTF8.GetString(bytes);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string CombineUrl(string origin, string pathOrUrl)
+    {
+        if (pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return pathOrUrl;
+        }
+        if (pathOrUrl.StartsWith("//", StringComparison.Ordinal))
+        {
+            return "https:" + pathOrUrl;
+        }
+        return pathOrUrl.StartsWith('/') ? origin + pathOrUrl : $"{origin}/{pathOrUrl}";
+    }
+
+    private static string StripEpisodeSuffix(string title)
+        => EpisodeSuffixRegex().Replace(title, string.Empty).Trim();
+
+    private static string? ExtractEpisodeNumberTag(string capiText)
+    {
+        var m = DigitsRegex().Match(capiText);
+        return m.Success ? $"Ep. {m.Value}" : null;
+    }
+
+    private sealed record AnimeSearchEntry(string Title, string Url, string? CoverUrl);
+    private sealed record VideoServerCandidate(string Language, string Server, string Title, string CodeUrl);
+    public sealed record ResolvedWebStream(string StreamUrl, string ServerName, string? Referer);
+
+    [GeneratedRegex(@"<div\s+class=""Episode""[^>]*>\s*<a\s+href=""(?<href>[^""]+)""[^>]*>.*?<img[^>]+src=""(?<img>[^""]+)"".*?<h2\s+class=""Title""[^>]*>(?<title>[^<]+)</h2>.*?<p>[^<]*<span>(?<ep>[^<]*)</span>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex WpEpisodeCardRegex();
+
+    [GeneratedRegex(@"<a\s+title=""(?<title>[^""]+)""\s+href=""(?<href>https?://[^""]+/anime/[^""]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex WpDirectoryLinkRegex();
+
+    [GeneratedRegex(@"<script[^>]+class=""animeflv-episodes-data""[^>]*>(.*?)</script>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex WpEpisodesDataRegex();
+
+    [GeneratedRegex(@"class=""poster-image""[^>]*src=""([^""]+)""|<img[^>]+src=""([^""]+)""[^>]+class=""poster-image""", RegexOptions.IgnoreCase)]
+    private static partial Regex WpAnimePosterRegex();
+
+    [GeneratedRegex(@"<span\s+class=""tooltip-text""[^>]*>(?<server>[^<]+)</span>\s*<button[^>]+data-src=""(?<src>[^""]+)""", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex WpServerButtonRegex();
+
+    [GeneratedRegex(@"\s+Episodio\s+\d+(?:\.\d+)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex EpisodeSuffixRegex();
+
+    [GeneratedRegex(@"<ul\s+class=""ListEpisodios[^""]*""[^>]*>.*?</ul>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex LatestEpisodesBlockRegex();
+
+    [GeneratedRegex(@"<a\s+href=""(?<href>/ver/[^""]+)""[^>]*>.*?<img[^>]+src=""(?<img>[^""]+)"".*?<span\s+class=""Capi""[^>]*>(?<capi>[^<]*)</span>.*?<strong\s+class=""Title""[^>]*>(?<title>[^<]+)</strong>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex EpisodeCardRegex();
+
+    [GeneratedRegex(@"<article\s+class=""Anime[^""]*""[^>]*>.*?<a\s+href=""(?<href>/anime/[^""]+)"".*?<img[^>]+src=""(?<img>[^""]+)"".*?<h3\s+class=""Title""[^>]*>(?<title>[^<]+)</h3>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex SearchAnimeCardRegex();
+
+    [GeneratedRegex(@"var\s+anime_info\s*=\s*(\[[^\]]+\])\s*;", RegexOptions.Singleline)]
+    private static partial Regex AnimeInfoVarRegex();
+
+    [GeneratedRegex(@"var\s+episodes\s*=\s*(\[\[.*?\]\])\s*;", RegexOptions.Singleline)]
+    private static partial Regex EpisodesVarRegex();
+
+    [GeneratedRegex(@"var\s+videos\s*=\s*(\{.*?\})\s*;", RegexOptions.Singleline)]
+    private static partial Regex VideosJsonRegex();
+
+    [GeneratedRegex(@"\.(m3u8|mp4)(\?|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex DirectMediaUrlRegex();
+
+    [GeneratedRegex(@"<meta\s+property=""og:video""\s+content=""([^""]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex OgVideoRegex();
+
+    [GeneratedRegex(@"file\s*:\s*['""](https?://[^'""]+)['""]", RegexOptions.IgnoreCase)]
+    private static partial Regex JsFileUrlRegex();
+
+    [GeneratedRegex(@"['""]hls['""]\s*:\s*['""]([^'""]+)['""]", RegexOptions.IgnoreCase)]
+    private static partial Regex VoeHlsRegex();
+
+    [GeneratedRegex(@"(https?://[^\s""'<>]+\.(?:m3u8|mp4)(?:\?[^\s""'<>]*)?)", RegexOptions.IgnoreCase)]
+    private static partial Regex GenericStreamSourceRegex();
+
+    [GeneratedRegex(@"player\.src\(\s*\{[^}]*?src\s*:\s*['""](https?://[^'""]+)['""]", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex Mp4UploadSrcRegex();
+
+    [GeneratedRegex(@"window\.location\.href\s*=\s*['""](https?://[^'""]+)['""]", RegexOptions.IgnoreCase)]
+    private static partial Regex JsRedirectRegex();
+
+    [GeneratedRegex(@"#EXT-X-MAP:URI=""([^""]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex HlsMapUriRegex();
+
+    [GeneratedRegex(@"\d+(?:\.\d+)?")]
+    private static partial Regex DigitsRegex();
+}

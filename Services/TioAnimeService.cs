@@ -1,0 +1,425 @@
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AnimeW.Models;
+
+namespace AnimeW.Services;
+
+public sealed partial class TioAnimeService
+{
+    private readonly HttpClient _http;
+    private readonly AnimeFlvService _extractor;
+
+    public TioAnimeService(HttpClient http, AnimeFlvService extractor)
+    {
+        _http = http;
+        _extractor = extractor;
+    }
+
+    public static bool IsTioAnimeUri(Uri uri)
+        => uri.Host.Contains("tioanime", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<CatalogResponse> FetchCatalogAsync(
+        Uri baseUri,
+        string? rawQuery,
+        string? genre = null,
+        int page = 1,
+        CancellationToken ct = default)
+    {
+        var origin = $"{baseUri.Scheme}://{baseUri.Authority}";
+        var query = rawQuery?.Trim() ?? string.Empty;
+        var cleanGenre = genre?.Trim() ?? string.Empty;
+        var safePage = Math.Max(1, page);
+
+        if (!string.IsNullOrWhiteSpace(cleanGenre))
+        {
+            var dirUrl = BuildGenreUrl(origin, cleanGenre, safePage);
+            var dirHtml = await GetHtmlAsync(dirUrl, origin, ct);
+            var entries = ParseSearchAnimes(dirHtml, origin);
+            var genreItems = entries.Select((e, idx) => new CatalogItem
+            {
+                Title = e.Title,
+                AnimeTitle = e.Title,
+                CoverImageUrl = e.CoverUrl,
+                WebStreamPageUrl = e.Url,
+                ReleaseGroup = "TioAnime",
+                PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                PublishedDisplay = $"Género · TioAnime",
+                IsRecent = false,
+                Category = "TioAnime",
+                Genres = [cleanGenre],
+                PageOrder = idx
+            }).ToList();
+
+            return new CatalogResponse
+            {
+                SourceUrl = dirUrl,
+                SourceType = "tioanime",
+                FeedTitle = $"TioAnime · Género: {cleanGenre}",
+                AppliedQuery = cleanGenre,
+                Items = genreItems
+            };
+        }
+
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            if (safePage > 1)
+            {
+                var dirUrl = $"{origin}/directorio?p={safePage}";
+                var dirHtml = await GetHtmlAsync(dirUrl, origin, ct);
+                var entries = ParseSearchAnimes(dirHtml, origin);
+                var pageItems = entries.Select((e, idx) => new CatalogItem
+                {
+                    Title = e.Title,
+                    AnimeTitle = e.Title,
+                    CoverImageUrl = e.CoverUrl,
+                    WebStreamPageUrl = e.Url,
+                    ReleaseGroup = "TioAnime",
+                    PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                    PublishedDisplay = "Catálogo · TioAnime",
+                    IsRecent = false,
+                    Category = "TioAnime",
+                    PageOrder = idx
+                }).ToList();
+
+                return new CatalogResponse
+                {
+                    SourceUrl = dirUrl,
+                    SourceType = "tioanime",
+                    FeedTitle = $"TioAnime · Página {safePage}",
+                    AppliedQuery = string.Empty,
+                    Items = pageItems
+                };
+            }
+
+            var html = await GetHtmlAsync(origin, origin, ct);
+            var items = ParseLatestEpisodes(html, origin);
+
+            return new CatalogResponse
+            {
+                SourceUrl = origin,
+                SourceType = "tioanime",
+                FeedTitle = "TioAnime · Últimos Episodios",
+                AppliedQuery = string.Empty,
+                Items = items
+            };
+        }
+
+        var searchUrl = $"{origin}/directorio?q={Uri.EscapeDataString(query)}";
+        var searchHtml = await GetHtmlAsync(searchUrl, origin, ct);
+        var animeEntries = ParseSearchAnimes(searchHtml, origin);
+
+        var episodeItems = new List<CatalogItem>();
+        var topAnimes = animeEntries.Take(2).ToList();
+        var animeTasks = topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, ct)).ToArray();
+        var episodeLists = await Task.WhenAll(animeTasks);
+
+        foreach (var list in episodeLists)
+        {
+            episodeItems.AddRange(list);
+        }
+
+        return new CatalogResponse
+        {
+            SourceUrl = searchUrl,
+            SourceType = "tioanime",
+            FeedTitle = $"TioAnime · \"{query}\"",
+            AppliedQuery = query,
+            Items = episodeItems
+        };
+    }
+
+    public async Task<AnimeFlvService.ResolvedWebStream> ResolveEpisodeStreamAsync(string pageUrl, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri))
+        {
+            throw new ArgumentException("URL de episodio de TioAnime inválida.");
+        }
+
+        var origin = $"{pageUri.Scheme}://{pageUri.Authority}";
+        var html = await GetHtmlAsync(pageUrl, origin, ct);
+
+        if (pageUri.AbsolutePath.StartsWith("/anime/", StringComparison.OrdinalIgnoreCase))
+        {
+            var episodes = ParseEpisodesFromAnimePage(html, origin, string.Empty, null);
+            if (episodes.Count == 0 || string.IsNullOrWhiteSpace(episodes[0].WebStreamPageUrl))
+            {
+                throw new InvalidOperationException("No se encontraron episodios disponibles en TioAnime.");
+            }
+            pageUrl = episodes[0].WebStreamPageUrl!;
+            html = await GetHtmlAsync(pageUrl, origin, ct);
+        }
+
+        var videosMatch = VideosArrayRegex().Match(html);
+        if (!videosMatch.Success)
+        {
+            throw new InvalidOperationException("No se encontró la lista de servidores de video en TioAnime.");
+        }
+
+        var candidates = ParseVideoArray(videosMatch.Groups[1].Value);
+        if (candidates.Count == 0)
+        {
+            throw new InvalidOperationException("El episodio de TioAnime no tiene servidores disponibles.");
+        }
+
+        var preferredOrder = new[] { "yourupload", "mp4upload", "voe", "okru", "streamwish", "filemoon", "stape", "streamtape" };
+        var ordered = candidates
+            .OrderBy(c =>
+            {
+                var idx = Array.FindIndex(preferredOrder, p =>
+                    c.Server.Contains(p, StringComparison.OrdinalIgnoreCase) ||
+                    c.Url.Contains(p, StringComparison.OrdinalIgnoreCase));
+                return idx >= 0 ? idx : 99;
+            })
+            .ToList();
+
+        var errors = new List<string>();
+        foreach (var candidate in ordered)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Url)) continue;
+            try
+            {
+                var resolved = await _extractor.TryExtractFromEmbedAsync(candidate.Server, candidate.Url, pageUrl, ct);
+                if (resolved is not null)
+                {
+                    return resolved;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{candidate.Server}: {ex.Message}");
+            }
+        }
+
+        throw new InvalidOperationException(
+            errors.Count > 0
+                ? $"No se pudo extraer un stream directo de TioAnime ({string.Join(" | ", errors.Take(3))})."
+                : "No se pudo extraer ningún stream compatible de TioAnime.");
+    }
+
+    private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(AnimeEntry entry, string origin, CancellationToken ct)
+    {
+        try
+        {
+            var html = await GetHtmlAsync(entry.Url, origin, ct);
+            return ParseEpisodesFromAnimePage(html, origin, entry.Title, entry.CoverUrl);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static List<CatalogItem> ParseLatestEpisodes(string html, string origin)
+    {
+        var items = new List<CatalogItem>();
+        var idx = 0;
+
+        foreach (Match m in LatestEpisodeRegex().Matches(html))
+        {
+            var href = m.Groups["href"].Value.Trim();
+            var rawImg = m.Groups["img"].Value.Trim();
+            var title = WebUtility.HtmlDecode(m.Groups["title"].Value.Trim());
+            if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(title)) continue;
+
+            var epMatch = TrailingEpisodeNumRegex().Match(title);
+            var epTag = epMatch.Success ? $"Ep. {epMatch.Groups[1].Value}" : null;
+            var cleanAnime = epMatch.Success ? title[..epMatch.Index].Trim() : title;
+
+            items.Add(new CatalogItem
+            {
+                Title = title,
+                AnimeTitle = cleanAnime,
+                EpisodeTag = epTag,
+                CoverImageUrl = string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg),
+                WebStreamPageUrl = CombineUrl(origin, href),
+                ReleaseGroup = "TioAnime",
+                PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                PublishedDisplay = "Reciente · TioAnime",
+                IsRecent = true,
+                Category = "TioAnime",
+                PageOrder = idx++
+            });
+        }
+
+        return items;
+    }
+
+    private static List<AnimeEntry> ParseSearchAnimes(string html, string origin)
+    {
+        var list = new List<AnimeEntry>();
+        foreach (Match m in SearchAnimeRegex().Matches(html))
+        {
+            var href = m.Groups["href"].Value.Trim();
+            var rawImg = m.Groups["img"].Value.Trim();
+            var title = WebUtility.HtmlDecode(m.Groups["title"].Value.Trim());
+            if (string.IsNullOrWhiteSpace(href) || string.IsNullOrWhiteSpace(title)) continue;
+
+            list.Add(new AnimeEntry(
+                title,
+                CombineUrl(origin, href),
+                string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg)));
+        }
+        return list;
+    }
+
+    private static List<CatalogItem> ParseEpisodesFromAnimePage(string html, string origin, string fallbackTitle, string? fallbackCover)
+    {
+        var items = new List<CatalogItem>();
+        var infoMatch = AnimeInfoRegex().Match(html);
+        var slug = string.Empty;
+        var animeTitle = fallbackTitle;
+
+        if (infoMatch.Success)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(infoMatch.Groups[1].Value);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() >= 3)
+                {
+                    var s = doc.RootElement[1].GetString();
+                    var t = doc.RootElement[2].GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) slug = s;
+                    if (!string.IsNullOrWhiteSpace(t)) animeTitle = t;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(slug)) return items;
+
+        var epMatch = EpisodesArrayRegex().Match(html);
+        if (!epMatch.Success) return items;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(epMatch.Groups[1].Value);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return items;
+
+            var seenEp = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var idx = 0;
+            foreach (var ep in doc.RootElement.EnumerateArray())
+            {
+                var epNum = ep.ToString();
+                if (string.IsNullOrWhiteSpace(epNum) || !seenEp.Add(epNum)) continue;
+
+                var epTag = $"Ep. {epNum}";
+                items.Add(new CatalogItem
+                {
+                    Title = $"{animeTitle} - {epTag}",
+                    AnimeTitle = animeTitle,
+                    EpisodeTag = epTag,
+                    CoverImageUrl = fallbackCover,
+                    WebStreamPageUrl = $"{origin}/ver/{slug}-{epNum}",
+                    ReleaseGroup = "TioAnime",
+                    PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                    PublishedDisplay = "TioAnime",
+                    IsRecent = idx < 3,
+                    Category = "TioAnime",
+                    PageOrder = idx++
+                });
+            }
+        }
+        catch
+        {
+        }
+
+        return items;
+    }
+
+    private static List<VideoCandidate> ParseVideoArray(string jsonArray)
+    {
+        var list = new List<VideoCandidate>();
+        try
+        {
+            using var doc = JsonDocument.Parse(jsonArray);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+
+            foreach (var entry in doc.RootElement.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Array || entry.GetArrayLength() < 2) continue;
+                var server = entry[0].GetString() ?? "";
+                var url = entry[1].GetString() ?? "";
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    list.Add(new VideoCandidate(server, url));
+                }
+            }
+        }
+        catch
+        {
+        }
+        return list;
+    }
+
+    private async Task<string> GetHtmlAsync(string url, string? referer, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        req.Headers.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if (!string.IsNullOrWhiteSpace(referer))
+        {
+            req.Headers.TryAddWithoutValidation("Referer", referer);
+        }
+
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+        resp.EnsureSuccessStatusCode();
+        return await resp.Content.ReadAsStringAsync(ct);
+    }
+
+    private static string CombineUrl(string origin, string pathOrUrl)
+    {
+        if (pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return pathOrUrl;
+        }
+        if (pathOrUrl.StartsWith("//", StringComparison.Ordinal))
+        {
+            return "https:" + pathOrUrl;
+        }
+        return pathOrUrl.StartsWith('/') ? origin + pathOrUrl : $"{origin}/{pathOrUrl}";
+    }
+
+    private static string BuildGenreUrl(string origin, string genreSlug, int page)
+    {
+        var slug = genreSlug.Trim().ToLowerInvariant();
+        if (slug == "gore")
+        {
+            return $"{origin}/directorio?genero[]=terror&genero[]=seinen&p={page}";
+        }
+        if (slug == "isekai")
+        {
+            return $"{origin}/directorio?q=isekai&p={page}";
+        }
+        return $"{origin}/directorio?genero[]={Uri.EscapeDataString(slug)}&p={page}";
+    }
+
+    private sealed record AnimeEntry(string Title, string Url, string? CoverUrl);
+    private sealed record VideoCandidate(string Server, string Url);
+
+    [GeneratedRegex(@"<article\s+class=""episode""[^>]*>\s*<a\s+href=""(?<href>[^""]+)""[^>]*>.*?<img[^>]+src=""(?<img>[^""]+)"".*?<h3\s+class=""title""[^>]*>(?<title>[^<]+)</h3>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex LatestEpisodeRegex();
+
+    [GeneratedRegex(@"<article\s+class=""anime""[^>]*>\s*<a\s+href=""(?<href>[^""]+)""[^>]*>.*?<img[^>]+src=""(?<img>[^""]+)"".*?<h3\s+class=""title""[^>]*>(?<title>[^<]+)</h3>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex SearchAnimeRegex();
+
+    [GeneratedRegex(@"var\s+anime_info\s*=\s*(\[[^\]]+\])\s*;", RegexOptions.Singleline)]
+    private static partial Regex AnimeInfoRegex();
+
+    [GeneratedRegex(@"var\s+episodes\s*=\s*(\[[^\]]+\])\s*;", RegexOptions.Singleline)]
+    private static partial Regex EpisodesArrayRegex();
+
+    [GeneratedRegex(@"var\s+videos\s*=\s*(\[\[.*?\]\])\s*;", RegexOptions.Singleline)]
+    private static partial Regex VideosArrayRegex();
+
+    [GeneratedRegex(@"\s+(\d+(?:\.\d+)?)$")]
+    private static partial Regex TrailingEpisodeNumRegex();
+}

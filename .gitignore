@@ -1,0 +1,7 @@
+bin/
+obj/
+data/
+tools/*.exe
+*.user
+*.suo
+.vs/

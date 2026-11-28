@@ -1,0 +1,494 @@
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using AnimeW.Models;
+
+namespace AnimeW.Services;
+
+public sealed partial class AnimeArtworkService
+{
+    private const string AniListEndpoint = "https://graphql.anilist.co";
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private readonly HttpClient _http;
+    private readonly string _cacheFilePath;
+    private readonly ConcurrentDictionary<string, AnimeArtworkInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _saveLock = new(1, 1);
+
+    public AnimeArtworkService(SourceStoreService store, HttpClient http)
+    {
+        _http = http;
+        _cacheFilePath = Path.Combine(store.DataDirectory, "artwork-cache.json");
+        LoadCacheFromDisk();
+    }
+
+    public async Task EnrichCatalogItemsAsync(List<CatalogItem> items, CancellationToken ct = default)
+    {
+        if (items.Count == 0) return;
+
+        // 1. Paso rápido en memoria (0ms): aplicar carátulas ya conocidas instantáneamente
+        foreach (var item in items)
+        {
+            var clean = !string.IsNullOrWhiteSpace(item.AnimeTitle)
+                ? item.AnimeTitle
+                : ExtractCleanAnimeTitle(item.Title);
+            item.AnimeTitle = clean;
+            if (string.IsNullOrWhiteSpace(item.ReleaseGroup))
+                item.ReleaseGroup = ExtractReleaseGroup(item.Title);
+            if (string.IsNullOrWhiteSpace(item.EpisodeTag))
+                item.EpisodeTag = ExtractEpisodeTag(item.Title);
+
+            if (!string.IsNullOrWhiteSpace(clean) &&
+                _cache.TryGetValue(clean, out var art) &&
+                !string.IsNullOrWhiteSpace(art.CoverUrl))
+            {
+                ApplyArtworkToItem(item, art);
+            }
+        }
+
+        var uniqueKeys = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            var clean = item.AnimeTitle;
+            if (!string.IsNullOrWhiteSpace(clean) &&
+                (!_cache.TryGetValue(clean, out var cached) || string.IsNullOrWhiteSpace(cached.Synopsis)) &&
+                seen.Add(clean))
+            {
+                uniqueKeys.Add(clean);
+            }
+        }
+
+        if (uniqueKeys.Count > 0)
+        {
+            foreach (var chunk in uniqueKeys.Take(36).Chunk(18))
+            {
+                await FetchAniListBatchAsync(chunk, ct);
+            }
+
+            _ = SaveCacheToDiskAsync();
+
+            // Reaplicar tras la descarga de los nuevos metadatos
+            foreach (var item in items)
+            {
+                if (!string.IsNullOrWhiteSpace(item.AnimeTitle) &&
+                    _cache.TryGetValue(item.AnimeTitle, out var art) &&
+                    !string.IsNullOrWhiteSpace(art.CoverUrl))
+                {
+                    ApplyArtworkToItem(item, art);
+                }
+            }
+        }
+    }
+
+    private static void ApplyArtworkToItem(CatalogItem item, AnimeArtworkInfo art)
+    {
+        if (!string.IsNullOrWhiteSpace(art.DisplayTitle))
+        {
+            item.AnimeTitle = art.DisplayTitle;
+        }
+        item.CoverImageUrl = art.CoverUrl;
+        item.BannerImageUrl = !string.IsNullOrWhiteSpace(art.BannerUrl) ? art.BannerUrl : art.CoverUrl;
+        item.AverageScore = art.AverageScore;
+        item.Genres = art.Genres;
+        item.Synopsis = art.Synopsis;
+        item.Year = art.Year;
+        item.TotalEpisodes = art.TotalEpisodes;
+        if (!string.IsNullOrWhiteSpace(art.AccentColor))
+        {
+            item.AccentColor = art.AccentColor;
+        }
+    }
+
+    public async Task<List<AnimeArtworkInfo>> SuggestAnimeAsync(string rawQuery, CancellationToken ct = default)
+    {
+        var clean = rawQuery.Trim();
+        clean = TrailingLightKeywordsRegex().Replace(clean, "").Trim();
+        if (clean.Length < 2) return [];
+
+        // 1. Búsqueda instantánea en caché de memoria (0 ms)
+        var memMatches = _cache.Values
+            .Where(a => !string.IsNullOrWhiteSpace(a.DisplayTitle) &&
+                        (a.DisplayTitle.Contains(clean, StringComparison.OrdinalIgnoreCase) ||
+                         (!string.IsNullOrWhiteSpace(a.SearchKey) && a.SearchKey.Contains(clean, StringComparison.OrdinalIgnoreCase))))
+            .DistinctBy(a => a.DisplayTitle)
+            .Take(6)
+            .ToList();
+
+        if (memMatches.Count >= 4)
+        {
+            return memMatches;
+        }
+
+        const string gql = """
+            query ($s: String) {
+              Page(page: 1, perPage: 6) {
+                media(search: $s, type: ANIME, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+                  title { romaji english }
+                  seasonYear
+                  averageScore
+                  episodes
+                  genres
+                  description(asHtml: false)
+                  bannerImage
+                  coverImage { extraLarge large color }
+                }
+              }
+            }
+            """;
+
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(4));
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                query = gql,
+                variables = new { s = clean }
+            });
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, AniListEndpoint)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+
+            using var resp = await _http.SendAsync(req, cts.Token);
+            if (!resp.IsSuccessStatusCode) return [];
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+
+            if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
+                !dataEl.TryGetProperty("Page", out var pageEl) ||
+                !pageEl.TryGetProperty("media", out var mediaArr))
+            {
+                return [];
+            }
+
+            var list = new List<AnimeArtworkInfo>();
+            foreach (var m in mediaArr.EnumerateArray())
+            {
+                var info = ParseMediaNode(string.Empty, m);
+                if (info is not null && !string.IsNullOrWhiteSpace(info.CoverUrl))
+                {
+                    _cache[info.DisplayTitle] = info;
+                    list.Add(info);
+                }
+            }
+
+            return list;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private async Task FetchAniListBatchAsync(string[] titles, CancellationToken ct)
+    {
+        if (titles.Length == 0) return;
+
+        var sb = new StringBuilder("query (");
+        var vars = new Dictionary<string, object>();
+
+        for (var i = 0; i < titles.Length; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            sb.Append($"$s{i}: String");
+            vars[$"s{i}"] = titles[i];
+        }
+
+        sb.Append(") {");
+        for (var i = 0; i < titles.Length; i++)
+        {
+            sb.Append($$"""
+                 q{{i}}: Media(search: $s{{i}}, type: ANIME, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+                   title { romaji english }
+                   seasonYear
+                   averageScore
+                   episodes
+                   genres
+                   description(asHtml: false)
+                   bannerImage
+                   coverImage { extraLarge large color }
+                 }
+                """);
+        }
+        sb.Append('}');
+
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(4));
+
+            var payload = JsonSerializer.Serialize(new
+            {
+                query = sb.ToString(),
+                variables = vars
+            });
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, AniListEndpoint)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+
+            using var resp = await _http.SendAsync(req, cts.Token);
+            if (!resp.IsSuccessStatusCode) return;
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+
+            if (!doc.RootElement.TryGetProperty("data", out var dataEl)) return;
+
+            for (var i = 0; i < titles.Length; i++)
+            {
+                var key = titles[i];
+                if (dataEl.TryGetProperty($"q{i}", out var mediaEl) && mediaEl.ValueKind == JsonValueKind.Object)
+                {
+                    var parsed = ParseMediaNode(key, mediaEl);
+                    if (parsed is not null)
+                    {
+                        _cache[key] = parsed;
+                        continue;
+                    }
+                }
+
+                _cache.TryAdd(key, new AnimeArtworkInfo { SearchKey = key, DisplayTitle = key });
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static AnimeArtworkInfo? ParseMediaNode(string searchKey, JsonElement m)
+    {
+        string? english = null;
+        string? romaji = null;
+        if (m.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.Object)
+        {
+            if (tEl.TryGetProperty("english", out var en) && en.ValueKind == JsonValueKind.String)
+                english = en.GetString();
+            if (tEl.TryGetProperty("romaji", out var ro) && ro.ValueKind == JsonValueKind.String)
+                romaji = ro.GetString();
+        }
+
+        var display = !string.IsNullOrWhiteSpace(romaji) ? romaji! : (english ?? searchKey);
+
+        string? banner = null;
+        if (m.TryGetProperty("bannerImage", out var bEl) && bEl.ValueKind == JsonValueKind.String)
+        {
+            banner = bEl.GetString();
+        }
+
+        string? cover = null;
+        string color = "#6366F1";
+        if (m.TryGetProperty("coverImage", out var cEl) && cEl.ValueKind == JsonValueKind.Object)
+        {
+            if (cEl.TryGetProperty("extraLarge", out var xl) && xl.ValueKind == JsonValueKind.String)
+                cover = xl.GetString();
+            if (string.IsNullOrWhiteSpace(cover) && cEl.TryGetProperty("large", out var lg) && lg.ValueKind == JsonValueKind.String)
+                cover = lg.GetString();
+            if (cEl.TryGetProperty("color", out var col) && col.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(col.GetString()))
+                color = col.GetString()!;
+        }
+
+        int? year = null;
+        if (m.TryGetProperty("seasonYear", out var yEl) && yEl.ValueKind == JsonValueKind.Number && yEl.TryGetInt32(out var yr))
+        {
+            year = yr;
+        }
+
+        int? score = null;
+        if (m.TryGetProperty("averageScore", out var scEl) && scEl.ValueKind == JsonValueKind.Number && scEl.TryGetInt32(out var sc))
+        {
+            score = sc;
+        }
+
+        int? totalEps = null;
+        if (m.TryGetProperty("episodes", out var epEl) && epEl.ValueKind == JsonValueKind.Number && epEl.TryGetInt32(out var eps))
+        {
+            totalEps = eps;
+        }
+
+        var genres = new List<string>();
+        if (m.TryGetProperty("genres", out var gEl) && gEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var g in gEl.EnumerateArray().Take(4))
+            {
+                if (g.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(g.GetString()))
+                {
+                    genres.Add(g.GetString()!);
+                }
+            }
+        }
+
+        string? synopsis = null;
+        if (m.TryGetProperty("description", out var dEl) && dEl.ValueKind == JsonValueKind.String)
+        {
+            var rawDesc = dEl.GetString();
+            if (!string.IsNullOrWhiteSpace(rawDesc))
+            {
+                synopsis = HtmlTagStripRegex().Replace(rawDesc, " ");
+                synopsis = MultiSpaceRegex().Replace(synopsis, " ").Trim();
+            }
+        }
+
+        return new AnimeArtworkInfo
+        {
+            SearchKey = string.IsNullOrWhiteSpace(searchKey) ? display : searchKey,
+            DisplayTitle = display,
+            CoverUrl = cover,
+            BannerUrl = banner,
+            AccentColor = color,
+            Year = year,
+            AverageScore = score,
+            TotalEpisodes = totalEps,
+            Genres = genres,
+            Synopsis = synopsis
+        };
+    }
+
+    public static string ExtractCleanAnimeTitle(string rawTitle)
+    {
+        if (string.IsNullOrWhiteSpace(rawTitle)) return string.Empty;
+
+        var s = FileExtensionRegex().Replace(rawTitle, "");
+        s = BracketBlockRegex().Replace(s, " ");
+        s = DotOrUnderscoreRegex().Replace(s, " ");
+
+        var cutMatch = EpisodeOrTechCutoffRegex().Match(s);
+        if (cutMatch.Success && cutMatch.Index >= 2)
+        {
+            s = s[..cutMatch.Index];
+        }
+
+        s = TrailingHyphenNumberRegex().Replace(s, "");
+        s = MultiSpaceRegex().Replace(s, " ").Trim(' ', '-', '~', ':', '|', '/');
+
+        return s.Length >= 2 ? s : rawTitle.Trim();
+    }
+
+    public static string ExtractReleaseGroup(string rawTitle)
+    {
+        var m = LeadingGroupRegex().Match(rawTitle.Trim());
+        if (m.Success) return m.Groups[1].Value.Trim();
+
+        var scene = TrailingSceneGroupRegex().Match(FileExtensionRegex().Replace(rawTitle.Trim(), ""));
+        if (scene.Success) return scene.Groups[1].Value.Trim();
+
+        return string.Empty;
+    }
+
+    public static string? ExtractEpisodeTag(string rawTitle)
+    {
+        var se = SeasonEpisodeRegex().Match(rawTitle);
+        if (se.Success)
+        {
+            var sNum = se.Groups[1].Value.PadLeft(2, '0');
+            var eNum = se.Groups[2].Value.PadLeft(2, '0');
+            return $"T{sNum} · E{eNum}";
+        }
+
+        var ep = StandaloneEpisodeRegex().Match(rawTitle);
+        if (ep.Success)
+        {
+            return $"EP {ep.Groups[1].Value.PadLeft(2, '0')}";
+        }
+
+        if (BatchPackRegex().IsMatch(rawTitle))
+        {
+            return "PACK / TEMPORADA";
+        }
+
+        return null;
+    }
+
+    private void LoadCacheFromDisk()
+    {
+        if (!File.Exists(_cacheFilePath)) return;
+        try
+        {
+            var json = File.ReadAllText(_cacheFilePath);
+            var list = JsonSerializer.Deserialize<List<AnimeArtworkInfo>>(json, JsonOpts);
+            if (list is null) return;
+            foreach (var item in list)
+            {
+                if (!string.IsNullOrWhiteSpace(item.SearchKey) && !string.IsNullOrWhiteSpace(item.CoverUrl))
+                {
+                    _cache[item.SearchKey] = item;
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task SaveCacheToDiskAsync()
+    {
+        await _saveLock.WaitAsync();
+        try
+        {
+            var valid = _cache.Values.Where(v => !string.IsNullOrWhiteSpace(v.CoverUrl)).ToList();
+            await using var fs = File.Create(_cacheFilePath);
+            await JsonSerializer.SerializeAsync(fs, valid, JsonOpts);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _saveLock.Release();
+        }
+    }
+
+    [GeneratedRegex(@"^\[([^\]]{1,28})\]")]
+    private static partial Regex LeadingGroupRegex();
+
+    [GeneratedRegex(@"-([A-Za-z0-9]{2,14})$")]
+    private static partial Regex TrailingSceneGroupRegex();
+
+    [GeneratedRegex(@"\bS(\d{1,2})E(\d{1,3})\b", RegexOptions.IgnoreCase)]
+    private static partial Regex SeasonEpisodeRegex();
+
+    [GeneratedRegex(@"(?:-\s*|\bEp\.?\s*|\bE)(\d{1,4})(?:v\d+)?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex StandaloneEpisodeRegex();
+
+    [GeneratedRegex(@"\b(?:batch|complete|temporada\s*completa|\d+\s*-\s*\d+)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex BatchPackRegex();
+
+    [GeneratedRegex(@"<[^>]+>")]
+    private static partial Regex HtmlTagStripRegex();
+
+    [GeneratedRegex(@"\.(?:mkv|mp4|webm|avi|m4v|mov|ts)$", RegexOptions.IgnoreCase)]
+    private static partial Regex FileExtensionRegex();
+
+    [GeneratedRegex(@"\[[^\]]*\]|\([^\)]*\)|\{[^\}]*\}")]
+    private static partial Regex BracketBlockRegex();
+
+    [GeneratedRegex(@"[._]+")]
+    private static partial Regex DotOrUnderscoreRegex();
+
+    [GeneratedRegex(@"\b(?:S\d{1,2}(?:E\d{1,3})?|E\d{1,3}|Ep\.?\s*\d+|\d+(?:st|nd|rd|th)\s+Season|Season\s*\d+|Temporada\s*\d+|Part\s*\d+|Cour\s*\d+|2160p|1080p|720p|480p|4K|HEVC|x265|x264|AV1|10bit|WEBRip|WEB[\s\-]?DL|BDRip|BluRay|MULTI|Dual[\s\-]?Audio|Batch|Complete)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex EpisodeOrTechCutoffRegex();
+
+    [GeneratedRegex(@"\s+-\s+\d+(?:v\d+)?.*$")]
+    private static partial Regex TrailingHyphenNumberRegex();
+
+    [GeneratedRegex(@"\b(?:x265|hevc|h\.?265|av1|ligero|1080p|720p|4k)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex TrailingLightKeywordsRegex();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex MultiSpaceRegex();
+}
