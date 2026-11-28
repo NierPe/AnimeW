@@ -209,6 +209,18 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 _sessionTitle = displayTitle;
                 _errorMessage = null;
 
+                var existingLocal = FindExistingDownloadedFile(displayTitle);
+                if (!string.IsNullOrWhiteSpace(existingLocal))
+                {
+                    _directStreamUrl = existingLocal;
+                    _directStreamReferer = null;
+                    _activeFileFullPath = existingLocal;
+                    _keepAsDownload = true;
+                    _directDownloadPercent = 100;
+                    DirectStreamReady?.Invoke(new Uri(existingLocal).AbsoluteUri, $"{displayTitle} · Offline", null);
+                    return BuildStatusSnapshot();
+                }
+
                 string resolvedUrl;
                 string serverName;
                 string? referer = null;
@@ -718,6 +730,35 @@ public sealed class TorrentStreamService : IAsyncDisposable
         {
             Interlocked.Exchange(ref _directDownloadStarted, 0);
         }
+    }
+
+    public string? FindExistingDownloadedFile(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title) || !Directory.Exists(_store.DownloadsDirectory))
+            return null;
+
+        var safeName = SanitizeFileName(title);
+        var exact = Path.Combine(_store.DownloadsDirectory, safeName + ".mp4");
+        if (File.Exists(exact)) return exact;
+
+        var normTarget = NormalizeForMatch(title);
+        if (string.IsNullOrWhiteSpace(normTarget)) return null;
+
+        var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v" };
+        foreach (var file in Directory.EnumerateFiles(_store.DownloadsDirectory))
+        {
+            if (!videoExts.Contains(Path.GetExtension(file))) continue;
+            var nameOnly = Path.GetFileNameWithoutExtension(file);
+            var normFile = NormalizeForMatch(nameOnly);
+            if (normFile == normTarget) return file;
+        }
+        return null;
+    }
+
+    private static string NormalizeForMatch(string s)
+    {
+        var lower = s.ToLowerInvariant().Replace("episodio", "").Replace("ep", "");
+        return new string(lower.Where(char.IsLetterOrDigit).ToArray());
     }
 
     private static string SanitizeFileName(string name)

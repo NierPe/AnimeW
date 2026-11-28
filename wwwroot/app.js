@@ -322,6 +322,15 @@
   // =========================================================
   // MI BIBLIOTECA (Stremio Library)
   // =========================================================
+  async function deleteDownloadedFile(fileName) {
+    try {
+      await api(`/api/downloads?fileName=${encodeURIComponent(fileName)}`, { method: "DELETE" });
+      await refreshDownloads();
+    } catch (err) {
+      showAlert("No se pudo eliminar la descarga: " + err.message);
+    }
+  }
+
   async function refreshDownloads() {
     try {
       state.downloads = await api("/api/downloads");
@@ -415,7 +424,7 @@
       delOffBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
       delOffBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await api(`/api/downloads/${encodeURIComponent(dl.fileName)}`, { method: "DELETE" });
+        await deleteDownloadedFile(dl.fileName);
         renderLibraryView();
       });
 
@@ -632,11 +641,43 @@
       el.metaEpisodePills.appendChild(p);
     }
 
-    // Renderizar StreamsList estilo Stremio/Torrentio ordenando por mayor cantidad de Seeders primero
-    const visibleStreams = (state.activeMetaEpisodeFilter === "ALL"
+    // Quedarse solo con la mejor fuente por episodio (mayor resolución/rapidez o ya descargado)
+    const epKeyFor = (st) => {
+      if (st.episodeTag) {
+        const m = st.episodeTag.match(/\d+(?:\.\d+)?/);
+        if (m) return `ep_${m[0]}`;
+      }
+      const m2 = (st.title || "").match(/(?:ep\.?|episodio|\-)\s*(\d+(?:\.\d+)?)\s*$/i);
+      return m2 ? `ep_${m2[1]}` : (st.title || "").toLowerCase();
+    };
+    const scoreStream = (st) => {
+      let s = 0;
+      if (findDownloadedMatch(st.title)) s += 10000;
+      const t = (st.title || "").toLowerCase();
+      if (t.includes("2160p") || t.includes("4k")) s += 400;
+      else if (t.includes("1080p")) s += 300;
+      else if (t.includes("720p")) s += 200;
+      else if (t.includes("480p")) s += 100;
+      if (st.seeders != null) s += Math.min(st.seeders, 99);
+      if ((st.releaseGroup || "").toLowerCase().includes("tioanime")) s += 50;
+      if ((st.releaseGroup || "").toLowerCase().includes("animeflv")) s += 20;
+      return s;
+    };
+
+    const rawList = state.activeMetaEpisodeFilter === "ALL"
       ? [...meta.streams]
-      : meta.streams.filter((s) => (s.episodeTag || "Especial / Otro") === state.activeMetaEpisodeFilter))
-      .sort((a, b) => (b.seeders ?? -1) - (a.seeders ?? -1));
+      : meta.streams.filter((s) => (s.episodeTag || "Especial / Otro") === state.activeMetaEpisodeFilter);
+
+    const bestByEpisode = new Map();
+    for (const st of rawList) {
+      const k = epKeyFor(st);
+      const prev = bestByEpisode.get(k);
+      if (!prev || scoreStream(st) > scoreStream(prev)) {
+        bestByEpisode.set(k, st);
+      }
+    }
+
+    const visibleStreams = Array.from(bestByEpisode.values()).sort((a, b) => (b.seeders ?? -1) - (a.seeders ?? -1));
 
     el.metaStreamsList.innerHTML = "";
     for (const st of visibleStreams) {
@@ -705,8 +746,7 @@
         delDlBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
         delDlBtn.addEventListener("click", async (e) => {
           e.stopPropagation();
-          await api(`/api/downloads/${encodeURIComponent(dlMatch.fileName)}`, { method: "DELETE" });
-          await refreshDownloads();
+          await deleteDownloadedFile(dlMatch.fileName);
           renderMetaDetailsModal();
           renderCatalogView();
         });
@@ -1152,8 +1192,7 @@
         delCardDlBtn.innerHTML = `<svg style="width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
         delCardDlBtn.addEventListener("click", async (e) => {
           e.stopPropagation();
-          await api(`/api/downloads/${encodeURIComponent(dlCardMatch.fileName)}`, { method: "DELETE" });
-          await refreshDownloads();
+          await deleteDownloadedFile(dlCardMatch.fileName);
           renderCatalogView();
         });
 

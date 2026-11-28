@@ -313,8 +313,9 @@ public partial class MainWindow : Window
             _currentTitleFillRatio = 0.08;
             _animatedPulseRatio = 0.08;
 
-            SaveChapterLabel.Text = "Descargar";
-            SaveChapterBtn.IsEnabled = true;
+            var alreadyDownloaded = _server.Streamer.FindExistingDownloadedFile(meta.EpisodeTitle) is not null;
+            SaveChapterLabel.Text = alreadyDownloaded ? "✓ Descargado" : "Descargar";
+            SaveChapterBtn.IsEnabled = !alreadyDownloaded;
 
             PlayerEpisodeTitle.Text = meta.EpisodeTitle;
             PlayerFileSubtitle.Text = "Conectando con peers en paralelo...";
