@@ -18,7 +18,11 @@ public sealed partial class TioAnimeService
     }
 
     public static bool IsTioAnimeUri(Uri uri)
-        => uri.Host.Contains("tioanime", StringComparison.OrdinalIgnoreCase);
+        => uri.Host.Contains("tioanime", StringComparison.OrdinalIgnoreCase) ||
+           uri.Host.Contains("tiohentai", StringComparison.OrdinalIgnoreCase);
+
+    private static string GetSiteLabel(string origin)
+        => origin.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) ? "TioHentai" : "TioAnime";
 
     public async Task<CatalogResponse> FetchCatalogAsync(
         Uri baseUri,
@@ -28,6 +32,8 @@ public sealed partial class TioAnimeService
         CancellationToken ct = default)
     {
         var origin = $"{baseUri.Scheme}://{baseUri.Authority}";
+        var siteLabel = GetSiteLabel(origin);
+        var sourceType = siteLabel.ToLowerInvariant();
         var query = rawQuery?.Trim() ?? string.Empty;
         var cleanGenre = genre?.Trim() ?? string.Empty;
         var safePage = Math.Max(1, page);
@@ -43,11 +49,11 @@ public sealed partial class TioAnimeService
                 AnimeTitle = e.Title,
                 CoverImageUrl = e.CoverUrl,
                 WebStreamPageUrl = e.Url,
-                ReleaseGroup = "TioAnime",
+                ReleaseGroup = siteLabel,
                 PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
-                PublishedDisplay = $"Género · TioAnime",
+                PublishedDisplay = $"Género · {siteLabel}",
                 IsRecent = false,
-                Category = "TioAnime",
+                Category = siteLabel,
                 Genres = [cleanGenre],
                 PageOrder = idx
             }).ToList();
@@ -55,8 +61,8 @@ public sealed partial class TioAnimeService
             return new CatalogResponse
             {
                 SourceUrl = dirUrl,
-                SourceType = "tioanime",
-                FeedTitle = $"TioAnime · Género: {cleanGenre}",
+                SourceType = sourceType,
+                FeedTitle = $"{siteLabel} · Género: {cleanGenre}",
                 AppliedQuery = cleanGenre,
                 Items = genreItems
             };
@@ -75,32 +81,32 @@ public sealed partial class TioAnimeService
                     AnimeTitle = e.Title,
                     CoverImageUrl = e.CoverUrl,
                     WebStreamPageUrl = e.Url,
-                    ReleaseGroup = "TioAnime",
+                    ReleaseGroup = siteLabel,
                     PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
-                    PublishedDisplay = "Catálogo · TioAnime",
+                    PublishedDisplay = $"Catálogo · {siteLabel}",
                     IsRecent = false,
-                    Category = "TioAnime",
+                    Category = siteLabel,
                     PageOrder = idx
                 }).ToList();
 
                 return new CatalogResponse
                 {
                     SourceUrl = dirUrl,
-                    SourceType = "tioanime",
-                    FeedTitle = $"TioAnime · Página {safePage}",
+                    SourceType = sourceType,
+                    FeedTitle = $"{siteLabel} · Página {safePage}",
                     AppliedQuery = string.Empty,
                     Items = pageItems
                 };
             }
 
             var html = await GetHtmlAsync(origin, origin, ct);
-            var items = ParseLatestEpisodes(html, origin);
+            var items = ParseLatestEpisodes(html, origin, siteLabel);
 
             return new CatalogResponse
             {
                 SourceUrl = origin,
-                SourceType = "tioanime",
-                FeedTitle = "TioAnime · Últimos Episodios",
+                SourceType = sourceType,
+                FeedTitle = $"{siteLabel} · Últimos Episodios",
                 AppliedQuery = string.Empty,
                 Items = items
             };
@@ -112,7 +118,7 @@ public sealed partial class TioAnimeService
 
         var episodeItems = new List<CatalogItem>();
         var topAnimes = animeEntries.Take(2).ToList();
-        var animeTasks = topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, ct)).ToArray();
+        var animeTasks = topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, siteLabel, ct)).ToArray();
         var episodeLists = await Task.WhenAll(animeTasks);
 
         foreach (var list in episodeLists)
@@ -123,8 +129,8 @@ public sealed partial class TioAnimeService
         return new CatalogResponse
         {
             SourceUrl = searchUrl,
-            SourceType = "tioanime",
-            FeedTitle = $"TioAnime · \"{query}\"",
+            SourceType = sourceType,
+            FeedTitle = $"{siteLabel} · \"{query}\"",
             AppliedQuery = query,
             Items = episodeItems
         };
@@ -138,14 +144,16 @@ public sealed partial class TioAnimeService
         }
 
         var origin = $"{pageUri.Scheme}://{pageUri.Authority}";
+        var siteLabel = GetSiteLabel(origin);
         var html = await GetHtmlAsync(pageUrl, origin, ct);
 
-        if (pageUri.AbsolutePath.StartsWith("/anime/", StringComparison.OrdinalIgnoreCase))
+        if (pageUri.AbsolutePath.StartsWith("/anime/", StringComparison.OrdinalIgnoreCase) ||
+            pageUri.AbsolutePath.StartsWith("/hentai/", StringComparison.OrdinalIgnoreCase))
         {
-            var episodes = ParseEpisodesFromAnimePage(html, origin, string.Empty, null);
+            var episodes = ParseEpisodesFromAnimePage(html, origin, siteLabel, string.Empty, null);
             if (episodes.Count == 0 || string.IsNullOrWhiteSpace(episodes[0].WebStreamPageUrl))
             {
-                throw new InvalidOperationException("No se encontraron episodios disponibles en TioAnime.");
+                throw new InvalidOperationException($"No se encontraron episodios disponibles en {siteLabel}.");
             }
             pageUrl = episodes[0].WebStreamPageUrl!;
             html = await GetHtmlAsync(pageUrl, origin, ct);
@@ -202,12 +210,12 @@ public sealed partial class TioAnimeService
                 : "No se pudo extraer ningún stream compatible de TioAnime.");
     }
 
-    private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(AnimeEntry entry, string origin, CancellationToken ct)
+    private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(AnimeEntry entry, string origin, string siteLabel, CancellationToken ct)
     {
         try
         {
             var html = await GetHtmlAsync(entry.Url, origin, ct);
-            return ParseEpisodesFromAnimePage(html, origin, entry.Title, entry.CoverUrl);
+            return ParseEpisodesFromAnimePage(html, origin, siteLabel, entry.Title, entry.CoverUrl);
         }
         catch
         {
@@ -215,7 +223,7 @@ public sealed partial class TioAnimeService
         }
     }
 
-    private static List<CatalogItem> ParseLatestEpisodes(string html, string origin)
+    private static List<CatalogItem> ParseLatestEpisodes(string html, string origin, string siteLabel)
     {
         var items = new List<CatalogItem>();
         var idx = 0;
@@ -238,11 +246,11 @@ public sealed partial class TioAnimeService
                 EpisodeTag = epTag,
                 CoverImageUrl = string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg),
                 WebStreamPageUrl = CombineUrl(origin, href),
-                ReleaseGroup = "TioAnime",
+                ReleaseGroup = siteLabel,
                 PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
-                PublishedDisplay = "Reciente · TioAnime",
+                PublishedDisplay = $"Reciente · {siteLabel}",
                 IsRecent = true,
-                Category = "TioAnime",
+                Category = siteLabel,
                 PageOrder = idx++
             });
         }
@@ -268,7 +276,7 @@ public sealed partial class TioAnimeService
         return list;
     }
 
-    private static List<CatalogItem> ParseEpisodesFromAnimePage(string html, string origin, string fallbackTitle, string? fallbackCover)
+    private static List<CatalogItem> ParseEpisodesFromAnimePage(string html, string origin, string siteLabel, string fallbackTitle, string? fallbackCover)
     {
         var items = new List<CatalogItem>();
         var infoMatch = AnimeInfoRegex().Match(html);
@@ -318,11 +326,11 @@ public sealed partial class TioAnimeService
                     EpisodeTag = epTag,
                     CoverImageUrl = fallbackCover,
                     WebStreamPageUrl = $"{origin}/ver/{slug}-{epNum}",
-                    ReleaseGroup = "TioAnime",
+                    ReleaseGroup = siteLabel,
                     PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
-                    PublishedDisplay = "TioAnime",
+                    PublishedDisplay = siteLabel,
                     IsRecent = idx < 3,
-                    Category = "TioAnime",
+                    Category = siteLabel,
                     PageOrder = idx++
                 });
             }

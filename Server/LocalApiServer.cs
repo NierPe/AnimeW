@@ -381,7 +381,8 @@ public sealed class LocalApiServer : IAsyncDisposable
                 {
                     if (!string.IsNullOrWhiteSpace(item.CoverImageUrl) &&
                         (item.CoverImageUrl.Contains("animeflv", StringComparison.OrdinalIgnoreCase) ||
-                         item.CoverImageUrl.Contains("tioanime", StringComparison.OrdinalIgnoreCase)))
+                         item.CoverImageUrl.Contains("tioanime", StringComparison.OrdinalIgnoreCase) ||
+                         item.CoverImageUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase)))
                     {
                         item.CoverImageUrl = $"/api/proxy-image?url={Uri.EscapeDataString(item.CoverImageUrl)}";
                     }

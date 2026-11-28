@@ -368,7 +368,7 @@
   function resolveSafeCoverUrl(url) {
     if (!url) return null;
     if (url.startsWith("/api/proxy-image")) return url;
-    if (/animeflv|tioanime/i.test(url)) {
+    if (/animeflv|tioanime|tiohentai/i.test(url)) {
       return `/api/proxy-image?url=${encodeURIComponent(url)}`;
     }
     return url;
