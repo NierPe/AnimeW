@@ -8,6 +8,10 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>AnimeW</AssemblyName>
     <RootNamespace>AnimeW</RootNamespace>
+    <Authors>NierPe</Authors>
+    <Company>NierPe</Company>
+    <Product>AnimeW</Product>
+    <Version>1.0.0</Version>
     <ApplicationIcon>AnimeW.ico</ApplicationIcon>
   </PropertyGroup>
 

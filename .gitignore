@@ -5,9 +5,13 @@ publish-sc/
 installer/
 data/
 tools/*.exe
+*.pfx
+*.cer
 *.user
 *.suo
 .vs/
 *.rar
 *.zip
 *.exe
+*.pfx
+*.cer
