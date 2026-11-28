@@ -1,7 +1,13 @@
 bin/
 obj/
+publish/
+publish-sc/
+installer/
 data/
 tools/*.exe
 *.user
 *.suo
 .vs/
+*.rar
+*.zip
+*.exe

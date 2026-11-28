@@ -998,6 +998,7 @@ public partial class MainWindow : Window
         _server.Streamer.MarkCurrentSessionForDownload();
         SaveChapterLabel.Text = "0%";
         SaveChapterBtn.IsEnabled = false;
+        Focus();
     }
 
     private void OnFullscreenClick(object sender, RoutedEventArgs e) => SetFullscreen(!_isFullscreen);
@@ -1011,7 +1012,38 @@ public partial class MainWindow : Window
         {
             SetFullscreen(!_isFullscreen);
             e.Handled = true;
+            return;
         }
+
+        if (e.ClickCount == 1 && _mediaPlayer is not null)
+        {
+            var willPlay = !_mediaPlayer.IsPlaying;
+            if (willPlay)
+            {
+                _mediaPlayer.Play();
+            }
+            else
+            {
+                _mediaPlayer.Pause();
+            }
+            TriggerCenterPlayPauseEffect(willPlay);
+        }
+    }
+
+    private void TriggerCenterPlayPauseEffect(bool isPlay)
+    {
+        CenterPlayIcon.Visibility = isPlay ? Visibility.Visible : Visibility.Collapsed;
+        CenterPauseIcon.Visibility = isPlay ? Visibility.Collapsed : Visibility.Visible;
+
+        var dur = TimeSpan.FromMilliseconds(420);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+        var fade = new DoubleAnimation(0.85, 0.0, dur) { EasingFunction = ease };
+        var scale = new DoubleAnimation(0.88, 1.24, dur) { EasingFunction = ease };
+
+        CenterPlayPauseFeedback.BeginAnimation(OpacityProperty, fade);
+        CenterFeedbackScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+        CenterFeedbackScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
     }
 
     private void OnPlayerMouseMove(object sender, MouseEventArgs e) => ShowBarsOnActivity();
@@ -1346,17 +1378,24 @@ public partial class MainWindow : Window
         e.Cancel = true;
         _isShuttingDown = true;
         _telemetryTimer.Stop();
+        _cursorPollTimer.Stop();
         Mouse.OverrideCursor = null;
         Hide();
 
         try
         {
-            await _server.DisposeAsync();
+            if (_mediaPlayer is not null && _mediaPlayer.Length > 10_000 && _mediaPlayer.Time > 3000)
+            {
+                SaveCurrentWatchProgress(_mediaPlayer.Time, _mediaPlayer.Length);
+            }
+            _server.Streamer.CancelActiveRead();
+            await Task.WhenAny(_server.DisposeAsync().AsTask(), Task.Delay(1500));
             _mediaPlayer?.Stop();
             _currentMedia?.Dispose();
             _currentStreamInput?.Dispose();
             _mediaPlayer?.Dispose();
             _libVlc?.Dispose();
+            BrowserView?.Dispose();
         }
         catch
         {
@@ -1364,6 +1403,7 @@ public partial class MainWindow : Window
         finally
         {
             Application.Current.Shutdown();
+            Environment.Exit(0);
         }
     }
 }

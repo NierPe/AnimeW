@@ -53,6 +53,9 @@
     librarySection: document.getElementById("librarySection"),
     libraryCountBadge: document.getElementById("libraryCountBadge"),
     libraryGrid: document.getElementById("libraryGrid"),
+    downloadsSection: document.getElementById("downloadsSection"),
+    downloadsCountBadge: document.getElementById("downloadsCountBadge"),
+    downloadsGrid: document.getElementById("downloadsGrid"),
 
     catalogSection: document.getElementById("catalogSection"),
     continueWatchingSection: document.getElementById("continueWatchingSection"),
@@ -215,6 +218,7 @@
 
     if (navName === "library") {
       el.catalogSection.classList.add("hidden");
+      if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
       el.emptyState.classList.add("hidden");
       el.noResultsState.classList.add("hidden");
       renderLibraryView();
@@ -222,7 +226,18 @@
       return;
     }
 
+    if (navName === "downloads") {
+      el.catalogSection.classList.add("hidden");
+      el.librarySection.classList.add("hidden");
+      el.emptyState.classList.add("hidden");
+      el.noResultsState.classList.add("hidden");
+      renderDownloadsView();
+      if (el.downloadsSection) el.downloadsSection.classList.remove("hidden");
+      return;
+    }
+
     el.librarySection.classList.add("hidden");
+    if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
     if (state.items.length > 0) {
       el.catalogSection.classList.remove("hidden");
       renderCatalogView();
@@ -350,24 +365,43 @@
     return state.downloads.find((d) => norm(d.title) === target || norm(d.title).includes(target) || target.includes(norm(d.title))) || null;
   }
 
-  async function renderLibraryView() {
-    const lib = state.config.library || [];
-    el.libraryGrid.innerHTML = "";
-
-    let downloads = [];
-    try {
-      downloads = await api("/api/downloads");
-    } catch {
-      downloads = [];
+  function resolveSafeCoverUrl(url) {
+    if (!url) return null;
+    if (url.startsWith("/api/proxy-image")) return url;
+    if (/animeflv|tioanime/i.test(url)) {
+      return `/api/proxy-image?url=${encodeURIComponent(url)}`;
     }
+    return url;
+  }
 
-    el.libraryCountBadge.textContent = `${lib.length + downloads.length} guardado${lib.length + downloads.length === 1 ? "" : "s"}`;
+  function findCoverForTitle(title) {
+    const norm = (s) => (s || "").toLowerCase().replace(/\b(ep|episodio)\b/g, "").replace(/[^a-z0-9]+/g, "");
+    const target = norm(title);
+    if (!target) return null;
+    const all = [...(state.items || []), ...(state.config.continueWatching || []), ...(state.config.library || [])];
+    for (const x of all) {
+      const k = norm(x.animeTitle || x.title);
+      if (k && (target.includes(k) || k.includes(target)) && (x.coverImageUrl || x.bannerImageUrl)) {
+        return resolveSafeCoverUrl(x.coverImageUrl || x.bannerImageUrl);
+      }
+    }
+    return null;
+  }
 
-    if (lib.length === 0 && downloads.length === 0) {
+  async function renderDownloadsView() {
+    if (!el.downloadsGrid) return;
+    await refreshDownloads();
+    const downloads = state.downloads || [];
+    if (el.downloadsCountBadge) {
+      el.downloadsCountBadge.textContent = `${downloads.length} capítulo${downloads.length === 1 ? "" : "s"}`;
+    }
+    el.downloadsGrid.innerHTML = "";
+
+    if (downloads.length === 0) {
       const addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "btn btn-secondary";
-      addBtn.title = "Explorar animes para añadir a Mi Biblioteca";
+      addBtn.title = "Ir a Inicio";
       addBtn.style.width = "52px";
       addBtn.style.height = "52px";
       addBtn.style.borderRadius = "14px";
@@ -377,7 +411,7 @@
       addBtn.style.borderColor = "rgba(244, 117, 33, 0.4)";
       addBtn.textContent = "+";
       addBtn.addEventListener("click", () => switchNavigation("board"));
-      el.libraryGrid.appendChild(addBtn);
+      el.downloadsGrid.appendChild(addBtn);
       return;
     }
 
@@ -388,6 +422,14 @@
       const wrap = document.createElement("div");
       wrap.className = "stremio-poster-wrap";
       wrap.style.background = gradientForTitle(dl.title);
+
+      const cover = findCoverForTitle(dl.title);
+      if (cover) {
+        const img = document.createElement("img");
+        img.src = cover;
+        img.addEventListener("error", () => img.remove());
+        wrap.appendChild(img);
+      }
 
       const badge = document.createElement("span");
       badge.className = "poster-streams-count";
@@ -423,12 +465,12 @@
       const delOffBtn = document.createElement("button");
       delOffBtn.type = "button";
       delOffBtn.className = "btn btn-secondary btn-xs btn-lib-active";
-      delOffBtn.title = "Eliminar descarga";
+      delOffBtn.title = "Borrar de descargados";
       delOffBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
       delOffBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
         await deleteDownloadedFile(dl.fileName);
-        renderLibraryView();
+        renderDownloadsView();
       });
 
       dlActions.append(playOffBtn, delOffBtn);
@@ -440,7 +482,31 @@
           body: JSON.stringify({ fileName: dl.fileName })
         });
       });
-      el.libraryGrid.appendChild(card);
+      el.downloadsGrid.appendChild(card);
+    }
+  }
+
+  function renderLibraryView() {
+    const lib = state.config.library || [];
+    el.libraryGrid.innerHTML = "";
+    el.libraryCountBadge.textContent = `${lib.length} guardado${lib.length === 1 ? "" : "s"}`;
+
+    if (lib.length === 0) {
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-secondary";
+      addBtn.title = "Explorar animes para añadir a Mi Biblioteca";
+      addBtn.style.width = "52px";
+      addBtn.style.height = "52px";
+      addBtn.style.borderRadius = "14px";
+      addBtn.style.fontSize = "24px";
+      addBtn.style.fontWeight = "600";
+      addBtn.style.color = "var(--primary)";
+      addBtn.style.borderColor = "rgba(244, 117, 33, 0.4)";
+      addBtn.textContent = "+";
+      addBtn.addEventListener("click", () => switchNavigation("board"));
+      el.libraryGrid.appendChild(addBtn);
+      return;
     }
 
     for (const entry of lib) {
@@ -449,9 +515,12 @@
 
       const wrap = document.createElement("div");
       wrap.className = "stremio-poster-wrap";
-      if (entry.coverImageUrl) {
+      wrap.style.background = gradientForTitle(entry.animeTitle);
+      const coverSrc = resolveSafeCoverUrl(entry.coverImageUrl) || findCoverForTitle(entry.animeTitle);
+      if (coverSrc) {
         const img = document.createElement("img");
-        img.src = entry.coverImageUrl;
+        img.src = coverSrc;
+        img.addEventListener("error", () => img.remove());
         wrap.appendChild(img);
       }
 
@@ -644,14 +713,18 @@
       el.metaEpisodePills.appendChild(p);
     }
 
-    // Quedarse solo con la mejor fuente por episodio (mayor resolución/rapidez o ya descargado)
-    const epKeyFor = (st) => {
+    const epNumFor = (st) => {
       if (st.episodeTag) {
         const m = st.episodeTag.match(/\d+(?:\.\d+)?/);
-        if (m) return `ep_${m[0]}`;
+        if (m) return parseFloat(m[0]);
       }
       const m2 = (st.title || "").match(/(?:ep\.?|episodio|\-)\s*(\d+(?:\.\d+)?)\s*$/i);
-      return m2 ? `ep_${m2[1]}` : (st.title || "").toLowerCase();
+      return m2 ? parseFloat(m2[1]) : Number.MAX_SAFE_INTEGER;
+    };
+
+    const epKeyFor = (st) => {
+      const n = epNumFor(st);
+      return n < Number.MAX_SAFE_INTEGER ? `ep_${n}` : (st.title || "").toLowerCase();
     };
     const scoreStream = (st) => {
       let s = 0;
@@ -680,7 +753,7 @@
       }
     }
 
-    const visibleStreams = Array.from(bestByEpisode.values()).sort((a, b) => (b.seeders ?? -1) - (a.seeders ?? -1));
+    const visibleStreams = Array.from(bestByEpisode.values()).sort((a, b) => epNumFor(a) - epNumFor(b));
 
     el.metaStreamsList.innerHTML = "";
     for (const st of visibleStreams) {
@@ -1450,32 +1523,21 @@
     let nextItem = null;
     const cleanCurrentTitle = (item.animeTitle || item.title || "").toLowerCase();
 
+    const epNumFromItem = (it) => {
+      const m = (it.episodeTag || it.title || "").match(/(\d+(?:\.\d+)?)/);
+      return m ? parseFloat(m[1]) : Number.MAX_SAFE_INTEGER;
+    };
+
     if (state.activeMetaSeries && Array.isArray(state.activeMetaSeries.streams)) {
-      const streams = state.activeMetaSeries.streams;
-      const curIdx = streams.findIndex(
-        (s) =>
-          (item.torrentUrl && s.torrentUrl === item.torrentUrl) ||
-          (item.magnetUri && s.magnetUri === item.magnetUri) ||
-          (item.webStreamPageUrl && s.webStreamPageUrl === item.webStreamPageUrl) ||
-          s.title === item.title
-      );
-      if (curIdx >= 0 && curIdx + 1 < streams.length) {
-        nextItem = streams[curIdx + 1];
-      }
+      const streams = [...state.activeMetaSeries.streams].sort((a, b) => epNumFromItem(a) - epNumFromItem(b));
+      const curEp = epNumFromItem(item);
+      nextItem = streams.find((s) => epNumFromItem(s) > curEp) || null;
     } else if (Array.isArray(state.items)) {
-      const sameAnimeStreams = state.items.filter(
-        (s) => (s.animeTitle || s.title || "").toLowerCase() === cleanCurrentTitle
-      );
-      const curIdx = sameAnimeStreams.findIndex(
-        (s) =>
-          (item.torrentUrl && s.torrentUrl === item.torrentUrl) ||
-          (item.magnetUri && s.magnetUri === item.magnetUri) ||
-          (item.webStreamPageUrl && s.webStreamPageUrl === item.webStreamPageUrl) ||
-          s.title === item.title
-      );
-      if (curIdx >= 0 && curIdx + 1 < sameAnimeStreams.length) {
-        nextItem = sameAnimeStreams[curIdx + 1];
-      }
+      const sameAnimeStreams = state.items
+        .filter((s) => (s.animeTitle || s.title || "").toLowerCase() === cleanCurrentTitle)
+        .sort((a, b) => epNumFromItem(a) - epNumFromItem(b));
+      const curEp = epNumFromItem(item);
+      nextItem = sameAnimeStreams.find((s) => epNumFromItem(s) > curEp) || null;
     }
 
     try {

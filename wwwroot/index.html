@@ -26,6 +26,12 @@
           </span>
           <span class="rail-label">Biblioteca</span>
         </button>
+        <button type="button" class="rail-btn" data-nav="downloads" title="Capítulos Descargados (Offline)">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M4 19h16"/></svg>
+          </span>
+          <span class="rail-label">Descargas</span>
+        </button>
       </nav>
 
       <div class="rail-bottom">
@@ -44,8 +50,13 @@
       <!-- Cabecera superior con Cápsula de Búsqueda Neo-Glass -->
       <header class="topbar">
         <div class="topbar-left">
-          <div class="brand-text-group" id="recentHomeBtn">
-            <div class="brand-name">Anime<span>W</span></div>
+          <div class="brand-stack" id="recentHomeBtn" title="AnimeW · Inicio">
+            <svg class="brand-emblem" viewBox="0 0 100 100" aria-hidden="true">
+              <path d="M22,22 A38,38 0 1,1 78,78" fill="none" stroke="#f47521" stroke-width="6.5" stroke-linecap="round"/>
+              <polygon points="11,24 24,24 34,63 45,34 55,34 66,63 76,24 89,24 73,82 60,82 50,54 40,82 27,82" fill="#f8fafc" stroke="#111216" stroke-width="3" stroke-linejoin="round"/>
+              <polygon points="42,14 64,28 42,42" fill="#ff9f43" stroke="#111216" stroke-width="2.5" stroke-linejoin="round"/>
+            </svg>
+            <div class="brand-name-cool">ANIME<span>W</span></div>
           </div>
         </div>
 
@@ -129,6 +140,17 @@
             </div>
           </div>
           <div id="libraryGrid" class="poster-wall-grid"></div>
+        </section>
+
+        <!-- Vista Descargas Offline -->
+        <section id="downloadsSection" class="catalog-section hidden">
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2>⬇ Descargas Offline</h2>
+              <span id="downloadsCountBadge" class="count-badge">0 capítulos</span>
+            </div>
+          </div>
+          <div id="downloadsGrid" class="poster-wall-grid"></div>
         </section>
 
         <!-- Vista Principal Catálogo / Board -->

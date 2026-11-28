@@ -156,6 +156,35 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+.brand-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.brand-emblem {
+  width: 30px;
+  height: 30px;
+  filter: drop-shadow(0 0 8px rgba(244, 117, 33, 0.45));
+}
+
+.brand-name-cool {
+  font-family: "Chakra Petch", "Russo One", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 2.2px;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.brand-name-cool span {
+  color: #f47521;
+  text-shadow: 0 0 10px rgba(244, 117, 33, 0.65);
+}
+
 .brand-text-group {
   cursor: pointer;
 }
