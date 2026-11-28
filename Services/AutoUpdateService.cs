@@ -12,6 +12,7 @@ public sealed partial class AutoUpdateService
 {
     public const string CurrentVersion = "0.1";
     public const string DefaultMediaFireFolderUrl = "https://app.mediafire.com/folder/5t179wadqxyzb";
+    public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
     private readonly HttpClient _http;
@@ -54,10 +55,22 @@ public sealed partial class AutoUpdateService
 
         try
         {
+            if (TryExtractGitHubRepo(folderUrl, out var owner, out var repo))
+            {
+                var ghCandidate = await FindLatestGitHubUpdateAsync(owner, repo, ct);
+                if (ghCandidate is null)
+                {
+                    return new UpdateCheckResult(false, CurrentVersion, null, $"Ya tienes la última versión ({CurrentVersion}).");
+                }
+
+                await DownloadAndApplyUpdateAsync(ghCandidate, ct);
+                return new UpdateCheckResult(true, CurrentVersion, ghCandidate.VersionString, $"Actualizando desde GitHub a {ghCandidate.VersionString}...");
+            }
+
             var folderKey = ExtractFolderKey(folderUrl);
             if (string.IsNullOrWhiteSpace(folderKey))
             {
-                return new UpdateCheckResult(false, CurrentVersion, null, "URL de carpeta MediaFire inválida.");
+                return new UpdateCheckResult(false, CurrentVersion, null, "URL de actualización inválida (usa un repo de GitHub o carpeta de MediaFire).");
             }
 
             var candidate = await FindLatestUpdateAsync(folderKey, ct);
@@ -124,19 +137,83 @@ public sealed partial class AutoUpdateService
 
             if (best is null || candidateVer > best.ParsedVersion)
             {
-                best = new UpdateCandidate(filename, verStr, candidateVer, normalLink);
+                best = new UpdateCandidate(filename, verStr, candidateVer, normalLink, IsDirectDownload: false);
             }
         }
 
         return best;
     }
 
+    private async Task<UpdateCandidate?> FindLatestGitHubUpdateAsync(string owner, string repo, CancellationToken ct)
+    {
+        var apiUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/latest";
+        using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+        req.Headers.UserAgent.ParseAdd("AnimeW-Updater/1.0");
+        req.Headers.Accept.ParseAdd("application/vnd.github+json");
+
+        using var resp = await _http.SendAsync(req, ct);
+        if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(ct);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var tagName = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
+        var verStr = tagName.Trim().TrimStart('v', 'V');
+        var candidateVer = ParseSemVer(verStr);
+        if (candidateVer <= ParseSemVer(CurrentVersion))
+        {
+            return null;
+        }
+
+        if (!root.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        string? bestName = null;
+        string? bestUrl = null;
+        var bestPriority = -1;
+
+        foreach (var asset in assetsEl.EnumerateArray())
+        {
+            var name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+            var dlUrl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() ?? "" : "";
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dlUrl)) continue;
+
+            var ext = Path.GetExtension(name);
+            int priority = -1;
+            if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = 3;
+            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && name.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = 2;
+            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)) priority = 1;
+
+            if (priority > bestPriority)
+            {
+                bestPriority = priority;
+                bestName = name;
+                bestUrl = dlUrl;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(bestName) || string.IsNullOrWhiteSpace(bestUrl))
+        {
+            return null;
+        }
+
+        return new UpdateCandidate(bestName, verStr, candidateVer, bestUrl, IsDirectDownload: true);
+    }
+
     private async Task DownloadAndApplyUpdateAsync(UpdateCandidate candidate, CancellationToken ct)
     {
-        var directUrl = await ResolveMediaFireDirectUrlAsync(candidate.NormalDownloadUrl, ct);
+        var directUrl = candidate.IsDirectDownload
+            ? candidate.NormalDownloadUrl
+            : await ResolveMediaFireDirectUrlAsync(candidate.NormalDownloadUrl, ct);
         if (string.IsNullOrWhiteSpace(directUrl))
         {
-            throw new InvalidOperationException("No se pudo obtener el enlace directo de descarga desde MediaFire.");
+            throw new InvalidOperationException("No se pudo obtener el enlace directo de descarga de la actualización.");
         }
 
         var updatesDir = Path.Combine(_store.DataDirectory, "updates");
@@ -158,30 +235,49 @@ public sealed partial class AutoUpdateService
             await resp.Content.CopyToAsync(fs, ct);
         }
 
-        if (candidate.Filename.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-        {
-            ZipFile.ExtractToDirectory(downloadPath, stagingDir, overwriteFiles: true);
-        }
-        else
-        {
-            File.Copy(downloadPath, Path.Combine(stagingDir, "AnimeW.exe"), overwrite: true);
-        }
-
         var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var exePath = Environment.ProcessPath ?? Path.Combine(appDir, "AnimeW.exe");
         var pid = Environment.ProcessId;
         var scriptPath = Path.Combine(updatesDir, "apply_update.ps1");
 
-        var script = $$"""
-            $ErrorActionPreference = 'SilentlyContinue'
-            Wait-Process -Id {{pid}} -Timeout 15
-            Start-Sleep -Milliseconds 400
-            Copy-Item -Path "{{stagingDir}}\*" -Destination "{{appDir}}" -Recurse -Force
-            Start-Process -FilePath "{{exePath}}" -WorkingDirectory "{{appDir}}"
-            Remove-Item -Path "{{stagingDir}}" -Recurse -Force
-            Remove-Item -Path "{{downloadPath}}" -Force
-            Remove-Item -Path $MyInvocation.MyCommand.Path -Force
-            """;
+        string script;
+        var isSetupInstaller = candidate.Filename.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                               candidate.Filename.Contains("setup", StringComparison.OrdinalIgnoreCase);
+
+        if (isSetupInstaller)
+        {
+            script = $$"""
+                $ErrorActionPreference = 'SilentlyContinue'
+                Wait-Process -Id {{pid}} -Timeout 15
+                Start-Sleep -Milliseconds 400
+                Start-Process -FilePath "{{downloadPath}}" -ArgumentList "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS" -Wait
+                Remove-Item -Path "{{stagingDir}}" -Recurse -Force
+                Remove-Item -Path "{{downloadPath}}" -Force
+                Remove-Item -Path $MyInvocation.MyCommand.Path -Force
+                """;
+        }
+        else
+        {
+            if (candidate.Filename.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                ZipFile.ExtractToDirectory(downloadPath, stagingDir, overwriteFiles: true);
+            }
+            else
+            {
+                File.Copy(downloadPath, Path.Combine(stagingDir, "AnimeW.exe"), overwrite: true);
+            }
+
+            script = $$"""
+                $ErrorActionPreference = 'SilentlyContinue'
+                Wait-Process -Id {{pid}} -Timeout 15
+                Start-Sleep -Milliseconds 400
+                Copy-Item -Path "{{stagingDir}}\*" -Destination "{{appDir}}" -Recurse -Force
+                Start-Process -FilePath "{{exePath}}" -WorkingDirectory "{{appDir}}"
+                Remove-Item -Path "{{stagingDir}}" -Recurse -Force
+                Remove-Item -Path "{{downloadPath}}" -Force
+                Remove-Item -Path $MyInvocation.MyCommand.Path -Force
+                """;
+        }
 
         await File.WriteAllTextAsync(scriptPath, script, ct);
 
@@ -223,7 +319,24 @@ public sealed partial class AutoUpdateService
         return Version.TryParse(clean, out var parsed) ? parsed : new Version(0, 0);
     }
 
-    private sealed record UpdateCandidate(string Filename, string VersionString, Version ParsedVersion, string NormalDownloadUrl);
+    private static bool TryExtractGitHubRepo(string url, out string owner, out string repo)
+    {
+        var m = GitHubRepoRegex().Match(url ?? string.Empty);
+        if (m.Success)
+        {
+            owner = m.Groups[1].Value;
+            repo = m.Groups[2].Value;
+            return true;
+        }
+        owner = string.Empty;
+        repo = string.Empty;
+        return false;
+    }
+
+    private sealed record UpdateCandidate(string Filename, string VersionString, Version ParsedVersion, string NormalDownloadUrl, bool IsDirectDownload = false);
+
+    [GeneratedRegex(@"github\.com/([a-zA-Z0-9_.\-]+)/([a-zA-Z0-9_.\-]+?)(?:\.git|/|#|\?|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex GitHubRepoRegex();
 
     [GeneratedRegex(@"folder/([a-zA-Z0-9]+)", RegexOptions.IgnoreCase)]
     private static partial Regex FolderKeyRegex();

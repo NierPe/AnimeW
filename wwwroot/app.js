@@ -1831,9 +1831,24 @@
     });
   }
 
+  const useGitHubUpdateBtn = document.getElementById("useGitHubUpdateBtn");
+  const useMediaFireUpdateBtn = document.getElementById("useMediaFireUpdateBtn");
+  if (useGitHubUpdateBtn && el.updateFolderInput) {
+    useGitHubUpdateBtn.addEventListener("click", () => {
+      el.updateFolderInput.value = "https://github.com/NierPe/AnimeW";
+      if (el.updateStatusText) el.updateStatusText.textContent = "Origen seleccionado: GitHub Releases (pulsa Guardar para aplicar).";
+    });
+  }
+  if (useMediaFireUpdateBtn && el.updateFolderInput) {
+    useMediaFireUpdateBtn.addEventListener("click", () => {
+      el.updateFolderInput.value = "https://app.mediafire.com/folder/5t179wadqxyzb";
+      if (el.updateStatusText) el.updateStatusText.textContent = "Origen seleccionado: MediaFire (pulsa Guardar para aplicar).";
+    });
+  }
+
   if (el.checkUpdateNowBtn) {
     el.checkUpdateNowBtn.addEventListener("click", async () => {
-      if (el.updateStatusText) el.updateStatusText.textContent = "Comprobando actualizaciones en MediaFire...";
+      if (el.updateStatusText) el.updateStatusText.textContent = "Comprobando actualizaciones...";
       el.checkUpdateNowBtn.disabled = true;
       try {
         const res = await api("/api/update/check", { method: "POST" });
