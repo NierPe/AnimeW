@@ -84,7 +84,7 @@ public sealed partial class AutoUpdateService
 
     private async Task<UpdateCandidate?> FindLatestGitHubUpdateAsync(string owner, string repo, CancellationToken ct)
     {
-        var apiUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/latest";
+        var apiUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases?per_page=15";
         using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
         req.Headers.UserAgent.ParseAdd("AnimeW-Updater/1.0");
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
@@ -98,50 +98,70 @@ public sealed partial class AutoUpdateService
         var json = await resp.Content.ReadAsStringAsync(ct);
 
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        var tagName = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
-        var verStr = tagName.Trim().TrimStart('v', 'V');
-        var candidateVer = ParseSemVer(verStr);
-        if (candidateVer <= ParseSemVer(CurrentVersion))
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
         {
             return null;
         }
 
-        if (!root.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+        var currentParsed = ParseSemVer(CurrentVersion);
+        UpdateCandidate? bestRelease = null;
+
+        foreach (var rel in doc.RootElement.EnumerateArray())
         {
-            return null;
-        }
-
-        string? bestName = null;
-        string? bestUrl = null;
-        var bestPriority = -1;
-
-        foreach (var asset in assetsEl.EnumerateArray())
-        {
-            var name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
-            var dlUrl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() ?? "" : "";
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dlUrl)) continue;
-
-            var ext = Path.GetExtension(name);
-            int priority = -1;
-            if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = 3;
-            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && name.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = 2;
-            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)) priority = 1;
-
-            if (priority > bestPriority)
+            if (rel.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True)
             {
-                bestPriority = priority;
-                bestName = name;
-                bestUrl = dlUrl;
+                continue;
+            }
+
+            var tagName = rel.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
+            var candidateVer = ParseSemVer(tagName);
+            if (candidateVer <= currentParsed)
+            {
+                continue;
+            }
+
+            if (!rel.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            string? bestName = null;
+            string? bestUrl = null;
+            var bestPriority = -1;
+
+            foreach (var asset in assetsEl.EnumerateArray())
+            {
+                var name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                var dlUrl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() ?? "" : "";
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dlUrl)) continue;
+
+                var ext = Path.GetExtension(name);
+                int priority = -1;
+                if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = 3;
+                else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && name.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = 2;
+                else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)) priority = 1;
+
+                if (priority > bestPriority)
+                {
+                    bestPriority = priority;
+                    bestName = name;
+                    bestUrl = dlUrl;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(bestName) || string.IsNullOrWhiteSpace(bestUrl))
+            {
+                continue;
+            }
+
+            if (bestRelease is null || candidateVer > bestRelease.ParsedVersion)
+            {
+                var cleanVer = candidateVer.ToString();
+                bestRelease = new UpdateCandidate(bestName, cleanVer, candidateVer, bestUrl);
             }
         }
 
-        if (string.IsNullOrWhiteSpace(bestName) || string.IsNullOrWhiteSpace(bestUrl))
-        {
-            return null;
-        }
-
-        return new UpdateCandidate(bestName, verStr, candidateVer, bestUrl);
+        return bestRelease;
     }
 
     private async Task DownloadAndApplyUpdateAsync(UpdateCandidate candidate, CancellationToken ct)
@@ -156,10 +176,11 @@ public sealed partial class AutoUpdateService
         Directory.CreateDirectory(stagingDir);
 
         var downloadPath = Path.Combine(updatesDir, candidate.Filename);
+        using (var dlClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromMinutes(10) })
         using (var req = new HttpRequestMessage(HttpMethod.Get, candidate.DownloadUrl))
         {
             req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await dlClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             resp.EnsureSuccessStatusCode();
             await using var fs = File.Create(downloadPath);
             await resp.Content.CopyToAsync(fs, ct);
@@ -181,6 +202,7 @@ public sealed partial class AutoUpdateService
                 Wait-Process -Id {{pid}} -Timeout 15
                 Start-Sleep -Milliseconds 400
                 Start-Process -FilePath "{{downloadPath}}" -ArgumentList "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS" -Wait
+                if (Test-Path "{{exePath}}") { Start-Process -FilePath "{{exePath}}" -WorkingDirectory "{{appDir}}" }
                 Remove-Item -Path "{{stagingDir}}" -Recurse -Force
                 Remove-Item -Path "{{downloadPath}}" -Force
                 Remove-Item -Path $MyInvocation.MyCommand.Path -Force
@@ -238,12 +260,19 @@ public sealed partial class AutoUpdateService
 
     private static Version ParseSemVer(string v)
     {
-        var clean = v.Trim().TrimStart('v', 'V');
-        return Version.TryParse(clean, out var parsed) ? parsed : new Version(0, 0);
+        var m = SemVerDigitsRegex().Match(v ?? string.Empty);
+        if (m.Success && Version.TryParse(m.Groups[1].Value, out var parsed))
+        {
+            return parsed;
+        }
+        return new Version(0, 0);
     }
 
     private sealed record UpdateCandidate(string Filename, string VersionString, Version ParsedVersion, string DownloadUrl);
 
     [GeneratedRegex(@"github\.com/([a-zA-Z0-9_.\-]+)/([a-zA-Z0-9_.\-]+?)(?:\.git|/|#|\?|$)", RegexOptions.IgnoreCase)]
     private static partial Regex GitHubRepoRegex();
+
+    [GeneratedRegex(@"(\d+(?:\.\d+)+)")]
+    private static partial Regex SemVerDigitsRegex();
 }
