@@ -20,6 +20,7 @@ public sealed partial class AnimeArtworkService
 
     private readonly HttpClient _http;
     private readonly string _cacheFilePath;
+    private readonly string _scheduleCacheFilePath;
     private readonly ConcurrentDictionary<string, AnimeArtworkInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _saveLock = new(1, 1);
     private List<ScheduleEntry>? _scheduleCache;
@@ -38,6 +39,7 @@ public sealed partial class AnimeArtworkService
     {
         _http = http;
         _cacheFilePath = Path.Combine(store.DataDirectory, "artwork-cache.json");
+        _scheduleCacheFilePath = Path.Combine(store.DataDirectory, "schedule-cache.json");
         LoadCacheFromDisk();
     }
 
@@ -505,11 +507,69 @@ public sealed partial class AnimeArtworkService
 
     public async Task<List<ScheduleEntry>> GetWeeklyScheduleAsync(CancellationToken ct = default)
     {
-        if (_scheduleCache is not null && DateTimeOffset.UtcNow - _scheduleCachedAt < TimeSpan.FromMinutes(30))
+        if (_scheduleCache is not null && _scheduleCache.Count > 0 && DateTimeOffset.UtcNow - _scheduleCachedAt < TimeSpan.FromMinutes(30))
         {
             return _scheduleCache;
         }
 
+        List<ScheduleEntry>? list = null;
+        try
+        {
+            list = await FetchAniListScheduleAsync(ct);
+        }
+        catch
+        {
+        }
+
+        if (list is null || list.Count == 0)
+        {
+            try
+            {
+                list = await FetchJikanScheduleAsync(ct);
+            }
+            catch
+            {
+            }
+        }
+
+        if (list is not null && list.Count > 0)
+        {
+            _scheduleCache = list;
+            _scheduleCachedAt = DateTimeOffset.UtcNow;
+            try
+            {
+                var jsonOut = JsonSerializer.Serialize(list, JsonOpts);
+                await File.WriteAllTextAsync(_scheduleCacheFilePath, jsonOut, ct);
+            }
+            catch
+            {
+            }
+            return list;
+        }
+
+        if (File.Exists(_scheduleCacheFilePath))
+        {
+            try
+            {
+                var raw = await File.ReadAllTextAsync(_scheduleCacheFilePath, ct);
+                var diskList = JsonSerializer.Deserialize<List<ScheduleEntry>>(raw, JsonOpts);
+                if (diskList is not null && diskList.Count > 0)
+                {
+                    _scheduleCache = diskList;
+                    _scheduleCachedAt = DateTimeOffset.UtcNow;
+                    return diskList;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return _scheduleCache ?? [];
+    }
+
+    private async Task<List<ScheduleEntry>> FetchAniListScheduleAsync(CancellationToken ct)
+    {
         var now = DateTimeOffset.UtcNow;
         var startDay = new DateTimeOffset(now.Year, now.Month, now.Day, 0, 0, 0, TimeSpan.Zero);
         var startUnix = startDay.ToUnixTimeSeconds();
@@ -544,7 +604,7 @@ public sealed partial class AnimeArtworkService
         {
             Content = new StringContent(payload, Encoding.UTF8, "application/json")
         };
-        req.Headers.UserAgent.ParseAdd("AnimeW/1.0");
+        req.Headers.UserAgent.ParseAdd("AnimeW/1.4");
 
         using var resp = await _http.SendAsync(req, ct);
         resp.EnsureSuccessStatusCode();
@@ -599,8 +659,68 @@ public sealed partial class AnimeArtworkService
             }
         }
 
-        _scheduleCache = list;
-        _scheduleCachedAt = DateTimeOffset.UtcNow;
+        return list;
+    }
+
+    private async Task<List<ScheduleEntry>> FetchJikanScheduleAsync(CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.jikan.moe/v4/schedules?sfw=true&limit=25");
+        req.Headers.UserAgent.ParseAdd("AnimeW/1.4");
+        using var resp = await _http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(ct);
+
+        var list = new List<ScheduleEntry>();
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("data", out var arrEl) || arrEl.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var item in arrEl.EnumerateArray())
+        {
+            var title = (item.TryGetProperty("title_english", out var teEl) && teEl.ValueKind == JsonValueKind.String ? teEl.GetString() : null)
+                        ?? (item.TryGetProperty("title", out var tEl) ? tEl.GetString() : null)
+                        ?? "";
+            if (string.IsNullOrWhiteSpace(title)) continue;
+
+            var ep = item.TryGetProperty("episodes", out var epEl) && epEl.ValueKind == JsonValueKind.Number
+                ? Math.Max(1, epEl.GetInt32())
+                : 1;
+
+            string? cover = null;
+            if (item.TryGetProperty("images", out var imgsEl) &&
+                imgsEl.TryGetProperty("jpg", out var jpgEl))
+            {
+                cover = (jpgEl.TryGetProperty("large_image_url", out var lgEl) ? lgEl.GetString() : null)
+                        ?? (jpgEl.TryGetProperty("image_url", out var smEl) ? smEl.GetString() : null);
+            }
+
+            int? score = item.TryGetProperty("score", out var scEl) && scEl.ValueKind == JsonValueKind.Number
+                ? (int)Math.Round(scEl.GetDouble() * 10)
+                : null;
+
+            var dayStr = item.TryGetProperty("broadcast", out var bcEl) && bcEl.TryGetProperty("day", out var dEl)
+                ? dEl.GetString() ?? ""
+                : "";
+            var targetDow = dayStr.ToLowerInvariant() switch
+            {
+                var s when s.Contains("sunday") => DayOfWeek.Sunday,
+                var s when s.Contains("monday") => DayOfWeek.Monday,
+                var s when s.Contains("tuesday") => DayOfWeek.Tuesday,
+                var s when s.Contains("wednesday") => DayOfWeek.Wednesday,
+                var s when s.Contains("thursday") => DayOfWeek.Thursday,
+                var s when s.Contains("friday") => DayOfWeek.Friday,
+                var s when s.Contains("saturday") => DayOfWeek.Saturday,
+                _ => now.DayOfWeek
+            };
+            var daysAhead = ((int)targetDow - (int)now.DayOfWeek + 7) % 7;
+            var airTime = new DateTimeOffset(now.Year, now.Month, now.Day, 12, 0, 0, TimeSpan.Zero).AddDays(daysAhead).ToUnixTimeSeconds();
+
+            list.Add(new ScheduleEntry(title, ep, airTime, cover, cover, score, []));
+        }
+
         return list;
     }
 }
