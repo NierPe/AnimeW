@@ -1,6 +1,6 @@
 (() => {
-  const SAMPLE_OPEN_FEED = "https://framatube.org/feeds/videos.xml?sort=-publishedAt";
   const LIGHT_KEYWORDS_REGEX = /\b(?:x265|hevc|h\.?265|av1|ligero)\b/i;
+  let catalogFetchToken = 0;
 
   const state = {
     config: {
@@ -11,7 +11,8 @@
       continueWatching: [],
       library: []
     },
-    activeNav: "board", // board | series | library
+    activeNav: "board", // board | nsfw | library | downloads | schedule
+    lastCatalogNav: "board",
     catalog: null,
     items: [],
     scheduleItems: [],
@@ -26,14 +27,19 @@
     sortBy: "recent",
     suggestTimer: null,
     activeMetaSeries: null,
-    activeMetaEpisodeFilter: "ALL"
+    activeMetaEpisodeFilter: "ALL",
+    activeLibraryTab: "all"
   };
 
   const el = {
     railBtns: document.querySelectorAll(".rail-btn[data-nav]"),
     homeBrandBtn: document.getElementById("homeBrandBtn"),
+    sidebarCollapseBtn: document.getElementById("sidebarCollapseBtn"),
+    sidebarExpandBtn: document.getElementById("sidebarExpandBtn"),
+    appShell: document.querySelector(".app-shell"),
     recentHomeBtn: document.getElementById("recentHomeBtn"),
     searchForm: document.getElementById("searchForm"),
+    searchToggleBtn: document.getElementById("searchToggleBtn"),
     mainSearchInput: document.getElementById("mainSearchInput"),
     searchTypoMirror: document.getElementById("searchTypoMirror"),
     searchSuggestMenu: document.getElementById("searchSuggestMenu"),
@@ -50,6 +56,7 @@
     resetSearchBtn: document.getElementById("resetSearchBtn"),
     loadingState: document.getElementById("loadingState"),
     loadingTitleFill: document.getElementById("loadingTitleFill"),
+    loadingLogoLoader: document.getElementById("loadingLogoLoader"),
     loadingText: document.getElementById("loadingText"),
 
     librarySection: document.getElementById("librarySection"),
@@ -71,6 +78,7 @@
     itemCountBadge: document.getElementById("itemCountBadge"),
     activeModePill: document.getElementById("activeModePill"),
     qualityChips: document.getElementById("qualityChips"),
+    homeSourceSelect: document.getElementById("homeSourceSelect"),
     genreSelect: document.getElementById("genreSelect"),
     sortSelect: document.getElementById("sortSelect"),
     catalogGrid: document.getElementById("catalogGrid"),
@@ -97,12 +105,36 @@
     settingsUrlInput: document.getElementById("settingsUrlInput"),
     settingsNameInput: document.getElementById("settingsNameInput"),
     savedSourcesList: document.getElementById("savedSourcesList"),
-    loadSampleBtn: document.getElementById("loadSampleBtn"),
-    engineSettingsForm: document.getElementById("engineSettingsForm"),
-    torrentProfileSelect: document.getElementById("torrentProfileSelect"),
-    cacheSizeSelect: document.getElementById("cacheSizeSelect"),
-    directMagnetForm: document.getElementById("directMagnetForm"),
-    directMagnetInput: document.getElementById("directMagnetInput"),
+    downloadsDirForm: document.getElementById("downloadsDirForm"),
+    downloadsDirInput: document.getElementById("downloadsDirInput"),
+    pickDownloadsDirBtn: document.getElementById("pickDownloadsDirBtn"),
+    downloadsDirStatusText: document.getElementById("downloadsDirStatusText"),
+    telegramStatusBadge: document.getElementById("telegramStatusBadge"),
+    telegramLoginForm: document.getElementById("telegramLoginForm"),
+    tgApiIdInput: document.getElementById("tgApiIdInput"),
+    tgApiHashInput: document.getElementById("tgApiHashInput"),
+    tgPhoneInput: document.getElementById("tgPhoneInput"),
+    tgConnectBtn: document.getElementById("tgConnectBtn"),
+    tgLogoutBtn: document.getElementById("tgLogoutBtn"),
+    telegramVerifyForm: document.getElementById("telegramVerifyForm"),
+    tgVerifyInput: document.getElementById("tgVerifyInput"),
+    resetThemeBtn: document.getElementById("resetThemeBtn"),
+    themePresetRow: document.getElementById("themePresetRow"),
+    cardDensityRow: document.getElementById("cardDensityRow"),
+    exportBackupBtn: document.getElementById("exportBackupBtn"),
+    importBackupBtn: document.getElementById("importBackupBtn"),
+    importBackupFileInput: document.getElementById("importBackupFileInput"),
+    libraryStatusTabs: document.getElementById("libraryStatusTabs"),
+    surpriseMeBtn: document.getElementById("surpriseMeBtn"),
+    metaLibraryStatusGroup: document.getElementById("metaLibraryStatusGroup"),
+    lanQrImg: document.getElementById("lanQrImg"),
+    lanUrlInput: document.getElementById("lanUrlInput"),
+    copyLanUrlBtn: document.getElementById("copyLanUrlBtn"),
+    themePrimaryInput: document.getElementById("themePrimaryInput"),
+    themeAccentInput: document.getElementById("themeAccentInput"),
+    themeBgInput: document.getElementById("themeBgInput"),
+    themeSurfaceInput: document.getElementById("themeSurfaceInput"),
+    themeTextInput: document.getElementById("themeTextInput"),
     autoUpdateForm: document.getElementById("autoUpdateForm"),
     autoUpdateToggle: document.getElementById("autoUpdateToggle"),
     updateFolderInput: document.getElementById("updateFolderInput"),
@@ -111,6 +143,11 @@
     appVersionBadge: document.getElementById("appVersionBadge"),
     welcomeModal: document.getElementById("welcomeModal"),
     welcomeCloseBtn: document.getElementById("welcomeCloseBtn"),
+    updatePromptModal: document.getElementById("updatePromptModal"),
+    updatePromptText: document.getElementById("updatePromptText"),
+    updatePromptStatus: document.getElementById("updatePromptStatus"),
+    dismissUpdateBtn: document.getElementById("dismissUpdateBtn"),
+    confirmUpdateNowBtn: document.getElementById("confirmUpdateNowBtn"),
     copyWalletBtn: document.getElementById("copyWalletBtn"),
     supportWalletInput: document.getElementById("supportWalletInput")
   };
@@ -180,7 +217,10 @@
 
     const hasLightKeyword = LIGHT_KEYWORDS_REGEX.test(val);
     if (el.lightweightToggleBtn) el.lightweightToggleBtn.classList.toggle("active", state.forceLightweight || hasLightKeyword);
-    el.searchForm.classList.toggle("searching-active", isSearchingNow);
+    el.searchForm.classList.toggle("searching-active", isSearchingNow && val.trim().length > 0);
+    if (val.trim().length > 0) {
+      el.searchForm.classList.add("expanded");
+    }
 
     const isFocused = document.activeElement === el.mainSearchInput;
     if (val.trim().length > 0 && (isSearchingNow || !isFocused)) {
@@ -225,7 +265,7 @@
     return /tiohentai/i.test(`${item.releaseGroup || ""} ${item.category || ""} ${item.webStreamPageUrl || ""}`);
   }
 
-  function switchNavigation(navName) {
+  function switchNavigation(navName, options = {}) {
     const prevNav = state.activeNav;
     state.activeNav = navName;
     for (const b of el.railBtns) {
@@ -236,8 +276,21 @@
     el.librarySection.classList.add("hidden");
     if (el.downloadsSection) el.downloadsSection.classList.add("hidden");
     if (el.scheduleSection) el.scheduleSection.classList.add("hidden");
+    const azSec = document.getElementById("azSection");
+    const plSec = document.getElementById("playlistsSection");
+    const wpSec = document.getElementById("watchpartySection");
+    if (azSec) azSec.classList.add("hidden");
+    if (plSec) plSec.classList.add("hidden");
+    if (wpSec) wpSec.classList.add("hidden");
     el.emptyState.classList.add("hidden");
     el.noResultsState.classList.add("hidden");
+
+    if (navName === "az" || navName === "playlists" || navName === "watchparty") {
+      const target = navName === "az" ? azSec : navName === "playlists" ? plSec : wpSec;
+      if (target) target.classList.remove("hidden");
+      window.dispatchEvent(new CustomEvent("animew:nav", { detail: { navName } }));
+      return;
+    }
 
     if (navName === "library") {
       renderLibraryView();
@@ -257,13 +310,48 @@
       return;
     }
 
-    if (prevNav !== navName && (navName === "nsfw" || prevNav === "nsfw")) {
+    if (state.lastCatalogNav !== navName && (navName === "nsfw" || navName === "board")) {
+      state.lastCatalogNav = navName;
       state.currentSearchText = "";
       if (el.mainSearchInput) el.mainSearchInput.value = "";
       state.activeGenre = "";
       if (el.genreSelect) el.genreSelect.value = "";
       state.activeQualityFilter = "all";
+      if (el.qualityChips) {
+        for (const c of el.qualityChips.querySelectorAll(".chip")) {
+          c.classList.toggle("active", c.dataset.filter === "all");
+        }
+      }
       state.items = [];
+      updateSearchVisualState(false);
+      if (!options.keepSearch) {
+        fetchAndRenderCatalog();
+        return;
+      }
+    }
+
+    if (navName === "board" || navName === "nsfw") {
+      state.lastCatalogNav = navName;
+    }
+
+    if (!options.keepSearch && navName === "board" && (prevNav === "board" || state.items.length === 0)) {
+      state.currentSearchText = "";
+      if (el.mainSearchInput) el.mainSearchInput.value = "";
+      state.activeGenre = "";
+      if (el.genreSelect) el.genreSelect.value = "";
+      state.activeQualityFilter = "all";
+      if (el.qualityChips) {
+        for (const c of el.qualityChips.querySelectorAll(".chip")) {
+          c.classList.toggle("active", c.dataset.filter === "all");
+        }
+      }
+      state.items = [];
+      updateSearchVisualState(false);
+      fetchAndRenderCatalog();
+      return;
+    }
+
+    if (options.keepSearch) {
       fetchAndRenderCatalog();
       return;
     }
@@ -374,7 +462,7 @@
 
       foot.append(nm, sb);
       card.append(wrap, foot);
-      card.addEventListener("click", () => triggerSearchWithTitle(item.title, false));
+      card.addEventListener("click", () => triggerSearchWithTitle(item.title, false, true));
       el.scheduleGrid.appendChild(card);
     }
   }
@@ -498,7 +586,7 @@
   function resolveSafeCoverUrl(url) {
     if (!url) return null;
     if (url.startsWith("/api/proxy-image")) return url;
-    if (/animeflv|tioanime|tiohentai/i.test(url)) {
+    if (/animeflv|tioanime|tiohentai|jkanime|monoschinos/i.test(url)) {
       return `/api/proxy-image?url=${encodeURIComponent(url)}`;
     }
     return url;
@@ -603,7 +691,24 @@
         renderDownloadsView();
       });
 
-      dlActions.append(playOffBtn, delOffBtn);
+      const keepBtn = document.createElement("button");
+      keepBtn.type = "button";
+      const isProtected = (state.config?.protectedOfflineFiles || []).some(
+        (f) => f.toLowerCase() === (dl.fileName || "").toLowerCase()
+      );
+      keepBtn.className = `btn btn-ghost btn-xs ${isProtected ? "btn-lib-active" : ""}`;
+      keepBtn.title = isProtected ? "Protegido contra auto-limpieza" : "Conservar (no borrar al auto-limpiar)";
+      keepBtn.textContent = isProtected ? "🔒" : "🔓";
+      keepBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        state.config = await api("/api/downloads/protect", {
+          method: "POST",
+          body: JSON.stringify({ fileName: dl.fileName })
+        });
+        renderDownloadsView();
+      });
+
+      dlActions.append(playOffBtn, keepBtn, delOffBtn);
       foot.append(nm, sb, dlActions);
       card.append(wrap, foot);
       card.addEventListener("click", async () => {
@@ -616,10 +721,35 @@
     }
   }
 
+  const LIB_STATUS_LABELS = {
+    watching: "▶ Viendo",
+    plan: "⏳ Pendiente",
+    completed: "✓ Completado",
+    favorite: "★ Favorito"
+  };
+
+  function isEpisodeWatched(animeTitle, episodeTagOrTitle) {
+    const completed = state.config?.completedEpisodes || [];
+    if (!completed.length) return false;
+    const key = `${(animeTitle || "").trim().toLowerCase()}::${(episodeTagOrTitle || "").trim().toLowerCase()}`;
+    return completed.some((k) => k.toLowerCase() === key);
+  }
+
   function renderLibraryView() {
-    const lib = state.config.library || [];
+    const allLib = state.config.library || [];
+    const activeTab = state.activeLibraryTab || "all";
+    const lib = activeTab === "all"
+      ? allLib
+      : allLib.filter((x) => (x.status || "watching") === activeTab);
+
+    if (el.libraryStatusTabs) {
+      for (const b of el.libraryStatusTabs.querySelectorAll("[data-lib-tab]")) {
+        b.classList.toggle("active", b.dataset.libTab === activeTab);
+      }
+    }
+
     el.libraryGrid.innerHTML = "";
-    el.libraryCountBadge.textContent = `${lib.length} guardado${lib.length === 1 ? "" : "s"}`;
+    el.libraryCountBadge.textContent = `${lib.length} anime${lib.length === 1 ? "" : "s"}`;
 
     if (lib.length === 0) {
       const addBtn = document.createElement("button");
@@ -660,6 +790,11 @@
         sc.textContent = `★ ${entry.averageScore}%`;
         wrap.appendChild(sc);
       }
+
+      const stBadge = document.createElement("span");
+      stBadge.className = "lib-status-badge";
+      stBadge.textContent = LIB_STATUS_LABELS[entry.status || "watching"] || LIB_STATUS_LABELS.watching;
+      wrap.appendChild(stBadge);
 
       const foot = document.createElement("div");
       foot.className = "stremio-poster-footer";
@@ -711,8 +846,19 @@
     if (currentStreams.length <= 2 && lead.webStreamPageUrl && animeTitle) {
       try {
         const saved = state.config.savedSources || [];
-        const sourceUrl = (state.config.lastSourceUrl || "").trim();
-        const effectiveUrl = saved.length > 1 ? "all" : sourceUrl;
+        const isNsfwMode = state.activeNav === "nsfw";
+        const poolSources = isNsfwMode
+          ? saved.filter((s) => isAdultSourceUrl(s.url))
+          : saved.filter((s) => !isAdultSourceUrl(s.url));
+        let effectiveUrl = (state.config.lastSourceUrl || "").trim();
+        if (isNsfwMode && !isAdultSourceUrl(effectiveUrl)) {
+          effectiveUrl = poolSources[0]?.url || "";
+        } else if (!isNsfwMode && isAdultSourceUrl(effectiveUrl)) {
+          effectiveUrl = poolSources[0]?.url || "";
+        }
+        if (!effectiveUrl || effectiveUrl.toLowerCase() === "all") {
+          effectiveUrl = poolSources[0]?.url || effectiveUrl;
+        }
         if (!effectiveUrl) return;
 
         const data = await api("/api/catalog/fetch", {
@@ -804,20 +950,43 @@
 
     el.metaSynopsis.textContent = meta.synopsis || "Selecciona el episodio y la fuente de streaming que prefieras a la derecha.";
 
-    const inLib = (state.config.library || []).some(
+    const libEntry = (state.config.library || []).find(
       (x) => x.animeTitle.toLowerCase() === meta.animeTitle.toLowerCase()
     );
+    const inLib = Boolean(libEntry);
     el.toggleLibraryBtn.textContent = inLib ? "♥ Guardado en Mi Biblioteca" : "+ Añadir a Mi Biblioteca";
+
+    if (el.metaLibraryStatusGroup) {
+      el.metaLibraryStatusGroup.classList.toggle("hidden", !inLib);
+      if (inLib) {
+        const curSt = libEntry.status || "watching";
+        for (const b of el.metaLibraryStatusGroup.querySelectorAll("[data-meta-status]")) {
+          b.classList.toggle("active", b.dataset.metaStatus === curSt);
+        }
+      }
+    }
 
     // Píldoras de episodios únicos
     const episodeSet = [];
     const seenEp = new Set();
+    let watchedCountInSeries = 0;
     for (const st of meta.streams) {
       const ep = st.episodeTag || "Especial / Otro";
       if (!seenEp.has(ep)) {
         seenEp.add(ep);
         episodeSet.push(ep);
+        if (isEpisodeWatched(meta.animeTitle, st.episodeTag || st.title)) {
+          watchedCountInSeries++;
+        }
       }
+    }
+
+    if (watchedCountInSeries > 0) {
+      const wp = document.createElement("span");
+      wp.className = "meta-pill";
+      wp.style.color = "#6ee7b7";
+      wp.textContent = `✓ ${watchedCountInSeries} visto${watchedCountInSeries === 1 ? "" : "s"}`;
+      el.metaBadgesRow.appendChild(wp);
     }
 
     el.metaEpisodePills.innerHTML = "";
@@ -832,10 +1001,11 @@
     el.metaEpisodePills.appendChild(allPill);
 
     for (const ep of episodeSet) {
+      const epWatched = isEpisodeWatched(meta.animeTitle, ep);
       const p = document.createElement("button");
       p.type = "button";
-      p.className = "ep-pill" + (state.activeMetaEpisodeFilter === ep ? " active" : "");
-      p.textContent = ep;
+      p.className = "ep-pill" + (state.activeMetaEpisodeFilter === ep ? " active" : "") + (epWatched ? " watched" : "");
+      p.textContent = epWatched ? `✓ ${ep}` : ep;
       p.addEventListener("click", () => {
         state.activeMetaEpisodeFilter = ep;
         renderMetaDetailsModal();
@@ -933,6 +1103,22 @@
       playBtn.addEventListener("click", playEpisode);
       row.addEventListener("click", playEpisode);
 
+      const epTagKey = st.episodeTag || st.title;
+      const watchedNow = isEpisodeWatched(meta.animeTitle, epTagKey);
+      const watchedBtn = document.createElement("button");
+      watchedBtn.type = "button";
+      watchedBtn.className = "watched-ep-badge" + (watchedNow ? " is-watched" : "");
+      watchedBtn.title = watchedNow ? "Marcar como no visto" : "Marcar como visto";
+      watchedBtn.textContent = watchedNow ? "✓ Visto" : "○ Visto";
+      watchedBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        state.config = await api("/api/history/watched", {
+          method: "POST",
+          body: JSON.stringify({ animeTitle: meta.animeTitle, episodeTag: epTagKey })
+        });
+        renderMetaDetailsModal();
+      });
+
       const dlMatch = findDownloadedMatch(st.title);
       if (dlMatch) {
         const dlBadge = document.createElement("span");
@@ -957,9 +1143,9 @@
           renderCatalogView();
         });
 
-        row.append(provCol, descCol, dlBadge, delDlBtn, playBtn);
+        row.append(provCol, descCol, watchedBtn, dlBadge, delDlBtn, playBtn);
       } else {
-        row.append(provCol, descCol, playBtn);
+        row.append(provCol, descCol, watchedBtn, playBtn);
       }
       el.metaStreamsList.appendChild(row);
     }
@@ -1045,14 +1231,15 @@
     }, 260);
   }
 
-  function triggerSearchWithTitle(animeName, useX265) {
+  function triggerSearchWithTitle(animeName, useX265, singleHomeSourceOnly = false) {
     el.searchSuggestMenu.classList.add("hidden");
     const finalQuery = useX265 ? `${animeName} x265` : animeName;
     el.mainSearchInput.value = finalQuery;
     el.mainSearchInput.blur();
     state.currentSearchText = finalQuery;
-    if (state.activeNav === "library" || state.activeNav === "downloads") {
-      switchNavigation("board");
+    state.searchSingleSourceOnly = Boolean(singleHomeSourceOnly);
+    if (state.activeNav !== "board" && state.activeNav !== "nsfw") {
+      switchNavigation("board", { keepSearch: true });
     } else {
       fetchAndRenderCatalog();
     }
@@ -1061,8 +1248,8 @@
   function openSettingsModal() {
     el.settingsUrlInput.value = state.config.lastSourceUrl === "all" ? "" : (state.config.lastSourceUrl || "");
     el.settingsNameInput.value = "";
-    el.torrentProfileSelect.value = state.config.torrentProfile || "ultra-fast";
-    el.cacheSizeSelect.value = String(state.config.maxCacheSizeGb || 6);
+    if (el.downloadsDirInput) el.downloadsDirInput.value = state.config.customDownloadsDir || "";
+    if (el.downloadsDirStatusText) el.downloadsDirStatusText.textContent = "";
     if (el.autoUpdateToggle) el.autoUpdateToggle.checked = state.config.autoUpdateEnabled !== false;
     if (el.updateFolderInput) {
       const u = state.config.updateFolderUrl || "";
@@ -1071,8 +1258,46 @@
         : u;
     }
     if (el.updateStatusText) el.updateStatusText.textContent = "";
+    if (el.tgApiIdInput && state.config.telegramApiId) el.tgApiIdInput.value = state.config.telegramApiId;
+    if (el.tgApiHashInput && state.config.telegramApiHash) el.tgApiHashInput.value = state.config.telegramApiHash;
+    if (el.tgPhoneInput && state.config.telegramPhone) el.tgPhoneInput.value = state.config.telegramPhone;
+    refreshTelegramStatus();
     renderSettingsSourcesList();
     el.settingsModal.classList.remove("hidden");
+  }
+
+  function renderTelegramStatus(st) {
+    if (!el.telegramStatusBadge) return;
+    if (st.authState === "connected") {
+      el.telegramStatusBadge.style.color = "var(--success, #22c55e)";
+      el.telegramStatusBadge.textContent = `Conectado como ${st.connectedUser || st.phoneNumber || "Usuario Telegram"}`;
+      if (el.telegramVerifyForm) el.telegramVerifyForm.classList.add("hidden");
+      if (el.tgLogoutBtn) el.tgLogoutBtn.classList.remove("hidden");
+    } else if (st.authState === "waiting_code") {
+      el.telegramStatusBadge.style.color = "var(--accent)";
+      el.telegramStatusBadge.textContent = "Introduce el código de verificación enviado a tu Telegram:";
+      if (el.telegramVerifyForm) el.telegramVerifyForm.classList.remove("hidden");
+      if (el.tgVerifyInput) el.tgVerifyInput.placeholder = "Código de verificación";
+    } else if (st.authState === "waiting_password") {
+      el.telegramStatusBadge.style.color = "var(--accent)";
+      el.telegramStatusBadge.textContent = "Tu cuenta tiene verificación en dos pasos (2FA). Introduce tu contraseña:";
+      if (el.telegramVerifyForm) el.telegramVerifyForm.classList.remove("hidden");
+      if (el.tgVerifyInput) el.tgVerifyInput.placeholder = "Contraseña 2FA";
+    } else {
+      el.telegramStatusBadge.style.color = st.lastError ? "#ef4444" : "var(--text-muted)";
+      el.telegramStatusBadge.textContent = st.lastError
+        ? `Error: ${st.lastError}`
+        : "Desconectado · Obtén tu API ID y API Hash en my.telegram.org";
+      if (el.telegramVerifyForm) el.telegramVerifyForm.classList.add("hidden");
+      if (el.tgLogoutBtn) el.tgLogoutBtn.classList.toggle("hidden", !st.hasSession);
+    }
+  }
+
+  async function refreshTelegramStatus() {
+    try {
+      const st = await api("/api/telegram/status");
+      renderTelegramStatus(st);
+    } catch {}
   }
 
   function closeSettingsModal() {
@@ -1151,7 +1376,10 @@
       useBtn.className = "btn btn-primary btn-sm";
       useBtn.textContent = "Usar";
       useBtn.addEventListener("click", async () => {
-        state.config.lastSourceUrl = src.url;
+        state.config = await api("/api/config/sources/select", {
+          method: "POST",
+          body: JSON.stringify({ url: src.url })
+        });
         el.settingsUrlInput.value = src.url;
         closeSettingsModal();
         await fetchAndRenderCatalog();
@@ -1173,6 +1401,7 @@
   }
 
   async function fetchAndRenderCatalog() {
+    const myToken = ++catalogFetchToken;
     const saved = state.config.savedSources || [];
     const isNsfwMode = state.activeNav === "nsfw";
     let sourceUrl = (state.config.lastSourceUrl || "").trim();
@@ -1215,17 +1444,22 @@
     const queryText = state.currentSearchText.trim();
     const genreSlug = (state.activeGenre || "").trim();
     state.currentPage = 1;
-    const displayAnime = cleanDisplayQuery(queryText) || (genreSlug ? genreSlug.toUpperCase() : "ESTRENOS RECIENTES");
-    const fontCls = fontClassForTitle(displayAnime);
 
-    el.loadingTitleFill.className = `loading-typo-fill ${fontCls}`;
-    el.loadingTitleFill.textContent = displayAnime.toUpperCase();
-    el.loadingTitleFill.setAttribute("data-text", displayAnime.toUpperCase());
-    el.loadingText.textContent = genreSlug
-      ? `Buscando los mejores animes de ${genreSlug} en tus webs...`
-      : queryText
-        ? "Buscando capítulos recientes, sinopsis y portadas oficiales..."
-        : "Cargando las subidas más recientes y sus portadas...";
+    if (!queryText && !genreSlug) {
+      if (el.loadingLogoLoader) el.loadingLogoLoader.classList.remove("hidden");
+      el.loadingTitleFill.classList.add("hidden");
+      el.loadingText.textContent = "Estrenos recientes";
+    } else {
+      if (el.loadingLogoLoader) el.loadingLogoLoader.classList.add("hidden");
+      el.loadingTitleFill.classList.remove("hidden");
+      const displayAnime = cleanDisplayQuery(queryText) || genreSlug.toUpperCase();
+      el.loadingTitleFill.className = "loading-typo-fill";
+      el.loadingTitleFill.textContent = displayAnime.toUpperCase();
+      el.loadingTitleFill.setAttribute("data-text", displayAnime.toUpperCase());
+      el.loadingText.textContent = genreSlug
+        ? `Buscando los mejores animes de ${genreSlug} en tus webs...`
+        : "Buscando capítulos recientes, sinopsis y portadas oficiales...";
+    }
 
     updateSearchVisualState(true);
 
@@ -1237,7 +1471,11 @@
       const singleSourceUrl = sourceUrl.toLowerCase() === "all"
         ? (poolSources[0]?.url || sourceUrl)
         : sourceUrl;
-      const effectiveUrl = (queryText || genreSlug) && poolSources.length > 1 ? "all" : singleSourceUrl;
+      const useSingleSourceOnly = Boolean(state.searchSingleSourceOnly);
+      state.searchSingleSourceOnly = false;
+      const effectiveUrl = (!useSingleSourceOnly && (queryText || genreSlug) && poolSources.length > 1)
+        ? "all"
+        : singleSourceUrl;
 
       const data = await api("/api/catalog/fetch", {
         method: "POST",
@@ -1250,6 +1488,7 @@
           sortMode: remoteSort
         })
       });
+      if (myToken !== catalogFetchToken) return;
 
       state.catalog = data;
       state.items = data.items || [];
@@ -1300,6 +1539,9 @@
 
         renderCatalogView();
         el.catalogSection.classList.remove("hidden");
+        if (!queryText && !genreSlug && state.activeNav === "board") {
+          checkLibraryNewEpisodesNotification();
+        }
       }
     } catch (err) {
       showAlert(err.message);
@@ -1356,8 +1598,43 @@
     return list;
   }
 
+  function renderHomeSourceSelector() {
+    if (!el.homeSourceSelect) return;
+    const saved = state.config.savedSources || [];
+    const sfwSources = saved.filter((s) => !isAdultSourceUrl(s.url));
+
+    if (state.activeNav === "nsfw" || sfwSources.length === 0) {
+      el.homeSourceSelect.classList.add("hidden");
+      return;
+    }
+
+    el.homeSourceSelect.classList.remove("hidden");
+    el.homeSourceSelect.innerHTML = "";
+
+    for (const src of sfwSources) {
+      const opt = document.createElement("option");
+      opt.value = src.url;
+      opt.textContent = `🌐 ${src.name}`;
+      el.homeSourceSelect.appendChild(opt);
+    }
+
+    if (sfwSources.length > 1) {
+      const allOpt = document.createElement("option");
+      allOpt.value = "all";
+      allOpt.textContent = "⚡ Todas (Inicio: 1ª)";
+      el.homeSourceSelect.appendChild(allOpt);
+    }
+
+    const active = (state.config.lastSourceUrl || "").trim();
+    const match = Array.from(el.homeSourceSelect.options).find(
+      (o) => o.value.toLowerCase() === active.toLowerCase()
+    );
+    el.homeSourceSelect.value = match ? match.value : sfwSources[0].url;
+  }
+
   function renderCatalogView() {
     renderContinueWatching();
+    renderHomeSourceSelector();
     if (el.genreSelect) {
       el.genreSelect.classList.toggle("hidden", state.activeNav === "nsfw");
     }
@@ -1368,11 +1645,15 @@
     el.heroBanner.classList.add("hidden");
     const groups = new Map();
     for (const item of filtered) {
-      const key = (item.animeTitle || item.title).toLowerCase();
+      const key = (item.animeTitle || item.title).toLowerCase().trim();
       if (!groups.has(key)) {
         groups.set(key, { lead: item, count: 1 });
       } else {
-        groups.get(key).count++;
+        const g = groups.get(key);
+        g.count++;
+        if (!g.lead.coverImageUrl && item.coverImageUrl) {
+          g.lead.coverImageUrl = item.coverImageUrl;
+        }
       }
     }
 
@@ -1384,23 +1665,50 @@
       : allGroups.length;
     const visibleGroups = allGroups.slice(0, symCount);
 
+    // Conservar elementos <img> ya cargados en pantalla para que jamás parpadeen ni desaparezcan al pulsar "Ver más"
+    const loadedImgBySeries = new Map();
+    for (const prevCard of el.catalogGrid.querySelectorAll(".stremio-poster-card[data-series-key]")) {
+      const sKey = prevCard.dataset.seriesKey;
+      const prevImg = prevCard.querySelector(".stremio-poster-wrap > img");
+      if (sKey && prevImg && prevImg.complete && prevImg.naturalWidth > 0) {
+        loadedImgBySeries.set(sKey, prevImg);
+      }
+    }
+
     el.itemCountBadge.textContent = `${visibleGroups.length} series`;
-    el.catalogGrid.className = "poster-wall-grid";
+    let savedDensity = "normal";
+    try { savedDensity = localStorage.getItem("animew.cardDensity") || "normal"; } catch { }
+    el.catalogGrid.className = "poster-wall-grid"
+      + (savedDensity === "compact" ? " density-compact" : savedDensity === "large" ? " density-large" : "");
     el.catalogGrid.innerHTML = "";
 
     for (const { lead, count } of visibleGroups) {
+      const seriesKey = (lead.animeTitle || lead.title || "").toLowerCase().trim();
       const card = document.createElement("div");
       card.className = "stremio-poster-card";
+      card.dataset.seriesKey = seriesKey;
 
       const wrap = document.createElement("div");
       wrap.className = "stremio-poster-wrap";
       wrap.style.background = gradientForTitle(lead.animeTitle || lead.title);
 
-      if (lead.coverImageUrl) {
+      const reusedImg = loadedImgBySeries.get(seriesKey);
+      const coverSrc = resolveSafeCoverUrl(lead.coverImageUrl || lead.bannerImageUrl) || findCoverForTitle(lead.animeTitle || lead.title);
+      if (reusedImg) {
+        wrap.appendChild(reusedImg);
+      } else if (coverSrc) {
+        const rawOriginal = lead.coverImageUrl || lead.bannerImageUrl || coverSrc;
         const img = document.createElement("img");
-        img.loading = "lazy";
-        img.src = lead.coverImageUrl;
-        img.addEventListener("error", () => img.remove());
+        img.decoding = "async";
+        img.src = coverSrc;
+        img.addEventListener("error", () => {
+          if (!img.dataset.retriedProxy && rawOriginal && !img.src.includes("/api/proxy-image")) {
+            img.dataset.retriedProxy = "1";
+            img.src = `/api/proxy-image?url=${encodeURIComponent(rawOriginal)}`;
+            return;
+          }
+          img.remove();
+        });
         wrap.appendChild(img);
       }
 
@@ -1413,7 +1721,11 @@
 
       const cnt = document.createElement("span");
       cnt.className = "poster-streams-count";
-      cnt.textContent = `${count} ep${count === 1 ? "" : "s"}`;
+      if (lead.episodeTag) {
+        cnt.textContent = count > 1 ? `${lead.episodeTag} · ${count} eps` : lead.episodeTag;
+      } else {
+        cnt.textContent = `${count} ep${count === 1 ? "" : "s"}`;
+      }
       wrap.appendChild(cnt);
 
       const dlCardMatch = findDownloadedMatch(lead.title) || findDownloadedMatch(lead.animeTitle);
@@ -1450,14 +1762,13 @@
 
       const posterActions = document.createElement("div");
       posterActions.className = "card-actions";
-      posterActions.style.marginTop = "6px";
-      posterActions.style.gap = "5px";
+      posterActions.style.marginTop = "8px";
 
       const quickPlayBtn = document.createElement("button");
       quickPlayBtn.type = "button";
-      quickPlayBtn.className = "btn btn-cr-play btn-xs";
+      quickPlayBtn.className = "btn btn-cr-play-circle";
       quickPlayBtn.title = "Reproducir ahora";
-      quickPlayBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>Ver</span>`;
+      quickPlayBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M7.5 5.2C7.5 4.2 8.6 3.6 9.5 4.2l10.2 6.8c.8.5.8 1.5 0 2L9.5 19.8c-.9.6-2 0-2-1V5.2z" fill="currentColor"/></svg>`;
       quickPlayBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         startStreamingItem(lead);
@@ -1465,12 +1776,43 @@
 
       const quickInfoBtn = document.createElement("button");
       quickInfoBtn.type = "button";
-      quickInfoBtn.className = "btn btn-secondary btn-xs";
+      quickInfoBtn.className = "btn btn-secondary btn-icon-circle";
       quickInfoBtn.title = "Ver todos los episodios";
-      quickInfoBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="0.8" fill="#93c5fd"/></svg>`;
+      quickInfoBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" fill="none"/></svg>`;
       quickInfoBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         openAllEpisodesForAnime(lead);
+      });
+
+      const quickDlBtn = document.createElement("button");
+      quickDlBtn.type = "button";
+      quickDlBtn.className = "btn btn-secondary btn-icon-circle";
+      quickDlBtn.title = "Descargar este capítulo";
+      quickDlBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
+      quickDlBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        quickDlBtn.disabled = true;
+        quickDlBtn.style.color = "#ff9f43";
+        try {
+          await api("/api/downloads/start", {
+            method: "POST",
+            body: JSON.stringify({
+              title: lead.title,
+              torrentUrl: lead.torrentUrl || null,
+              magnetUri: lead.magnetUri || null,
+              webStreamPageUrl: lead.webStreamPageUrl || null,
+              directStreamUrl: lead.directStreamUrl || null,
+              animeTitle: lead.animeTitle || null,
+              episodeTag: lead.episodeTag || null
+            })
+          });
+          await refreshDownloads();
+          quickDlBtn.title = "Descarga iniciada";
+        } catch (err) {
+          showAlert("No se pudo descargar: " + err.message);
+          quickDlBtn.disabled = false;
+          quickDlBtn.style.color = "";
+        }
       });
 
       const quickLibBtn = createQuickLibraryButton({
@@ -1484,7 +1826,7 @@
         synopsis: lead.synopsis
       });
 
-      posterActions.append(quickPlayBtn, quickInfoBtn, quickLibBtn);
+      posterActions.append(quickPlayBtn, quickInfoBtn, quickDlBtn, quickLibBtn);
 
       foot.append(nm, sb, posterActions);
       card.append(wrap, foot);
@@ -1508,9 +1850,11 @@
     btn.type = "button";
     const syncState = () => {
       const saved = isAnimeInLibrary(animePayload.animeTitle);
-      btn.className = "btn btn-secondary btn-xs" + (saved ? " btn-lib-active" : "");
+      btn.className = "btn btn-secondary btn-icon-circle" + (saved ? " btn-lib-active" : "");
       btn.title = saved ? "Quitar de Mi Biblioteca" : "Agregar a Mi Biblioteca";
-      btn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M12 20.5s-7-4.5-9-9.2C1.4 7.5 4.2 4 7.8 4c2 0 3.5 1.1 4.2 2.4C12.7 5.1 14.2 4 16.2 4c3.6 0 6.4 3.5 4.8 7.3-2 4.7-9 9.2-9 9.2z"/></svg>`;
+      btn.innerHTML = saved
+        ? `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M6.5 4.8A2.3 2.3 0 0 1 8.8 2.5h6.4a2.3 2.3 0 0 1 2.3 2.3v16.1a.9.9 0 0 1-1.45.72L12 18.4l-4.05 3.22A.9.9 0 0 1 6.5 20.9V4.8z" fill="currentColor" stroke="none"/></svg>`
+        : `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M6.5 4.8A2.3 2.3 0 0 1 8.8 2.5h6.4a2.3 2.3 0 0 1 2.3 2.3v16.1a.9.9 0 0 1-1.45.72L12 18.4l-4.05 3.22A.9.9 0 0 1 6.5 20.9V4.8z" stroke="currentColor" stroke-width="2" fill="none"/></svg>`;
     };
     syncState();
     btn.addEventListener("click", async (e) => {
@@ -1648,8 +1992,9 @@
 
     const playBtn = document.createElement("button");
     playBtn.type = "button";
-    playBtn.className = "btn btn-primary btn-xs";
-    playBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg> Reproducir`;
+    playBtn.className = "btn btn-cr-play-circle";
+    playBtn.title = "Reproducir ahora";
+    playBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M7.5 5.2C7.5 4.2 8.6 3.6 9.5 4.2l10.2 6.8c.8.5.8 1.5 0 2L9.5 19.8c-.9.6-2 0-2-1V5.2z" fill="currentColor"/></svg>`;
     playBtn.addEventListener("click", () => startStreamingItem(item));
     actions.appendChild(playBtn);
 
@@ -1657,7 +2002,7 @@
     streamsBtn.type = "button";
     streamsBtn.className = "btn btn-secondary btn-xs";
     streamsBtn.title = "Abrir ficha del anime y comparar streams (Estilo Stremio)";
-    streamsBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7" r="0.8" fill="#93c5fd"/></svg> Info`;
+    streamsBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" fill="none"/></svg> Info`;
     streamsBtn.addEventListener("click", () => openMetaDetailsForAnime(item.animeTitle));
     actions.appendChild(streamsBtn);
 
@@ -1681,8 +2026,8 @@
   async function startStreamingItem(item) {
     showAlert("");
 
-    // Detección del siguiente episodio en la serie o catálogo para transición automática
-    let nextItem = null;
+    // Detección de todos los episodios siguientes en la serie o catálogo para transición continua
+    let nextEpisodes = [];
     const cleanCurrentTitle = (item.animeTitle || item.title || "").toLowerCase();
 
     const epNumFromItem = (it) => {
@@ -1693,14 +2038,15 @@
     if (state.activeMetaSeries && Array.isArray(state.activeMetaSeries.streams)) {
       const streams = [...state.activeMetaSeries.streams].sort((a, b) => epNumFromItem(a) - epNumFromItem(b));
       const curEp = epNumFromItem(item);
-      nextItem = streams.find((s) => epNumFromItem(s) > curEp) || null;
+      nextEpisodes = streams.filter((s) => epNumFromItem(s) > curEp);
     } else if (Array.isArray(state.items)) {
       const sameAnimeStreams = state.items
         .filter((s) => (s.animeTitle || s.title || "").toLowerCase() === cleanCurrentTitle)
         .sort((a, b) => epNumFromItem(a) - epNumFromItem(b));
       const curEp = epNumFromItem(item);
-      nextItem = sameAnimeStreams.find((s) => epNumFromItem(s) > curEp) || null;
+      nextEpisodes = sameAnimeStreams.filter((s) => epNumFromItem(s) > curEp);
     }
+    const nextItem = nextEpisodes[0] || null;
 
     try {
       await api("/api/session/start", {
@@ -1720,8 +2066,17 @@
           nextEpisodeTorrentUrl: nextItem ? nextItem.torrentUrl : null,
           nextEpisodeMagnetUri: nextItem ? nextItem.magnetUri : null,
           nextEpisodeWebStreamPageUrl: nextItem ? nextItem.webStreamPageUrl : null,
+          nextEpisodeDirectStreamUrl: nextItem ? nextItem.directStreamUrl : null,
           nextEpisodeTitle: nextItem ? nextItem.title : null,
-          nextEpisodeTag: nextItem ? nextItem.episodeTag : null
+          nextEpisodeTag: nextItem ? nextItem.episodeTag : null,
+          nextEpisodes: nextEpisodes.map((ep) => ({
+            title: ep.title,
+            episodeTag: ep.episodeTag || null,
+            torrentUrl: ep.torrentUrl || null,
+            magnetUri: ep.magnetUri || null,
+            webStreamPageUrl: ep.webStreamPageUrl || null,
+            directStreamUrl: ep.directStreamUrl || null
+          }))
         })
       });
     } catch (err) {
@@ -1762,17 +2117,63 @@
     renderMetaDetailsModal();
   });
 
-  // Eventos buscador
+  // Eventos buscador (lupa expandible animada)
+  function openSearchBar(focusInput = true) {
+    el.searchForm.classList.add("expanded");
+    if (focusInput) {
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          el.mainSearchInput.focus();
+        }, 60);
+      });
+    }
+  }
+
+  function closeSearchBarIfEmpty() {
+    if (el.mainSearchInput.value.trim().length === 0 && !el.searchForm.classList.contains("searching-active")) {
+      el.searchForm.classList.remove("expanded");
+      el.searchSuggestMenu.classList.add("hidden");
+    }
+  }
+
+  if (el.searchToggleBtn) {
+    el.searchToggleBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (!el.searchForm.classList.contains("expanded")) {
+        openSearchBar(true);
+      } else if (el.mainSearchInput.value.trim().length > 0) {
+        el.searchForm.requestSubmit();
+      } else {
+        el.mainSearchInput.blur();
+        closeSearchBarIfEmpty();
+      }
+    });
+  }
+
   el.mainSearchInput.addEventListener("focus", () => {
+    el.searchForm.classList.add("expanded");
     updateSearchVisualState(false);
     scheduleSuggestions();
   });
 
   el.mainSearchInput.addEventListener("blur", () => {
     setTimeout(() => {
+      const active = document.activeElement;
+      if (el.searchForm.contains(active) || el.searchSuggestMenu.contains(active)) {
+        return;
+      }
       el.searchSuggestMenu.classList.add("hidden");
       updateSearchVisualState(false);
+      closeSearchBarIfEmpty();
     }, 180);
+  });
+
+  el.mainSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      el.searchSuggestMenu.classList.add("hidden");
+      el.mainSearchInput.blur();
+      closeSearchBarIfEmpty();
+    }
   });
 
   el.mainSearchInput.addEventListener("input", () => {
@@ -1784,8 +2185,11 @@
     e.preventDefault();
     el.mainSearchInput.blur();
     state.currentSearchText = el.mainSearchInput.value.trim();
-    if (state.activeNav === "library" || state.activeNav === "downloads") switchNavigation("board");
-    else fetchAndRenderCatalog();
+    if (state.activeNav !== "board" && state.activeNav !== "nsfw") {
+      switchNavigation("board", { keepSearch: true });
+    } else {
+      fetchAndRenderCatalog();
+    }
   });
 
   if (el.clearSearchBtn) {
@@ -1809,18 +2213,49 @@
   function goToRecentHome() {
     el.mainSearchInput.value = "";
     state.currentSearchText = "";
+    state.activeGenre = "";
+    if (el.genreSelect) el.genreSelect.value = "";
+    state.activeQualityFilter = "all";
+    if (el.qualityChips) {
+      for (const c of el.qualityChips.querySelectorAll(".chip")) {
+        c.classList.toggle("active", c.dataset.filter === "all");
+      }
+    }
     state.forceLightweight = false;
     state.sortBy = "recent";
-    el.sortSelect.value = "recent";
+    if (el.sortSelect) el.sortSelect.value = "recent";
+    state.items = [];
     updateSearchVisualState(false);
+    closeSearchBarIfEmpty();
     switchNavigation("board");
-    fetchAndRenderCatalog();
   }
 
   if (el.homeBrandBtn) el.homeBrandBtn.addEventListener("click", goToRecentHome);
   el.recentHomeBtn.addEventListener("click", goToRecentHome);
+
+  if (el.appShell) {
+    const setSidebarCollapsed = (collapsed) => {
+      el.appShell.classList.toggle("sidebar-collapsed", collapsed);
+      try {
+        localStorage.setItem("animew.sidebarCollapsed", collapsed ? "1" : "0");
+      } catch {}
+    };
+
+    try {
+      if (localStorage.getItem("animew.sidebarCollapsed") === "1") {
+        setSidebarCollapsed(true);
+      }
+    } catch {}
+
+    if (el.sidebarCollapseBtn) {
+      el.sidebarCollapseBtn.addEventListener("click", () => setSidebarCollapsed(true));
+    }
+    if (el.sidebarExpandBtn) {
+      el.sidebarExpandBtn.addEventListener("click", () => setSidebarCollapsed(false));
+    }
+  }
   el.resetSearchBtn.addEventListener("click", goToRecentHome);
-  el.refreshBtn.addEventListener("click", fetchAndRenderCatalog);
+  if (el.refreshBtn) el.refreshBtn.addEventListener("click", fetchAndRenderCatalog);
 
   if (el.sortSelect) {
     el.sortSelect.addEventListener("change", () => {
@@ -1859,6 +2294,32 @@
         fetchAndRenderCatalog();
       } else {
         renderCatalogView();
+      }
+    });
+  }
+
+  if (el.homeSourceSelect) {
+    el.homeSourceSelect.addEventListener("change", async () => {
+      const val = el.homeSourceSelect.value;
+      if (!val) return;
+      try {
+        if (val === "all") {
+          state.config = await api("/api/config/use-all", { method: "POST" });
+        } else {
+          state.config = await api("/api/config/sources/select", {
+            method: "POST",
+            body: JSON.stringify({ url: val })
+          });
+        }
+        state.currentSearchText = "";
+        if (el.mainSearchInput) el.mainSearchInput.value = "";
+        state.activeGenre = "";
+        if (el.genreSelect) el.genreSelect.value = "";
+        state.items = [];
+        updateSearchVisualState(false);
+        await fetchAndRenderCatalog();
+      } catch (err) {
+        showAlert(err.message);
       }
     });
   }
@@ -1917,12 +2378,21 @@
 
         const incoming = data.items || [];
         if (incoming.length > 0) {
-          const seen = new Set(state.items.map((x) => (x.animeTitle || x.title).toLowerCase()));
+          const byKey = new Map();
+          for (const existing of state.items) {
+            const ek = (existing.animeTitle || existing.title || "").toLowerCase().trim();
+            if (ek && !byKey.has(ek)) byKey.set(ek, existing);
+          }
           for (const item of incoming) {
-            const k = (item.animeTitle || item.title).toLowerCase();
-            if (!seen.has(k)) {
-              seen.add(k);
+            const k = (item.animeTitle || item.title || "").toLowerCase().trim();
+            if (!byKey.has(k)) {
+              byKey.set(k, item);
               state.items.push(item);
+            } else {
+              const prev = byKey.get(k);
+              if (prev && !prev.coverImageUrl && item.coverImageUrl) {
+                prev.coverImageUrl = item.coverImageUrl;
+              }
             }
           }
           renderCatalogView();
@@ -1981,17 +2451,149 @@
     }
   });
 
-  el.engineSettingsForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    state.config = await api("/api/config/engine", {
-      method: "POST",
-      body: JSON.stringify({
-        torrentProfile: el.torrentProfileSelect.value,
-        maxCacheSizeGb: parseInt(el.cacheSizeSelect.value, 10) || 6
-      })
+  if (el.downloadsDirForm) {
+    el.downloadsDirForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/config/downloads-dir", {
+          method: "POST",
+          body: JSON.stringify({ directory: el.downloadsDirInput?.value.trim() || null })
+        });
+        state.config = res.config;
+        if (el.downloadsDirStatusText) {
+          el.downloadsDirStatusText.textContent = `Carpeta guardada: ${res.effectiveDir}`;
+        }
+        if (state.activeNav === "downloads") {
+          renderDownloadsView();
+        }
+      } catch (err) {
+        if (el.downloadsDirStatusText) el.downloadsDirStatusText.textContent = `Error: ${err.message}`;
+      }
     });
-    closeSettingsModal();
-  });
+  }
+
+  if (el.pickDownloadsDirBtn) {
+    el.pickDownloadsDirBtn.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/config/downloads-dir/pick", { method: "POST" });
+        if (!res.cancelled && res.directory && el.downloadsDirInput) {
+          el.downloadsDirInput.value = res.directory;
+        }
+      } catch (err) {
+        if (el.downloadsDirStatusText) el.downloadsDirStatusText.textContent = `Error: ${err.message}`;
+      }
+    });
+  }
+
+  if (el.telegramLoginForm) {
+    el.telegramLoginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const apiId = parseInt(el.tgApiIdInput?.value || "0", 10);
+      const apiHash = (el.tgApiHashInput?.value || "").trim();
+      const phoneNumber = (el.tgPhoneInput?.value || "").trim();
+      if (!apiId || !apiHash || !phoneNumber) {
+        if (el.telegramStatusBadge) {
+          el.telegramStatusBadge.style.color = "#ef4444";
+          el.telegramStatusBadge.textContent = "Completa API ID, API Hash y número de teléfono.";
+        }
+        return;
+      }
+      if (el.tgConnectBtn) el.tgConnectBtn.disabled = true;
+      try {
+        const st = await api("/api/telegram/login", {
+          method: "POST",
+          body: JSON.stringify({ apiId, apiHash, phoneNumber })
+        });
+        state.config = await api("/api/config");
+        renderTelegramStatus(st);
+      } catch (err) {
+        if (el.telegramStatusBadge) {
+          el.telegramStatusBadge.style.color = "#ef4444";
+          el.telegramStatusBadge.textContent = `Error: ${err.message}`;
+        }
+      } finally {
+        if (el.tgConnectBtn) el.tgConnectBtn.disabled = false;
+      }
+    });
+  }
+
+  if (el.telegramVerifyForm) {
+    el.telegramVerifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const value = (el.tgVerifyInput?.value || "").trim();
+      if (!value) return;
+      try {
+        const st = await api("/api/telegram/verify", {
+          method: "POST",
+          body: JSON.stringify({ value })
+        });
+        if (el.tgVerifyInput) el.tgVerifyInput.value = "";
+        renderTelegramStatus(st);
+      } catch (err) {
+        if (el.telegramStatusBadge) {
+          el.telegramStatusBadge.style.color = "#ef4444";
+          el.telegramStatusBadge.textContent = `Error: ${err.message}`;
+        }
+      }
+    });
+  }
+
+  if (el.tgLogoutBtn) {
+    el.tgLogoutBtn.addEventListener("click", async () => {
+      try {
+        const st = await api("/api/telegram/logout", { method: "POST" });
+        renderTelegramStatus(st);
+      } catch {}
+    });
+  }
+
+  let updatePromptDismissed = false;
+  function showUpdatePrompt(res) {
+    if (!el.updatePromptModal || !res || !res.updateFound) return;
+    if (el.updatePromptText) {
+      el.updatePromptText.textContent = `Encontramos una actualización en GitHub (v${res.latestVersion || "nueva"}). Tu versión actual es v${res.currentVersion}. ¿Deseas actualizar ahora?`;
+    }
+    if (el.updatePromptStatus) el.updatePromptStatus.textContent = "";
+    if (el.confirmUpdateNowBtn) {
+      el.confirmUpdateNowBtn.disabled = false;
+      el.confirmUpdateNowBtn.textContent = "Actualizar ahora";
+    }
+    el.updatePromptModal.classList.remove("hidden");
+  }
+
+  if (el.dismissUpdateBtn && el.updatePromptModal) {
+    el.dismissUpdateBtn.addEventListener("click", () => {
+      updatePromptDismissed = true;
+      el.updatePromptModal.classList.add("hidden");
+    });
+  }
+
+  if (el.confirmUpdateNowBtn) {
+    el.confirmUpdateNowBtn.addEventListener("click", async () => {
+      el.confirmUpdateNowBtn.disabled = true;
+      el.confirmUpdateNowBtn.textContent = "Actualizando...";
+      if (el.updatePromptStatus) el.updatePromptStatus.textContent = "Descargando e instalando actualización desde GitHub...";
+      try {
+        const res = await api("/api/update/install", { method: "POST" });
+        if (el.updatePromptStatus) el.updatePromptStatus.textContent = res.message || "Actualización iniciada.";
+      } catch (err) {
+        if (el.updatePromptStatus) el.updatePromptStatus.textContent = `Error al actualizar: ${err.message}`;
+        el.confirmUpdateNowBtn.disabled = false;
+        el.confirmUpdateNowBtn.textContent = "Reintentar";
+      }
+    });
+  }
+
+  setTimeout(async () => {
+    if (updatePromptDismissed) return;
+    try {
+      const pending = await api("/api/update/pending");
+      if (pending && pending.updateFound) {
+        showUpdatePrompt(pending);
+      }
+    } catch {
+    }
+  }, 2500);
 
   if (el.autoUpdateForm) {
     el.autoUpdateForm.addEventListener("submit", async (e) => {
@@ -2014,6 +2616,9 @@
       try {
         const res = await api("/api/update/check", { method: "POST" });
         if (el.updateStatusText) el.updateStatusText.textContent = res.message || "Comprobación completada.";
+        if (res.updateFound) {
+          showUpdatePrompt(res);
+        }
       } catch (err) {
         if (el.updateStatusText) el.updateStatusText.textContent = `Error: ${err.message}`;
       } finally {
@@ -2022,29 +2627,186 @@
     });
   }
 
-  el.loadSampleBtn.addEventListener("click", async () => {
-    state.config = await api("/api/config/sources", {
-      method: "POST",
-      body: JSON.stringify({ name: "PeerTube Abierto (Ejemplo)", url: SAMPLE_OPEN_FEED })
-    });
-    closeSettingsModal();
-    await fetchAndRenderCatalog();
-  });
+  const THEME_STORAGE_KEY = "animew_custom_theme";
+  const DEFAULT_THEME = {
+    primary: "#f47521",
+    accent: "#ff9f43",
+    bg: "#000000",
+    surface: "#141519",
+    text: "#ffffff"
+  };
+  const THEME_PRESETS = {
+    crunchy: { primary: "#f47521", accent: "#ff9f43", bg: "#000000", surface: "#141519", text: "#ffffff" },
+    cyber: { primary: "#00e5ff", accent: "#a855f7", bg: "#050814", surface: "#0d1326", text: "#f8fafc" },
+    emerald: { primary: "#10b981", accent: "#34d399", bg: "#040b09", surface: "#0e1b17", text: "#ecfdf5" },
+    purple: { primary: "#a855f7", accent: "#ec4899", bg: "#070510", surface: "#141026", text: "#faf5ff" },
+    crimson: { primary: "#ef4444", accent: "#f97316", bg: "#0a0506", surface: "#1a0f12", text: "#fef2f2" }
+  };
 
-  el.directMagnetForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const magnet = el.directMagnetInput.value.trim();
-    if (!magnet.startsWith("magnet:?")) {
-      showAlert("Introduce un enlace magnet:? válido.");
-      return;
+  function applyCustomTheme(theme, persist = true) {
+    const t = { ...DEFAULT_THEME, ...(theme || {}) };
+    const root = document.documentElement.style;
+    root.setProperty("--primary", t.primary);
+    root.setProperty("--primary-hover", t.accent);
+    root.setProperty("--accent-cyan", t.accent);
+    root.setProperty("--bg-base", t.bg);
+    root.setProperty("--bg-surface", t.surface);
+    root.setProperty("--bg-elevated", `color-mix(in srgb, ${t.surface} 82%, ${t.text} 18%)`);
+    root.setProperty("--bg-card-hover", `color-mix(in srgb, ${t.surface} 74%, ${t.primary} 26%)`);
+    root.setProperty("--border-strong", `color-mix(in srgb, ${t.primary} 60%, transparent)`);
+    root.setProperty("--text-main", t.text);
+
+    if (el.themePrimaryInput) el.themePrimaryInput.value = t.primary;
+    if (el.themeAccentInput) el.themeAccentInput.value = t.accent;
+    if (el.themeBgInput) el.themeBgInput.value = t.bg;
+    if (el.themeSurfaceInput) el.themeSurfaceInput.value = t.surface;
+    if (el.themeTextInput) el.themeTextInput.value = t.text;
+
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(t));
+      } catch {
+      }
     }
-    closeSettingsModal();
-    startStreamingItem({
-      title: "Enlace Magnet Directo",
-      magnetUri: magnet,
-      torrentUrl: null
+  }
+
+  try {
+    const savedThemeRaw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (savedThemeRaw) applyCustomTheme(JSON.parse(savedThemeRaw), false);
+    else applyCustomTheme(DEFAULT_THEME, false);
+  } catch {
+    applyCustomTheme(DEFAULT_THEME, false);
+  }
+
+  const themeInputs = [
+    el.themePrimaryInput,
+    el.themeAccentInput,
+    el.themeBgInput,
+    el.themeSurfaceInput,
+    el.themeTextInput
+  ];
+  for (const inp of themeInputs) {
+    if (!inp) continue;
+    inp.addEventListener("input", () => {
+      applyCustomTheme({
+        primary: el.themePrimaryInput?.value || DEFAULT_THEME.primary,
+        accent: el.themeAccentInput?.value || DEFAULT_THEME.accent,
+        bg: el.themeBgInput?.value || DEFAULT_THEME.bg,
+        surface: el.themeSurfaceInput?.value || DEFAULT_THEME.surface,
+        text: el.themeTextInput?.value || DEFAULT_THEME.text
+      });
     });
-  });
+  }
+
+  if (el.themePresetRow) {
+    el.themePresetRow.addEventListener("click", (e) => {
+      const btn = e.target.closest(".theme-preset-btn");
+      if (!btn) return;
+      const preset = THEME_PRESETS[btn.dataset.preset];
+      if (preset) applyCustomTheme(preset, true);
+    });
+  }
+
+  if (el.resetThemeBtn) {
+    el.resetThemeBtn.addEventListener("click", () => {
+      try { localStorage.removeItem(THEME_STORAGE_KEY); } catch { }
+      applyCustomTheme(DEFAULT_THEME, false);
+    });
+  }
+
+  function applyCardDensity(density) {
+    const mode = density === "compact" || density === "large" ? density : "normal";
+    if (el.catalogGrid) {
+      el.catalogGrid.classList.toggle("density-compact", mode === "compact");
+      el.catalogGrid.classList.toggle("density-large", mode === "large");
+    }
+    if (el.cardDensityRow) {
+      for (const b of el.cardDensityRow.querySelectorAll("[data-density]")) {
+        b.classList.toggle("active", b.dataset.density === mode);
+      }
+    }
+    try { localStorage.setItem("animew.cardDensity", mode); } catch { }
+  }
+
+  if (el.cardDensityRow) {
+    el.cardDensityRow.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-density]");
+      if (btn) applyCardDensity(btn.dataset.density);
+    });
+    try {
+      applyCardDensity(localStorage.getItem("animew.cardDensity") || "normal");
+    } catch { }
+  }
+
+  function checkLibraryNewEpisodesNotification() {
+    const lib = state.config?.library || [];
+    if (!lib.length || !state.items?.length) return;
+
+    const history = state.config?.continueWatching || [];
+    const watchedKeys = new Set(history.map((h) => `${(h.animeTitle || "").toLowerCase().trim()}::${(h.episodeTag || "").toLowerCase().trim()}`));
+    const libNames = new Set(lib.map((l) => (l.animeTitle || "").toLowerCase().trim()).filter(Boolean));
+
+    const newMatches = [];
+    const seen = new Set();
+    for (const item of state.items) {
+      const titleKey = (item.animeTitle || item.title || "").toLowerCase().trim();
+      const epKey = `${titleKey}::${(item.episodeTag || "").toLowerCase().trim()}`;
+      if (libNames.has(titleKey) && !watchedKeys.has(epKey) && !seen.has(titleKey)) {
+        seen.add(titleKey);
+        newMatches.push(`${item.animeTitle || item.title}${item.episodeTag ? ` (${item.episodeTag})` : ""}`);
+        if (newMatches.length >= 3) break;
+      }
+    }
+
+    if (newMatches.length > 0) {
+      showAlert(`🔔 Nuevos capítulos en tu Biblioteca: ${newMatches.join(" · ")}`);
+    }
+  }
+
+  if (el.exportBackupBtn) {
+    el.exportBackupBtn.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/config/export");
+        if (!res.ok) throw new Error("No se pudo exportar el respaldo");
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `animew-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        showAlert(err.message);
+      }
+    });
+  }
+
+  if (el.importBackupBtn && el.importBackupFileInput) {
+    el.importBackupBtn.addEventListener("click", () => {
+      el.importBackupFileInput.value = "";
+      el.importBackupFileInput.click();
+    });
+    el.importBackupFileInput.addEventListener("change", async () => {
+      const file = el.importBackupFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const raw = await file.text();
+        const parsed = JSON.parse(raw);
+        state.config = await api("/api/config/import", {
+          method: "POST",
+          body: JSON.stringify(parsed)
+        });
+        renderSourcesList();
+        renderLibraryView();
+        await fetchAndRenderCatalog();
+        showAlert("✅ Respaldo importado correctamente.");
+      } catch (err) {
+        showAlert("Error importando respaldo: " + err.message);
+      }
+    });
+  }
 
   if (el.copyWalletBtn && el.supportWalletInput) {
     el.copyWalletBtn.addEventListener("click", async () => {
@@ -2083,10 +2845,114 @@
     });
   }
 
+  if (el.libraryStatusTabs) {
+    el.libraryStatusTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-lib-tab]");
+      if (!btn) return;
+      state.activeLibraryTab = btn.dataset.libTab || "all";
+      renderLibraryView();
+    });
+  }
+
+  if (el.metaLibraryStatusGroup) {
+    el.metaLibraryStatusGroup.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-meta-status]");
+      if (!btn || !state.activeMetaSeries) return;
+      state.config = await api("/api/library/status", {
+        method: "POST",
+        body: JSON.stringify({
+          animeTitle: state.activeMetaSeries.animeTitle,
+          status: btn.dataset.metaStatus
+        })
+      });
+      renderMetaDetailsModal();
+      if (state.activeNav === "library") renderLibraryView();
+    });
+  }
+
+  if (el.surpriseMeBtn) {
+    el.surpriseMeBtn.addEventListener("click", () => {
+      window.dispatchEvent(new CustomEvent("animew:open-random-picker"));
+    });
+  }
+  if (false && el.surpriseMeBtn) {
+    el.surpriseMeBtn.addEventListener("click", () => {
+      const candidates = getFilteredAndSortedItems();
+      const bySeries = new Map();
+      for (const it of candidates) {
+        const k = (it.animeTitle || it.title || "").toLowerCase().trim();
+        if (k && !bySeries.has(k)) bySeries.set(k, it);
+      }
+      const list = Array.from(bySeries.values());
+      if (list.length === 0) {
+        showAlert("Aún no hay animes cargados en el catálogo para elegir al azar.");
+        return;
+      }
+      const pick = list[Math.floor(Math.random() * list.length)];
+      openAllEpisodesForAnime(pick);
+    });
+  }
+
+  async function refreshLanQrInfo() {
+    if (!el.lanUrlInput || !el.lanQrImg) return;
+    try {
+      const info = await api("/api/lan/info");
+      const primaryUrl = (info.urls && info.urls[0]) || window.location.origin;
+      el.lanUrlInput.value = primaryUrl;
+      el.lanQrImg.src = `/api/lan/qr.svg?text=${encodeURIComponent(primaryUrl)}`;
+    } catch { }
+  }
+
+  if (el.openSettingsBtn) {
+    el.openSettingsBtn.addEventListener("click", refreshLanQrInfo);
+  }
+
+  if (el.copyLanUrlBtn && el.lanUrlInput) {
+    el.copyLanUrlBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(el.lanUrlInput.value);
+        el.copyLanUrlBtn.textContent = "¡Copiado!";
+        setTimeout(() => { el.copyLanUrlBtn.textContent = "Copiar"; }, 1600);
+      } catch {
+        el.lanUrlInput.select();
+      }
+    });
+  }
+
+  window.addEventListener("focus", async () => {
+    try {
+      state.config = await api("/api/config");
+      if (!el.metaDetailsDrawer.classList.contains("hidden") && state.activeMetaSeries) {
+        renderMetaDetailsModal();
+      }
+    } catch { }
+  });
+
+  window.__animewApp = {
+    api,
+    getConfig: () => state.config,
+    setConfig: (c) => { state.config = c; },
+    getItems: () => state.items,
+    setItemsIfMissing: (item) => {
+      if (!item) return;
+      const t = (item.animeTitle || item.title || "").toLowerCase();
+      if (t && !state.items.some((x) => (x.animeTitle || x.title || "").toLowerCase() === t)) {
+        state.items.push(item);
+      }
+    },
+    getActiveMetaSeries: () => state.activeMetaSeries,
+    openMetaDetailsForAnime,
+    showAlert,
+    switchNavigation,
+    refreshDownloads,
+    fontClassForTitle
+  };
+
   (async function init() {
     try {
       state.config = await api("/api/config");
       await refreshDownloads();
+      refreshLanQrInfo();
       updateSearchVisualState(false);
       if (el.welcomeModal && !state.config.hasSeenWelcome) {
         el.welcomeModal.classList.remove("hidden");

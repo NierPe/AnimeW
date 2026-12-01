@@ -1,10 +1,14 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using AnimeW.Models;
 using AnimeW.Services;
+#if !ANDROID
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -13,12 +17,16 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
+#endif
 
 namespace AnimeW.Server;
 
-public sealed class LocalApiServer : IAsyncDisposable
+public sealed partial class LocalApiServer : IAsyncDisposable
 {
+#if !ANDROID
     private WebApplication? _app;
+    public WatchPartyHub WatchParty { get; } = new();
+#endif
     public SourceStoreService Store { get; }
     public FeedDiscoveryService Discovery { get; }
     public AnimeArtworkService Artwork { get; }
@@ -26,7 +34,12 @@ public sealed class LocalApiServer : IAsyncDisposable
     public FfmpegService Ffmpeg { get; }
     public Aria2Service Aria { get; }
     public AutoUpdateService Updater { get; }
+    public TelegramService Telegram { get; }
+    public ModularScraperService ModularScrapers { get; }
+    public Func<string?, Task<string?>>? PickDownloadsDirectoryAsync { get; set; }
     private readonly HttpClient _http;
+    private readonly SemaphoreSlim _imageProxyGate = new(6, 6);
+    private readonly ConcurrentDictionary<string, (byte[] Bytes, string ContentType)> _imageMemCache = new(StringComparer.Ordinal);
 
     public int Port { get; private set; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
@@ -48,14 +61,17 @@ public sealed class LocalApiServer : IAsyncDisposable
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-StreamPlayer/1.2");
 
         Store = new SourceStoreService();
-        Discovery = new FeedDiscoveryService(_http);
+        Telegram = new TelegramService(Store);
+        ModularScrapers = new ModularScraperService(Store, _http, new AnimeFlvService(_http));
+        Discovery = new FeedDiscoveryService(_http, Telegram, ModularScrapers);
         Artwork = new AnimeArtworkService(Store, _http);
-        Streamer = new TorrentStreamService(Store, _http);
+        Streamer = new TorrentStreamService(Store, _http, ModularScrapers);
         Ffmpeg = new FfmpegService(Store);
         Aria = new Aria2Service(Store);
         Updater = new AutoUpdateService(Store, _http);
     }
 
+#if !ANDROID
     public async Task StartAsync(CancellationToken ct = default)
     {
         var wwwrootPath = ResolveWwwRootPath();
@@ -67,7 +83,7 @@ public sealed class LocalApiServer : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>
         {
-            options.Listen(IPAddress.Loopback, 0);
+            options.Listen(IPAddress.Any, 0);
         });
 
         var app = builder.Build();
@@ -83,18 +99,22 @@ public sealed class LocalApiServer : IAsyncDisposable
             }
         });
 
+        app.UseWebSockets();
         MapApiRoutes(app);
 
         await app.StartAsync(ct);
         _app = app;
+        _ = Task.Run(() => Store.RunAutoCleanWatchedOfflineAsync());
 
         var server = app.Services.GetRequiredService<IServer>();
         var addressFeature = server.Features.Get<IServerAddressesFeature>();
         var boundAddress = addressFeature?.Addresses.FirstOrDefault()
                            ?? throw new InvalidOperationException("No se pudo obtener el puerto local de Kestrel.");
 
-        Port = new Uri(boundAddress).Port;
+        var normalizedBound = boundAddress.Replace("0.0.0.0", "127.0.0.1").Replace("[::]", "127.0.0.1");
+        Port = new Uri(normalizedBound).Port;
         Streamer.SetServerPort(Port);
+        Telegram.SetServerPort(Port);
 
         // Precalentar motor DHT y sockets P2P en segundo plano desde el arranque
         Streamer.WarmUpEngineInBackground();
@@ -106,6 +126,313 @@ public sealed class LocalApiServer : IAsyncDisposable
         {
             var cfg = await Store.GetConfigAsync();
             return Results.Json(cfg);
+        });
+
+        app.MapGet("/api/config/export", async () =>
+        {
+            var cfg = await Store.GetConfigAsync();
+            return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/config/import", async (AppConfig imported) =>
+        {
+            var cfg = await Store.ImportConfigAsync(imported);
+            return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/config/enhancements", async (UpdatePlayerEnhancementsRequest req) =>
+        {
+            var cfg = await Store.UpdatePlayerEnhancementsAsync(req);
+            return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/cache/cleanup", async (UpdateCacheCleanupRequest req) =>
+        {
+            var cfg = await Store.UpdateCacheCleanupSettingsAsync(req.AutoCleanWatchedDays);
+            return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/cache/cleanup/run", async () =>
+        {
+            var deleted = await Store.RunAutoCleanWatchedOfflineAsync();
+            return Results.Json(new { deleted });
+        });
+
+        app.MapPost("/api/downloads/protect", async (ToggleProtectOfflineRequest req) =>
+        {
+            var cfg = await Store.ToggleProtectOfflineFileAsync(req.FileName);
+            return Results.Json(cfg);
+        });
+
+        // Modular Scrapers
+        app.MapGet("/api/scrapers", () =>
+        {
+            return Results.Json(new
+            {
+                directory = ModularScrapers.ScrapersDirectory,
+                scrapers = ModularScrapers.ListScrapers()
+            });
+        });
+
+        app.MapPost("/api/scrapers", async (ModularScraperDefinition def) =>
+        {
+            if (string.IsNullOrWhiteSpace(def.Name) || string.IsNullOrWhiteSpace(def.ItemRegex))
+                return Results.BadRequest(new { error = "Nombre e ItemRegex son obligatorios." });
+            var saved = await ModularScrapers.SaveScraperAsync(def);
+            return Results.Json(saved);
+        });
+
+        app.MapPost("/api/scrapers/reload", () =>
+        {
+            var list = ModularScrapers.Reload();
+            return Results.Json(new { count = list.Count, scrapers = list });
+        });
+
+        app.MapDelete("/api/scrapers/{id}", (string id) =>
+        {
+            var ok = ModularScrapers.DeleteScraper(id);
+            return ok ? Results.Json(new { ok = true }) : Results.NotFound();
+        });
+
+        // Custom Playlists
+        app.MapPost("/api/playlists", async (CreatePlaylistRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Name))
+                return Results.BadRequest(new { error = "El nombre de la lista es obligatorio." });
+            var cfg = await Store.CreatePlaylistAsync(req.Name, req.Description);
+            return Results.Json(cfg);
+        });
+
+        app.MapDelete("/api/playlists/{id}", async (string id) =>
+        {
+            var cfg = await Store.DeletePlaylistAsync(id);
+            return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/playlists/items", async (PlaylistItemRequest req) =>
+        {
+            var cfg = await Store.AddToPlaylistAsync(req.PlaylistId, req.Item);
+            return Results.Json(cfg);
+        });
+
+        app.MapDelete("/api/playlists/{id}/items", async (string id, string? animeTitle) =>
+        {
+            var cfg = await Store.RemoveFromPlaylistAsync(id, animeTitle ?? string.Empty);
+            return Results.Json(cfg);
+        });
+
+        // Alphabetical Catalog (from ALL configured sources + library)
+        app.MapGet("/api/catalog/alphabetical", async (string? letter, string? q, string? sourceUrl, CancellationToken ct) =>
+        {
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var sourceUrls = new List<string>();
+                if (!string.IsNullOrWhiteSpace(sourceUrl))
+                {
+                    sourceUrls.Add(sourceUrl.Trim());
+                }
+                else
+                {
+                    foreach (var s in cfg.SavedSources)
+                    {
+                        if (!string.IsNullOrWhiteSpace(s.Url) &&
+                            !s.Url.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
+                            !sourceUrls.Contains(s.Url.Trim(), StringComparer.OrdinalIgnoreCase))
+                        {
+                            sourceUrls.Add(s.Url.Trim());
+                        }
+                    }
+                    if (!string.IsNullOrWhiteSpace(cfg.LastSourceUrl) &&
+                        !cfg.LastSourceUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
+                        !sourceUrls.Contains(cfg.LastSourceUrl.Trim(), StringComparer.OrdinalIgnoreCase))
+                    {
+                        sourceUrls.Add(cfg.LastSourceUrl.Trim());
+                    }
+                }
+
+                var fetchTasks = new List<Task<CatalogResponse?>>();
+                foreach (var src in sourceUrls)
+                {
+                    var pages = string.IsNullOrWhiteSpace(q) ? new[] { 1, 2 } : new[] { 1 };
+                    foreach (var p in pages)
+                    {
+                        fetchTasks.Add(Task.Run(async () =>
+                        {
+                            try
+                            {
+                                return await Discovery.FetchCatalogAsync(src, q, false, "title", null, p, ct);
+                            }
+                            catch
+                            {
+                                return null;
+                            }
+                        }, ct));
+                    }
+                }
+
+                var responses = await Task.WhenAll(fetchTasks);
+                var items = new List<CatalogItem>();
+                foreach (var resp in responses)
+                {
+                    if (resp?.Items is { Count: > 0 })
+                    {
+                        items.AddRange(resp.Items);
+                    }
+                }
+
+                // Merge with library items so saved anime are always browsable alphabetically too
+                foreach (var lib in cfg.Library)
+                {
+                    if (!items.Any(i => string.Equals(i.AnimeTitle, lib.AnimeTitle, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        items.Add(new CatalogItem
+                        {
+                            Title = lib.AnimeTitle,
+                            AnimeTitle = lib.AnimeTitle,
+                            CoverImageUrl = lib.CoverImageUrl,
+                            BannerImageUrl = lib.BannerImageUrl,
+                            AccentColor = lib.AccentColor,
+                            AverageScore = lib.AverageScore,
+                            Year = lib.Year,
+                            Genres = lib.Genres,
+                            Synopsis = lib.Synopsis,
+                            ReleaseGroup = "Biblioteca"
+                        });
+                    }
+                }
+
+                var deduped = items
+                    .GroupBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
+                    .Select(g => g.OrderByDescending(x => !string.IsNullOrWhiteSpace(x.Synopsis))
+                                  .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
+                                  .First())
+                    .Where(i =>
+                    {
+                        var name = (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim();
+                        if (!string.IsNullOrWhiteSpace(q) && !name.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                            return false;
+                        if (string.IsNullOrWhiteSpace(letter) || string.Equals(letter, "ALL", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        var first = char.ToUpperInvariant(name.FirstOrDefault());
+                        if (string.Equals(letter, "#", StringComparison.OrdinalIgnoreCase))
+                            return !char.IsLetter(first);
+                        return first == char.ToUpperInvariant(letter.Trim()[0]);
+                    })
+                    .OrderBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                try
+                {
+                    using var artCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    artCts.CancelAfter(TimeSpan.FromSeconds(6));
+                    await Artwork.EnrichCatalogItemsAsync(deduped.Take(60).ToList(), artCts.Token);
+                }
+                catch
+                {
+                }
+
+                return Results.Json(new { items = deduped, total = deduped.Count, sourcesCount = sourceUrls.Count });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        // Video Storyboard (Seek Preview)
+        app.MapGet("/api/video/storyboard", async (string? file, CancellationToken ct) =>
+        {
+            string? targetPath = null;
+            if (!string.IsNullOrWhiteSpace(file))
+            {
+                var safeName = Path.GetFileName(file);
+                var candidate = Path.Combine(Store.DownloadsDirectory, safeName);
+                if (File.Exists(candidate)) targetPath = candidate;
+            }
+            else if (!string.IsNullOrWhiteSpace(Streamer.ActiveFileFullPath) && File.Exists(Streamer.ActiveFileFullPath))
+            {
+                targetPath = Streamer.ActiveFileFullPath;
+            }
+
+            if (string.IsNullOrWhiteSpace(targetPath))
+                return Results.NotFound(new { error = "No hay archivo local disponible para generar miniaturas." });
+
+            var sb = await Ffmpeg.GenerateStoryboardAsync(targetPath, ct);
+            return sb is null ? Results.NotFound(new { error = "No se pudo generar el storyboard." }) : Results.Json(sb);
+        });
+
+        app.MapGet("/api/video/storyboard-image", (string id) =>
+        {
+            var path = Ffmpeg.GetStoryboardImagePath(id);
+            return path is null ? Results.NotFound() : Results.File(path, "image/jpeg");
+        });
+
+        // Telegram Saved Messages Backup
+        app.MapPost("/api/telegram/backup", async (CancellationToken ct) =>
+        {
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var json = System.Text.Json.JsonSerializer.Serialize(cfg, new System.Text.Json.JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+                });
+                var ok = await Telegram.UploadBackupToSavedMessagesAsync(json, ct);
+                if (!ok) return Results.BadRequest(new { error = "Telegram no está conectado." });
+                var updated = await Store.UpdateTelegramBackupSettingsAsync(cfg.AutoTelegramBackupEnabled, DateTimeOffset.UtcNow);
+                return Results.Json(new { ok = true, lastBackupAt = updated.LastTelegramBackupAt });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/telegram/restore", async (CancellationToken ct) =>
+        {
+            try
+            {
+                var json = await Telegram.DownloadLatestBackupFromSavedMessagesAsync(ct);
+                if (string.IsNullOrWhiteSpace(json))
+                    return Results.NotFound(new { error = "No se encontró ningún respaldo 'animew-backup.json' en Mensajes Guardados." });
+
+                var imported = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(json, new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+                if (imported is null)
+                    return Results.BadRequest(new { error = "El respaldo descargado no es válido." });
+
+                var cfg = await Store.ImportConfigAsync(imported);
+                return Results.Json(new { ok = true, config = cfg });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/telegram/backup-settings", async (UpdateTelegramBackupSettingsRequest req) =>
+        {
+            var cfg = await Store.UpdateTelegramBackupSettingsAsync(req.AutoTelegramBackupEnabled);
+            return Results.Json(cfg);
+        });
+
+        // Watch Party WebSocket
+        app.Map("/ws/watchparty", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            var room = ctx.Request.Query["room"].FirstOrDefault();
+            var name = ctx.Request.Query["name"].FirstOrDefault();
+            using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+            await WatchParty.HandleSocketAsync(ws, room, name, ct);
         });
 
         app.MapPost("/api/config/sources", async (AddSourceRequest req) =>
@@ -144,6 +471,12 @@ public sealed class LocalApiServer : IAsyncDisposable
             return Results.Json(cfg);
         });
 
+        app.MapGet("/api/update/pending", () =>
+        {
+            return Results.Json(Updater.PendingUpdateResult
+                ?? new UpdateCheckResult(false, AutoUpdateService.CurrentVersion, null, string.Empty));
+        });
+
         app.MapPost("/api/update/check", async (CancellationToken ct) =>
         {
             try
@@ -152,13 +485,54 @@ public sealed class LocalApiServer : IAsyncDisposable
                 var url = string.IsNullOrWhiteSpace(cfg.UpdateFolderUrl)
                     ? AutoUpdateService.DefaultGitHubRepoUrl
                     : cfg.UpdateFolderUrl;
-                var result = await Updater.CheckAndApplyAsync(url, ct);
+                var result = await Updater.CheckForUpdateAsync(url, ct);
                 return Results.Json(result);
             }
             catch (Exception ex)
             {
                 return Results.BadRequest(new { error = ex.Message });
             }
+        });
+
+        app.MapPost("/api/update/install", async (CancellationToken ct) =>
+        {
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var url = string.IsNullOrWhiteSpace(cfg.UpdateFolderUrl)
+                    ? AutoUpdateService.DefaultGitHubRepoUrl
+                    : cfg.UpdateFolderUrl;
+                var result = await Updater.ApplyPendingUpdateAsync(url, ct);
+                return Results.Json(result);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/config/downloads-dir", async (UpdateDownloadsDirRequest req) =>
+        {
+            try
+            {
+                var cfg = await Store.UpdateDownloadsDirectoryAsync(req.Directory);
+                return Results.Json(new { config = cfg, effectiveDir = Store.DownloadsDirectory });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/config/downloads-dir/pick", async () =>
+        {
+            string? selected = null;
+            if (PickDownloadsDirectoryAsync is not null)
+            {
+                var initial = Directory.Exists(Store.DownloadsDirectory) ? Store.DownloadsDirectory : Store.DataDirectory;
+                selected = await PickDownloadsDirectoryAsync(initial);
+            }
+            return Results.Json(new { cancelled = string.IsNullOrWhiteSpace(selected), directory = selected });
         });
 
         app.MapGet("/api/schedule", async (CancellationToken ct) =>
@@ -181,6 +555,39 @@ public sealed class LocalApiServer : IAsyncDisposable
 
             var cfg = await Store.ToggleLibraryAnimeAsync(item);
             return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/library/status", async (UpdateLibraryStatusRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.AnimeTitle))
+                return Results.BadRequest(new { error = "Nombre de anime requerido." });
+
+            var cfg = await Store.UpdateLibraryStatusAsync(req.AnimeTitle, req.Status);
+            return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/history/watched", async (ToggleWatchedEpisodeRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.AnimeTitle))
+                return Results.BadRequest(new { error = "Nombre de anime requerido." });
+
+            var cfg = await Store.ToggleWatchedEpisodeAsync(req.AnimeTitle, req.EpisodeTag);
+            return Results.Json(cfg);
+        });
+
+        app.MapGet("/api/lan/info", () =>
+        {
+            var urls = LanQrHelper.GetLocalLanUrls(Port);
+            return Results.Json(new { port = Port, urls });
+        });
+
+        app.MapGet("/api/lan/qr.svg", (string? text) =>
+        {
+            var target = string.IsNullOrWhiteSpace(text)
+                ? LanQrHelper.GetLocalLanUrls(Port).First()
+                : text;
+            var svg = LanQrHelper.GenerateSvg(target);
+            return Results.Content(svg, "image/svg+xml; charset=utf-8");
         });
 
         app.MapDelete("/api/history/{key}", async (string key) =>
@@ -223,6 +630,19 @@ public sealed class LocalApiServer : IAsyncDisposable
 
             await Streamer.StartOfflineFileSessionAsync(fullPath, Path.GetFileNameWithoutExtension(safeName));
             return Results.Json(new { ok = true });
+        });
+
+        app.MapPost("/api/downloads/start", async (StartStreamRequest req, CancellationToken ct) =>
+        {
+            try
+            {
+                var status = await Streamer.StartSessionAsync(req with { DownloadOnly = true }, ct);
+                return Results.Json(status);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
         });
 
         app.MapPost("/api/downloads/delete", async (PlayOfflineRequest req) =>
@@ -324,6 +744,15 @@ public sealed class LocalApiServer : IAsyncDisposable
             return Results.Json(cfg);
         });
 
+        app.MapPost("/api/config/sources/select", async (SelectSourceRequest req) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Url))
+                return Results.BadRequest(new { error = "Se requiere la URL de la fuente." });
+            await Store.SaveLastSourceAsync(req.Url.Trim());
+            var cfg = await Store.GetConfigAsync();
+            return Results.Json(cfg);
+        });
+
         app.MapPost("/api/catalog/fetch", async (FetchCatalogRequest req, CancellationToken ct) =>
         {
             try
@@ -389,17 +818,7 @@ public sealed class LocalApiServer : IAsyncDisposable
                         ct);
                 }
 
-                await Artwork.EnrichCatalogItemsAsync(result.Items, ct);
-                foreach (var item in result.Items)
-                {
-                    if (!string.IsNullOrWhiteSpace(item.CoverImageUrl) &&
-                        (item.CoverImageUrl.Contains("animeflv", StringComparison.OrdinalIgnoreCase) ||
-                         item.CoverImageUrl.Contains("tioanime", StringComparison.OrdinalIgnoreCase) ||
-                         item.CoverImageUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        item.CoverImageUrl = $"/api/proxy-image?url={Uri.EscapeDataString(item.CoverImageUrl)}";
-                    }
-                }
+                await EnrichAndProxyCoversAsync(result.Items, ct);
                 await Store.SaveLastSourceAsync(req.Url);
                 return Results.Json(result);
             }
@@ -477,25 +896,60 @@ public sealed class LocalApiServer : IAsyncDisposable
             }
         });
 
+        app.MapGet("/api/telegram/status", async () =>
+        {
+            var status = await Telegram.GetStatusAsync();
+            return Results.Json(status);
+        });
+
+        app.MapPost("/api/telegram/login", async (TelegramLoginRequest req) =>
+        {
+            try
+            {
+                var status = await Telegram.ConfigureAndStartLoginAsync(req.ApiId, req.ApiHash, req.PhoneNumber);
+                return Results.Json(status);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/telegram/verify", async (TelegramVerifyRequest req) =>
+        {
+            try
+            {
+                var status = await Telegram.SubmitVerificationAsync(req.Value);
+                return Results.Json(status);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/telegram/logout", async () =>
+        {
+            var status = await Telegram.LogoutAsync();
+            return Results.Json(status);
+        });
+
+        app.MapMethods("/api/telegram/stream/{chatId:long}/{messageId:int}", ["GET", "HEAD"],
+            async (long chatId, int messageId, HttpContext ctx) =>
+            {
+                await Telegram.HandleStreamRequestAsync(chatId, messageId, ctx);
+            });
+
         app.MapGet("/api/proxy-image", async (string? url, HttpContext ctx) =>
         {
-            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var imgUri))
-                return Results.BadRequest();
+            var cached = await GetOrFetchProxyImageAsync(url, ctx.RequestAborted);
+            if (cached is null)
+                return Results.NotFound();
 
-            using var reqMsg = new HttpRequestMessage(HttpMethod.Get, imgUri);
-            reqMsg.Headers.UserAgent.ParseAdd(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            reqMsg.Headers.TryAddWithoutValidation("Referer", $"{imgUri.Scheme}://{imgUri.Authority}/");
-
-            using var resp = await _http.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ctx.RequestAborted);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return Results.StatusCode((int)resp.StatusCode);
-            }
-
-            ctx.Response.ContentType = resp.Content.Headers.ContentType?.ToString() ?? "image/jpeg";
+            ctx.Response.ContentType = cached.Value.ContentType;
+            ctx.Response.ContentLength = cached.Value.Bytes.Length;
             ctx.Response.Headers.CacheControl = "public, max-age=86400";
-            await resp.Content.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
+            await ctx.Response.Body.WriteAsync(cached.Value.Bytes, ctx.RequestAborted);
             return Results.Empty;
         });
 
@@ -644,6 +1098,131 @@ public sealed class LocalApiServer : IAsyncDisposable
                 }
             });
     }
+#endif
+
+    private async Task EnrichAndProxyCoversAsync(List<CatalogItem> items, CancellationToken ct)
+    {
+        if (items.Count == 0) return;
+
+        using (var artCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            artCts.CancelAfter(TimeSpan.FromSeconds(4.0));
+            try
+            {
+                await Artwork.EnrichCatalogItemsAsync(items, artCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            }
+            catch
+            {
+            }
+        }
+
+        using (var fillCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            fillCts.CancelAfter(TimeSpan.FromSeconds(4.5));
+            try
+            {
+                await Discovery.FillMissingCoversAsync(items, fillCts.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (var item in items)
+        {
+            if (!string.IsNullOrWhiteSpace(item.CoverImageUrl) &&
+                !item.CoverImageUrl.StartsWith("/api/proxy-image", StringComparison.OrdinalIgnoreCase) &&
+                (item.CoverImageUrl.Contains("animeflv", StringComparison.OrdinalIgnoreCase) ||
+                 item.CoverImageUrl.Contains("tioanime", StringComparison.OrdinalIgnoreCase) ||
+                 item.CoverImageUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) ||
+                 item.CoverImageUrl.Contains("jkanime", StringComparison.OrdinalIgnoreCase) ||
+                 item.CoverImageUrl.Contains("monoschinos", StringComparison.OrdinalIgnoreCase)))
+            {
+                item.CoverImageUrl = $"/api/proxy-image?url={Uri.EscapeDataString(item.CoverImageUrl)}";
+            }
+        }
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> GetOrFetchProxyImageAsync(string? rawUrl, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl) || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var imgUri))
+            return null;
+
+        var key = imgUri.ToString();
+        if (_imageMemCache.TryGetValue(key, out var memHit))
+            return memHit;
+
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..32];
+        var dir = Path.Combine(Store.CacheDirectory, "img-proxy");
+        var binPath = Path.Combine(dir, $"{hash}.bin");
+        var ctPath = Path.Combine(dir, $"{hash}.ct");
+
+        if (File.Exists(binPath))
+        {
+            try
+            {
+                var diskBytes = await File.ReadAllBytesAsync(binPath, ct);
+                if (diskBytes.Length > 64)
+                {
+                    var diskCt = File.Exists(ctPath) ? (await File.ReadAllTextAsync(ctPath, ct)).Trim() : "image/jpeg";
+                    var entry = (diskBytes, string.IsNullOrWhiteSpace(diskCt) ? "image/jpeg" : diskCt);
+                    _imageMemCache[key] = entry;
+                    return entry;
+                }
+            }
+            catch { }
+        }
+
+        await _imageProxyGate.WaitAsync(ct);
+        try
+        {
+            if (_imageMemCache.TryGetValue(key, out memHit))
+                return memHit;
+
+            using var reqMsg = new HttpRequestMessage(HttpMethod.Get, imgUri);
+            reqMsg.Headers.UserAgent.ParseAdd(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            reqMsg.Headers.TryAddWithoutValidation("Referer", $"{imgUri.Scheme}://{imgUri.Authority}/");
+
+            using var resp = await _http.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!resp.IsSuccessStatusCode)
+                return null;
+
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+            if (bytes.Length == 0)
+                return null;
+
+            var contentType = resp.Content.Headers.ContentType?.ToString() ?? "image/jpeg";
+            var entry = (bytes, contentType);
+            if (_imageMemCache.Count > 500)
+                _imageMemCache.Clear();
+            _imageMemCache[key] = entry;
+
+            try
+            {
+                Directory.CreateDirectory(dir);
+                await File.WriteAllBytesAsync(binPath, bytes, CancellationToken.None);
+                await File.WriteAllTextAsync(ctPath, contentType, CancellationToken.None);
+            }
+            catch { }
+
+            return entry;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _imageProxyGate.Release();
+        }
+    }
 
     private static string ResolveWwwRootPath()
     {
@@ -658,6 +1237,15 @@ public sealed class LocalApiServer : IAsyncDisposable
             dir = dir.Parent;
         }
 
+        var appDataWww = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AnimeW",
+            "wwwroot");
+        if (Directory.Exists(appDataWww) && File.Exists(Path.Combine(appDataWww, "index.html")))
+        {
+            return appDataWww;
+        }
+
         var deployed = Path.Combine(AppContext.BaseDirectory, "wwwroot");
         Directory.CreateDirectory(deployed);
         return deployed;
@@ -665,12 +1253,17 @@ public sealed class LocalApiServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await Telegram.DisposeAsync();
         await Streamer.DisposeAsync();
+#if !ANDROID
         if (_app is not null)
         {
             await _app.StopAsync();
             await _app.DisposeAsync();
         }
+#else
+        await StopAndroidListenerAsync();
+#endif
         _http.Dispose();
     }
 }

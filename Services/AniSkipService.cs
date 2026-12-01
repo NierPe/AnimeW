@@ -18,21 +18,33 @@ public sealed partial class AniSkipService
         _http = http;
     }
 
-    public async Task<SkipTimestamps?> GetSkipTimesAsync(string? animeTitle, string? episodeTag, CancellationToken ct = default)
+    public async Task<SkipTimestamps?> GetSkipTimesAsync(
+        string? animeTitle,
+        string? episodeTag,
+        string? episodeTitleFallback = null,
+        CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(animeTitle)) return null;
-        var epMatch = EpisodeDigitsRegex().Match(episodeTag ?? string.Empty);
-        if (!epMatch.Success || !int.TryParse(epMatch.Groups[1].Value, out var epNum) || epNum <= 0)
+        if (string.IsNullOrWhiteSpace(animeTitle) && string.IsNullOrWhiteSpace(episodeTitleFallback)) return null;
+
+        var epNum = ExtractEpisodeNumber(episodeTag);
+        if (epNum <= 0)
         {
-            return null;
+            epNum = ExtractEpisodeNumber(episodeTitleFallback);
         }
+        if (epNum <= 0)
+        {
+            epNum = 1;
+        }
+
+        var cleanTitle = CleanAnimeTitle(string.IsNullOrWhiteSpace(animeTitle) ? episodeTitleFallback! : animeTitle);
+        if (string.IsNullOrWhiteSpace(cleanTitle)) return null;
 
         try
         {
-            var malId = await ResolveMalIdAsync(animeTitle.Trim(), ct);
+            var malId = await ResolveMalIdAsync(cleanTitle, ct);
             if (malId is null or <= 0) return null;
 
-            var url = $"https://api.aniskip.com/v2/skip-times/{malId.Value}/{epNum}?types[]=op&types[]=ed&episodeLength=0";
+            var url = $"https://api.aniskip.com/v2/skip-times/{malId.Value}/{epNum}?types[]=op&types[]=ed&types[]=mixed-op&types[]=mixed-ed&episodeLength=0";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.UserAgent.ParseAdd("AnimeW/1.0");
             using var resp = await _http.SendAsync(req, ct);
@@ -62,8 +74,16 @@ public sealed partial class AniSkipService
                 if (endSec <= startSec + 5) continue;
 
                 var win = new SkipWindow((long)(startSec * 1000), (long)(endSec * 1000));
-                if (skipType.Equals("op", StringComparison.OrdinalIgnoreCase) && op is null) op = win;
-                else if (skipType.Equals("ed", StringComparison.OrdinalIgnoreCase) && ed is null) ed = win;
+                if ((skipType.Equals("op", StringComparison.OrdinalIgnoreCase) ||
+                     skipType.Equals("mixed-op", StringComparison.OrdinalIgnoreCase)) && op is null)
+                {
+                    op = win;
+                }
+                else if ((skipType.Equals("ed", StringComparison.OrdinalIgnoreCase) ||
+                          skipType.Equals("mixed-ed", StringComparison.OrdinalIgnoreCase)) && ed is null)
+                {
+                    ed = win;
+                }
             }
 
             return (op is null && ed is null) ? null : new SkipTimestamps(op, ed);
@@ -109,9 +129,56 @@ public sealed partial class AniSkipService
         {
         }
 
+        try
+        {
+            // Fallback: AniList GraphQL idMal (mucho más rápido y tolerante que Jikan)
+            var gql = new { query = "query($s:String){Media(search:$s,type:ANIME){idMal}}", variables = new { s = title } };
+            using var postReq = new HttpRequestMessage(HttpMethod.Post, "https://graphql.anilist.co")
+            {
+                Content = new StringContent(JsonSerializer.Serialize(gql), System.Text.Encoding.UTF8, "application/json")
+            };
+            using var postResp = await _http.SendAsync(postReq, ct);
+            if (postResp.IsSuccessStatusCode)
+            {
+                var pJson = await postResp.Content.ReadAsStringAsync(ct);
+                using var pDoc = JsonDocument.Parse(pJson);
+                if (pDoc.RootElement.TryGetProperty("data", out var dEl) &&
+                    dEl.TryGetProperty("Media", out var mEl) &&
+                    mEl.ValueKind == JsonValueKind.Object &&
+                    mEl.TryGetProperty("idMal", out var malEl) &&
+                    malEl.TryGetInt32(out var malId) && malId > 0)
+                {
+                    _malIdCache[title] = malId;
+                    return malId;
+                }
+            }
+        }
+        catch
+        {
+        }
+
         _malIdCache[title] = null;
         return null;
     }
+
+    private static int ExtractEpisodeNumber(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        var m = ExplicitEpisodeRegex().Match(text);
+        if (m.Success && int.TryParse(m.Groups[1].Value, out var n1) && n1 > 0) return n1;
+        var m2 = EpisodeDigitsRegex().Match(text);
+        return m2.Success && int.TryParse(m2.Groups[1].Value, out var n2) && n2 > 0 ? n2 : 0;
+    }
+
+    private static string CleanAnimeTitle(string raw)
+    {
+        var s = Regex.Replace(raw, @"\[[^\]]*\]|\((?:TV|Sub\s*Espa[nñ]ol|Latino|Castellano|Audio\s*Latino|1080p|720p|HD)\)", " ", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\b(?:Episodio|Ep\.?|Cap[íi]tulo|Cap\.?)\s*\d+.*$", " ", RegexOptions.IgnoreCase);
+        return Regex.Replace(s, @"\s+", " ").Trim();
+    }
+
+    [GeneratedRegex(@"(?:Episodio|Ep\.?|Cap[íi]tulo|Cap\.?|\bE)\s*0*(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex ExplicitEpisodeRegex();
 
     [GeneratedRegex(@"(\d+)")]
     private static partial Regex EpisodeDigitsRegex();

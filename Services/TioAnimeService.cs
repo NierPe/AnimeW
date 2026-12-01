@@ -82,7 +82,7 @@ public sealed partial class TioAnimeService
                     CoverImageUrl = e.CoverUrl,
                     WebStreamPageUrl = e.Url,
                     ReleaseGroup = siteLabel,
-                    PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),
+                    PublishedAt = DateTimeOffset.UtcNow.AddDays(-safePage * 2).AddMinutes(-idx),
                     PublishedDisplay = $"Catálogo · {siteLabel}",
                     IsRecent = false,
                     Category = siteLabel,

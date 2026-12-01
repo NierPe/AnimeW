@@ -70,6 +70,7 @@ public sealed class WatchHistoryItem
 public sealed class LibraryAnimeItem
 {
     public string AnimeTitle { get; set; } = string.Empty;
+    public string Status { get; set; } = "watching"; // watching | plan | completed | favorite
     public string? CoverImageUrl { get; set; }
     public string? BannerImageUrl { get; set; }
     public string AccentColor { get; set; } = "#6366F1";
@@ -97,13 +98,25 @@ public sealed class SessionVisualMetadata
     public string? NextEpisodeTorrentUrl { get; set; }
     public string? NextEpisodeMagnetUri { get; set; }
     public string? NextEpisodeWebStreamPageUrl { get; set; }
+    public string? NextEpisodeDirectStreamUrl { get; set; }
     public string? NextEpisodeTitle { get; set; }
     public string? NextEpisodeTag { get; set; }
+    public List<EpisodeQueueItem> NextEpisodes { get; set; } = [];
     public bool HasNextEpisode =>
         !string.IsNullOrWhiteSpace(NextEpisodeTorrentUrl) ||
         !string.IsNullOrWhiteSpace(NextEpisodeMagnetUri) ||
-        !string.IsNullOrWhiteSpace(NextEpisodeWebStreamPageUrl);
+        !string.IsNullOrWhiteSpace(NextEpisodeWebStreamPageUrl) ||
+        !string.IsNullOrWhiteSpace(NextEpisodeDirectStreamUrl) ||
+        NextEpisodes.Count > 0;
 }
+
+public sealed record EpisodeQueueItem(
+    string? Title,
+    string? EpisodeTag = null,
+    string? TorrentUrl = null,
+    string? MagnetUri = null,
+    string? WebStreamPageUrl = null,
+    string? DirectStreamUrl = null);
 
 public sealed class CatalogResponse
 {
@@ -132,12 +145,41 @@ public sealed class AppConfig
     public int MaxCacheSizeGb { get; set; } = 6; // Límite automático de caché en disco estilo stremio-cache
     public bool CleanCacheOnExit { get; set; } = false;
     public string? CustomPlayerPath { get; set; }
+    public string? CustomDownloadsDir { get; set; }
     public bool AutoUpdateEnabled { get; set; } = true;
     public string UpdateFolderUrl { get; set; } = "https://github.com/NierPe/AnimeW";
     public bool HasSeenWelcome { get; set; } = false;
+    public int? TelegramApiId { get; set; }
+    public string? TelegramApiHash { get; set; }
+    public string? TelegramPhone { get; set; }
+    public bool AutoSkipIntroOutro { get; set; } = false;
+    public int PreferredVolume { get; set; } = 90;
+    public double PreferredPlaybackSpeed { get; set; } = 1.0;
+    public bool DiscordRichPresenceEnabled { get; set; } = true;
+    public Dictionary<string, SeriesTrackPreference> SeriesTrackPreferences { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<SavedSource> SavedSources { get; set; } = [];
     public List<WatchHistoryItem> ContinueWatching { get; set; } = [];
+    public List<string> CompletedEpisodes { get; set; } = [];
     public List<LibraryAnimeItem> Library { get; set; } = [];
+    public List<CustomPlaylist> Playlists { get; set; } = [];
+    public int AutoCleanWatchedDays { get; set; } = 0; // 0 = desactivado
+    public List<string> ProtectedOfflineFiles { get; set; } = [];
+    public bool AutoTelegramBackupEnabled { get; set; } = false;
+    public DateTimeOffset? LastTelegramBackupAt { get; set; }
+    public bool Anime4KEnabled { get; set; } = false;
+    public bool AudioNormalizerEnabled { get; set; } = false;
+    public bool NightModeAudioEnabled { get; set; } = false;
+    public bool AmbilightEnabled { get; set; } = true;
+    public bool PreloadNextEpisodeEnabled { get; set; } = true;
+}
+
+public sealed class CustomPlaylist
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N")[..10];
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public List<LibraryAnimeItem> Items { get; set; } = [];
 }
 
 public sealed class TorrentFileItem
@@ -191,11 +233,19 @@ public sealed record FetchCatalogRequest(
 
 public sealed record AddSourceRequest(string Name, string Url);
 
+public sealed record SelectSourceRequest(string Url);
+
 public sealed record UpdateEngineSettingsRequest(string TorrentProfile, int MaxCacheSizeGb);
 
 public sealed record UpdateAutoUpdaterSettingsRequest(bool AutoUpdateEnabled, string? UpdateFolderUrl);
 
+public sealed record UpdateDownloadsDirRequest(string? Directory);
+
 public sealed record PlayOfflineRequest(string FileName);
+
+public sealed record UpdateLibraryStatusRequest(string AnimeTitle, string Status);
+
+public sealed record ToggleWatchedEpisodeRequest(string AnimeTitle, string EpisodeTag);
 
 public sealed record UpdateCheckResult(bool UpdateFound, string CurrentVersion, string? LatestVersion, string Message);
 
@@ -214,8 +264,11 @@ public sealed record StartStreamRequest(
     string? NextEpisodeTorrentUrl = null,
     string? NextEpisodeMagnetUri = null,
     string? NextEpisodeWebStreamPageUrl = null,
+    string? NextEpisodeDirectStreamUrl = null,
     string? NextEpisodeTitle = null,
-    string? NextEpisodeTag = null);
+    string? NextEpisodeTag = null,
+    List<EpisodeQueueItem>? NextEpisodes = null,
+    bool DownloadOnly = false);
 
 public sealed record SelectFileRequest(int FileIndex);
 
@@ -230,6 +283,26 @@ public sealed class VideoProbeResult
     public List<string> SubtitleStreams { get; set; } = [];
 }
 
+public sealed class SeriesTrackPreference
+{
+    public string? AudioTrackName { get; set; }
+    public string? SubtitleTrackName { get; set; }
+}
+
+public sealed class TelegramStatusDto
+{
+    public bool HasCredentials { get; set; }
+    public bool HasSession { get; set; }
+    public string AuthState { get; set; } = "disconnected";
+    public string? PhoneNumber { get; set; }
+    public string? ConnectedUser { get; set; }
+    public string? LastError { get; set; }
+}
+
+public sealed record TelegramLoginRequest(int ApiId, string ApiHash, string PhoneNumber);
+
+public sealed record TelegramVerifyRequest(string Value);
+
 public sealed class AriaDownloadProgress
 {
     public string TaskId { get; set; } = string.Empty;
@@ -240,5 +313,35 @@ public sealed class AriaDownloadProgress
     public string TotalDisplay { get; set; } = "0 B";
     public bool IsComplete { get; set; }
     public string? ErrorMessage { get; set; }
+}
+
+public sealed record CreatePlaylistRequest(string Name, string? Description = null);
+
+public sealed record PlaylistItemRequest(string PlaylistId, LibraryAnimeItem Item);
+
+public sealed record UpdateCacheCleanupRequest(int AutoCleanWatchedDays);
+
+public sealed record ToggleProtectOfflineRequest(string FileName);
+
+public sealed record UpdatePlayerEnhancementsRequest(
+    bool Anime4KEnabled,
+    bool AudioNormalizerEnabled,
+    bool NightModeAudioEnabled,
+    bool AmbilightEnabled,
+    bool PreloadNextEpisodeEnabled);
+
+public sealed record UpdateTelegramBackupSettingsRequest(bool AutoTelegramBackupEnabled);
+
+public sealed class StoryboardResult
+{
+    public string Id { get; set; } = string.Empty;
+    public string ImageUrl { get; set; } = string.Empty;
+    public int IntervalSeconds { get; set; }
+    public int Columns { get; set; }
+    public int Rows { get; set; }
+    public int ThumbWidth { get; set; }
+    public int ThumbHeight { get; set; }
+    public int TotalFrames { get; set; }
+    public double DurationSeconds { get; set; }
 }
 

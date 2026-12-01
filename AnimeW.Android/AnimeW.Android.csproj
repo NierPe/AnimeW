@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>29.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationId>com.nierpe.animew</ApplicationId>
+    <ApplicationVersion>6</ApplicationVersion>
+    <ApplicationDisplayVersion>1.9.0</ApplicationDisplayVersion>
+    <ApplicationTitle>AnimeW</ApplicationTitle>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <AndroidUseAapt2>true</AndroidUseAapt2>
+    <AndroidCreatePackagePerAbi>false</AndroidCreatePackagePerAbi>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <PublishTrimmed>false</PublishTrimmed>
+    <AndroidLinkMode>None</AndroidLinkMode>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
+    <AndroidKeyStore>true</AndroidKeyStore>
+    <AndroidSigningKeyStore>animew-release.keystore</AndroidSigningKeyStore>
+    <AndroidSigningKeyAlias>animew</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass>REDACTED</AndroidSigningKeyPass>
+    <AndroidSigningStorePass>REDACTED</AndroidSigningStorePass>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MonoTorrent" Version="3.0.2" />
+    <PackageReference Include="WTelegramClient" Version="4.4.12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Models\**\*.cs" Link="Shared\Models\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\Services\**\*.cs" Link="Shared\Services\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\Server\**\*.cs" Link="Shared\Server\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AndroidAsset Include="..\wwwroot\**\*" Link="Assets\wwwroot\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

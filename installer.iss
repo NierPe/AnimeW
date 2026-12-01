@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E7E9C4B-5A2F-4D3E-9B1A-2C6F8E4A9D10}
 AppName=AnimeW
-AppVersion=1.4
+AppVersion=1.9.1
 AppPublisher=NierPe
 DefaultDirName={autopf32}\AnimeW
 DefaultGroupName=AnimeW
@@ -10,8 +10,9 @@ OutputDir=d:\NierDEV\AnimeW\installer
 OutputBaseFilename=AnimeW-Setup
 SetupIconFile=d:\NierDEV\AnimeW\AnimeW.ico
 UninstallDisplayIcon={app}\AnimeW.exe
-Compression=lzma2/max
+Compression=lzma2/ultra64
 SolidCompression=yes
+LZMAUseSeparateProcess=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -24,7 +25,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "d:\NierDEV\AnimeW\publish-sc\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "d:\NierDEV\AnimeW\publish-sc\*"; DestDir: "{app}"; Excludes: "libvlc\win-x86\*,libvlc\win-arm64\*,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\AnimeW"; Filename: "{app}\AnimeW.exe"

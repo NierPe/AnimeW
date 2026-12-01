@@ -96,22 +96,27 @@ public sealed class FfmpegService
         }
     }
 
-    public async Task<string?> GetOrGenerateThumbnailAsync(string videoPath, double second, CancellationToken ct = default)
+    public async Task<string?> GetOrGenerateThumbnailAsync(string videoSource, double second, string? cacheKey = null, CancellationToken ct = default)
     {
         var ffmpeg = ToolLocatorService.FfmpegPath;
-        if (string.IsNullOrWhiteSpace(ffmpeg) || !File.Exists(ffmpeg) || !File.Exists(videoPath))
+        var isHttp = videoSource.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                     videoSource.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(ffmpeg) || !File.Exists(ffmpeg) || (!isHttp && !File.Exists(videoSource)))
         {
             return null;
         }
 
         try
         {
-            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(videoPath.ToLowerInvariant())))[..12];
+            var keySource = string.IsNullOrWhiteSpace(cacheKey) ? videoSource : cacheKey;
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(keySource.ToLowerInvariant())))[..12];
             var folder = Path.Combine(_thumbsCacheDir, hash);
             Directory.CreateDirectory(folder);
 
-            // Redondear a intervalos de 2 segundos para aprovechar la caché al pasar el cursor
-            var bucketSec = Math.Max(0, (int)(Math.Round(second / 2.0) * 2));
+            // Redondear a intervalos de 2s (local) o 4s (HTTP) para aprovechar la caché al pasar el cursor
+            var step = isHttp ? 4.0 : 2.0;
+            var bucketSec = Math.Max(0, (int)(Math.Round(second / step) * step));
             var thumbFile = Path.Combine(folder, $"thumb_{bucketSec}.jpg");
 
             if (File.Exists(thumbFile) && new FileInfo(thumbFile).Length > 0)
@@ -123,7 +128,7 @@ public sealed class FfmpegService
             var psi = new ProcessStartInfo
             {
                 FileName = ffmpeg,
-                Arguments = $"-ss {secStr} -i \"{videoPath}\" -vframes 1 -q:v 3 -vf \"scale=220:-1\" -y \"{thumbFile}\"",
+                Arguments = $"-ss {secStr} -i \"{videoSource}\" -vframes 1 -q:v 4 -vf \"scale=220:-1\" -y \"{thumbFile}\"",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -133,7 +138,17 @@ public sealed class FfmpegService
             using var proc = Process.Start(psi);
             if (proc is null) return null;
 
-            await proc.WaitForExitAsync(ct);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(isHttp ? 5 : 8));
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
 
             return File.Exists(thumbFile) && new FileInfo(thumbFile).Length > 0 ? thumbFile : null;
         }
@@ -172,6 +187,99 @@ public sealed class FfmpegService
         catch
         {
             return false;
+        }
+    }
+
+    public string? GetStoryboardImagePath(string id)
+    {
+        var safeId = new string((id ?? string.Empty).Where(char.IsLetterOrDigit).ToArray());
+        if (string.IsNullOrWhiteSpace(safeId)) return null;
+        var p = Path.Combine(_thumbsCacheDir, $"sb_{safeId}.jpg");
+        return File.Exists(p) ? p : null;
+    }
+
+    public async Task<StoryboardResult?> GenerateStoryboardAsync(string videoPath, CancellationToken ct = default)
+    {
+        var ffmpeg = ToolLocatorService.FfmpegPath;
+        if (string.IsNullOrWhiteSpace(ffmpeg) || !File.Exists(ffmpeg) || !File.Exists(videoPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var probe = await ProbeVideoAsync(videoPath, ct);
+            var duration = probe?.DurationSeconds ?? 0;
+            if (duration <= 5) duration = 1440; // fallback 24 min si no hay duración
+
+            const int cols = 10;
+            const int thumbW = 160;
+            const int thumbH = 90;
+            var interval = Math.Max(5, (int)Math.Ceiling(duration / 50.0));
+            var totalFrames = Math.Max(1, (int)Math.Floor(duration / interval));
+            var rows = Math.Max(1, (int)Math.Ceiling(totalFrames / (double)cols));
+
+            var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(videoPath.ToLowerInvariant()));
+            var id = Convert.ToHexString(hashBytes)[..16].ToLowerInvariant();
+            var sbPath = Path.Combine(_thumbsCacheDir, $"sb_{id}.jpg");
+            var metaPath = Path.Combine(_thumbsCacheDir, $"sb_{id}.json");
+
+            if (File.Exists(sbPath) && File.Exists(metaPath))
+            {
+                var cachedJson = await File.ReadAllTextAsync(metaPath, ct);
+                var cached = JsonSerializer.Deserialize<StoryboardResult>(cachedJson);
+                if (cached is not null) return cached;
+            }
+
+            var vf = $"fps=1/{interval},scale={thumbW}:{thumbH}:force_original_aspect_ratio=decrease,pad={thumbW}:{thumbH}:(ow-iw)/2:(oh-ih)/2,tile={cols}x{rows}";
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpeg,
+                Arguments = $"-y -v error -i \"{videoPath}\" -vf \"{vf}\" -frames:v 1 -q:v 6 \"{sbPath}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            using var proc = Process.Start(psi);
+            if (proc is null) return null;
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(45));
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            if (!File.Exists(sbPath) || new FileInfo(sbPath).Length == 0)
+            {
+                return null;
+            }
+
+            var result = new StoryboardResult
+            {
+                Id = id,
+                ImageUrl = $"/api/video/storyboard-image?id={id}",
+                IntervalSeconds = interval,
+                Columns = cols,
+                Rows = rows,
+                ThumbWidth = thumbW,
+                ThumbHeight = thumbH,
+                TotalFrames = totalFrames,
+                DurationSeconds = duration
+            };
+            await File.WriteAllTextAsync(metaPath, JsonSerializer.Serialize(result), ct);
+            return result;
+        }
+        catch
+        {
+            return null;
         }
     }
 }

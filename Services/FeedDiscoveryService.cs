@@ -51,14 +51,25 @@ public sealed partial class FeedDiscoveryService
     private readonly AnimeFlvService _animeFlv;
     private readonly TioAnimeService _tioAnime;
     private readonly BiblioKudoService _biblioKudo;
+    private readonly JkAnimeService _jkAnime;
+    private readonly MonosChinosService _monosChinos;
+    private readonly TelegramService? _telegram;
+    private readonly ModularScraperService? _modularScrapers;
 
-    public FeedDiscoveryService(HttpClient http)
+    public FeedDiscoveryService(HttpClient http, TelegramService? telegram = null, ModularScraperService? modularScrapers = null)
     {
         _http = http;
+        _telegram = telegram;
+        _modularScrapers = modularScrapers;
         _animeFlv = new AnimeFlvService(http);
         _tioAnime = new TioAnimeService(http, _animeFlv);
         _biblioKudo = new BiblioKudoService(http, _animeFlv);
+        _jkAnime = new JkAnimeService(http, _animeFlv);
+        _monosChinos = new MonosChinosService(http, _animeFlv);
     }
+
+    public Task FillMissingCoversAsync(IEnumerable<CatalogItem> items, CancellationToken ct = default)
+        => _animeFlv.FillMissingCoversAsync(items, ct);
 
     public async Task<CatalogResponse> FetchCatalogAsync(
         string rawSourceUrl,
@@ -104,10 +115,24 @@ public sealed partial class FeedDiscoveryService
             };
         }
 
+        // 1b) Fuente de Telegram (ID numérico, tg://, @username o t.me/...)
+        if (TelegramService.IsTelegramSource(input))
+        {
+            if (_telegram is null)
+                throw new InvalidOperationException("El servicio de Telegram no está inicializado.");
+
+            return await _telegram.FetchCatalogAsync(input, rawSearchQuery, page, ct);
+        }
+
         if (!Uri.TryCreate(input, UriKind.Absolute, out var baseUri) &&
             !Uri.TryCreate("https://" + input, UriKind.Absolute, out baseUri))
         {
             throw new ArgumentException("La dirección configurada en Opciones no tiene un formato de URL válido.");
+        }
+
+        if (_modularScrapers?.TryMatch(baseUri) is { } modularDef)
+        {
+            return await _modularScrapers.FetchCatalogAsync(modularDef, baseUri, rawSearchQuery, genre, page, ct);
         }
 
         if (AnimeFlvService.IsAnimeFlvUri(baseUri))
@@ -123,6 +148,16 @@ public sealed partial class FeedDiscoveryService
         if (BiblioKudoService.IsBiblioKudoUri(baseUri))
         {
             return await _biblioKudo.FetchCatalogAsync(baseUri, rawSearchQuery, page, ct);
+        }
+
+        if (JkAnimeService.IsJkAnimeUri(baseUri))
+        {
+            return await _jkAnime.FetchCatalogAsync(baseUri, rawSearchQuery, genre, page, ct);
+        }
+
+        if (MonosChinosService.IsMonosChinosUri(baseUri))
+        {
+            return await _monosChinos.FetchCatalogAsync(baseUri, rawSearchQuery, genre, page, ct);
         }
 
         // 2) URL directa a archivo .torrent

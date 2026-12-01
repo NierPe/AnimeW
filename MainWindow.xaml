@@ -52,19 +52,77 @@
             <Setter Property="BorderBrush" Value="#FF9F43" />
         </Style>
 
+        <Style x:Key="MinimalGhostButtonStyle" TargetType="Button">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="9,7" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#24FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#38FFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MinimalPlayCircleStyle" TargetType="Button" BasedOn="{StaticResource MinimalGhostButtonStyle}">
+            <Setter Property="Width" Value="40" />
+            <Setter Property="Height" Value="40" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="#F47521"
+                                CornerRadius="20">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FF8533" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E05E0C" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="CrunchySliderStyle" TargetType="Slider">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Slider">
-                        <Grid VerticalAlignment="Center" Height="20" Background="Transparent">
+                        <Grid VerticalAlignment="Center" Height="24" Background="#01000000">
                             <Track x:Name="PART_Track">
                                 <Track.DecreaseRepeatButton>
                                     <RepeatButton Command="{x:Static Slider.DecreaseLarge}" IsTabStop="False">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="4" CornerRadius="2" Background="#F47521" VerticalAlignment="Center" />
+                                                <Grid Height="24" Background="#01000000">
+                                                    <Border Height="5" CornerRadius="2.5" Background="#F47521" VerticalAlignment="Center" />
+                                                </Grid>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
@@ -73,7 +131,9 @@
                                     <RepeatButton Command="{x:Static Slider.IncreaseLarge}" IsTabStop="False">
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
-                                                <Border Height="4" CornerRadius="2" Background="#2E313A" VerticalAlignment="Center" />
+                                                <Grid Height="24" Background="#01000000">
+                                                    <Border Height="5" CornerRadius="2.5" Background="#2E313A" VerticalAlignment="Center" />
+                                                </Grid>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
@@ -82,7 +142,7 @@
                                     <Thumb IsTabStop="False">
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
-                                                <Grid Width="20" Height="20" Background="Transparent">
+                                                <Grid Width="24" Height="24" Background="#01000000">
                                                     <Ellipse x:Name="ThumbHalo"
                                                              Width="18"
                                                              Height="18"
@@ -183,39 +243,118 @@
                     <Border x:Name="SkipIntroOverlayContainer"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Bottom"
-                            Margin="0,0,28,104"
+                            Margin="0,0,28,108"
                             Visibility="Collapsed">
                         <Button x:Name="SkipIntroOverlayBtn"
-                                Style="{StaticResource DarkButtonStyle}"
-                                BorderBrush="#F47521"
-                                BorderThickness="1.5"
-                                Padding="16,10"
-                                FontSize="13.5"
-                                FontWeight="Bold"
                                 Cursor="Hand"
+                                ClickMode="Press"
                                 Click="OnSkipIntroClick">
-                            <TextBlock x:Name="SkipIntroOverlayLabel" Text="⏭ Saltar Intro" VerticalAlignment="Center" />
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="PillBg"
+                                            Background="#D910131C"
+                                            BorderBrush="#99F47521"
+                                            BorderThickness="1.3"
+                                            CornerRadius="22"
+                                            Padding="18,10">
+                                        <Border.Effect>
+                                            <DropShadowEffect Color="#F47521" BlurRadius="16" ShadowDepth="0" Opacity="0.32" />
+                                        </Border.Effect>
+                                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="PillBg" Property="Background">
+                                                <Setter.Value>
+                                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                                        <GradientStop Color="#F47521" Offset="0" />
+                                                        <GradientStop Color="#FF9F43" Offset="1" />
+                                                    </LinearGradientBrush>
+                                                </Setter.Value>
+                                            </Setter>
+                                            <Setter TargetName="PillBg" Property="BorderBrush" Value="#FFFFB86C" />
+                                        </Trigger>
+                                        <Trigger Property="IsPressed" Value="True">
+                                            <Setter TargetName="PillBg" Property="Opacity" Value="0.88" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M4,5.5 L12.5,12 L4,18.5 Z M12.5,5.5 L21,12 L12.5,18.5 Z" Fill="#FFFFFF" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock x:Name="SkipIntroOverlayLabel"
+                                           Text="Saltar Intro"
+                                           Foreground="#F8FAFC"
+                                           FontSize="13.5"
+                                           FontWeight="SemiBold"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
                         </Button>
                     </Border>
 
-                    <!-- Botón flotante estilo Netflix/Crunchyroll "Siguiente Episodio" -->
+                    <!-- Panel técnico para geeks (Ctrl+I o desde la tuerquita) -->
+                    <Border x:Name="PlayerStatsPanel"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Top"
+                            Margin="20,70,0,0"
+                            Background="#D90B0E17"
+                            BorderBrush="#4438BDF8"
+                            BorderThickness="1"
+                            CornerRadius="12"
+                            Padding="14,10"
+                            IsHitTestVisible="False"
+                            Visibility="Collapsed">
+                        <StackPanel>
+                            <TextBlock Text="ESTADÍSTICAS TÉCNICAS"
+                                       Foreground="#38BDF8"
+                                       FontSize="10.5"
+                                       FontWeight="Bold"
+                                       Margin="0,0,0,4" />
+                            <TextBlock x:Name="PlayerStatsText"
+                                       Text="Cargando telemetría..."
+                                       Foreground="#E2E8F0"
+                                       FontFamily="Consolas"
+                                       FontSize="11.5"
+                                       LineHeight="17" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Botón flotante estilo Netflix/Crunchyroll "Siguiente Episodio" con Autoplay -->
                     <Border x:Name="NextEpisodeOverlayContainer"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Bottom"
                             Margin="0,0,28,28"
                             Visibility="Collapsed">
-                        <Button x:Name="NextEpisodeOverlayBtn"
-                                Style="{StaticResource PrimaryButtonStyle}"
-                                Padding="16,10"
-                                FontSize="13.5"
-                                FontWeight="Bold"
-                                Cursor="Hand"
-                                Click="OnNextEpisodeClick">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="⏭ Siguiente Episodio" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBlock x:Name="NextEpisodeOverlayTime" Text="" Foreground="#E0E7FF" FontSize="12" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="CancelAutoplayBtn"
+                                    Style="{StaticResource DarkButtonStyle}"
+                                    Padding="12,10"
+                                    Margin="0,0,8,0"
+                                    FontSize="12.5"
+                                    Cursor="Hand"
+                                    ClickMode="Press"
+                                    Visibility="Collapsed"
+                                    Click="OnCancelAutoplayClick">
+                                <TextBlock Text="✕ Cancelar" Foreground="#CBD5E1" VerticalAlignment="Center" />
+                            </Button>
+                            <Button x:Name="NextEpisodeOverlayBtn"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    Padding="16,10"
+                                    FontSize="13.5"
+                                    FontWeight="Bold"
+                                    Cursor="Hand"
+                                    ClickMode="Press"
+                                    Click="OnNextEpisodeClick">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="NextEpisodeOverlayLabel" Text="Siguiente Episodio" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBlock x:Name="NextEpisodeOverlayTime" Text="" Foreground="#E0E7FF" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </Border>
 
                     <Grid x:Name="BufferingCard" Visibility="Collapsed" Background="#EE07090F">
@@ -254,26 +393,47 @@
                                 <Image x:Name="LoadingPosterImage" Stretch="UniformToFill" />
                             </Border>
 
-                            <!-- Título del Anime llenándose progresivamente como barra de carga tipográfica -->
+                            <!-- Título del Anime (logo oficial o tipografía expresiva) llenándose progresivamente -->
                             <Grid x:Name="TypographyFillContainer"
                                   HorizontalAlignment="Center"
                                   Margin="0,0,0,14"
                                   SizeChanged="OnTypographyContainerSizeChanged">
-                                <!-- Capa base translúcida -->
+                                <!-- Logo oficial base translúcido -->
+                                <Image x:Name="AnimeLogoBaseImage"
+                                       Visibility="Collapsed"
+                                       MaxWidth="460"
+                                       MaxHeight="140"
+                                       Stretch="Uniform"
+                                       Opacity="0.26"
+                                       HorizontalAlignment="Center" />
+
+                                <!-- Logo oficial coloreado que se llena de izquierda a derecha -->
+                                <Image x:Name="AnimeLogoFillImage"
+                                       Visibility="Collapsed"
+                                       MaxWidth="460"
+                                       MaxHeight="140"
+                                       Stretch="Uniform"
+                                       HorizontalAlignment="Center">
+                                    <Image.Effect>
+                                        <DropShadowEffect Color="#F47521" BlurRadius="18" ShadowDepth="0" Opacity="0.7" />
+                                    </Image.Effect>
+                                </Image>
+
+                                <!-- Capa base translúcida (fallback si no hay logo oficial) -->
                                 <TextBlock x:Name="AnimeTitleBaseText"
                                            Text="ANIMEW"
-                                           FontFamily="Impact"
+                                           FontFamily="Bahnschrift SemiBold"
                                            FontSize="50"
-                                           FontWeight="Black"
+                                           FontWeight="Bold"
                                            Foreground="#2EFFFFFF"
                                            TextAlignment="Center" />
 
                                 <!-- Capa superior coloreada que se va llenando de izquierda a derecha (0% -> 100%) -->
                                 <TextBlock x:Name="AnimeTitleFillText"
                                            Text="ANIMEW"
-                                           FontFamily="Impact"
+                                           FontFamily="Bahnschrift SemiBold"
                                            FontSize="50"
-                                           FontWeight="Black"
+                                           FontWeight="Bold"
                                            TextAlignment="Center">
                                     <TextBlock.Foreground>
                                         <LinearGradientBrush x:Name="AnimeTitleFillBrush" StartPoint="0,0" EndPoint="1,0">
@@ -325,18 +485,18 @@
                             </Grid.ColumnDefinitions>
 
                             <Button Grid.Column="0"
-                                    Style="{StaticResource DarkButtonStyle}"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
                                     VerticalAlignment="Center"
-                                    Padding="12,6"
+                                    Padding="10,7"
                                     Click="OnBackToCatalogClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,7,0">
+                                    <Viewbox Width="16" Height="16" Margin="0,0,5,0">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M19,12 H5 M12,5 L5,12 L12,19"
-                                                  Stroke="#F47521" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                            <Path Data="M15,6 L9,12 L15,18"
+                                                  Stroke="#FFFFFF" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
-                                    <TextBlock Text="Volver" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    <TextBlock Text="Volver" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#F1F5F9" />
                                 </StackPanel>
                             </Button>
 
@@ -355,35 +515,172 @@
                             </StackPanel>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <StackPanel x:Name="EpisodePickerGroup" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,12,0">
-                                    <TextBlock Text="📺 Cap:" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,5,0" FontSize="12" />
+                                <StackPanel x:Name="EpisodePickerGroup" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,4,0">
+                                    <Viewbox Width="14" Height="14" VerticalAlignment="Center" Margin="0,0,5,0">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M4,6 H20 A2,2 0 0 1 22,8 V16 A2,2 0 0 1 20,18 H4 A2,2 0 0 1 2,16 V8 A2,2 0 0 1 4,6 Z M9,9.5 L15.5,12 L9,14.5 Z"
+                                                  Stroke="#94A3B8" StrokeThickness="1.9" StrokeLineJoin="Round" Fill="#33F47521" />
+                                        </Canvas>
+                                    </Viewbox>
                                     <ComboBox x:Name="EpisodeCombo"
                                               Width="165"
                                               VerticalAlignment="Center"
                                               SelectionChanged="OnEpisodeSelectionChanged" />
                                 </StackPanel>
 
-                                <TextBlock Text="🔊 Audio:" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,5,0" FontSize="12" />
+                                <!-- Combos internos ocultos para mantener estado de pistas -->
                                 <ComboBox x:Name="AudioTrackCombo"
-                                          Width="155"
-                                          VerticalAlignment="Center"
-                                          Margin="0,0,10,0"
+                                          Visibility="Collapsed"
                                           SelectionChanged="OnAudioTrackSelectionChanged" />
-
-                                <TextBlock Text="💬 Subs:" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,5,0" FontSize="12" />
                                 <ComboBox x:Name="SubtitleTrackCombo"
-                                          Width="155"
-                                          VerticalAlignment="Center"
-                                          Margin="0,0,8,0"
+                                          Visibility="Collapsed"
                                           SelectionChanged="OnSubtitleTrackSelectionChanged" />
-
-                                <Button Content="+ .SRT/.ASS"
-                                        Style="{StaticResource DarkButtonStyle}"
-                                        Padding="9,5"
-                                        ToolTip="Cargar subtítulo externo desde tu PC"
-                                        Click="OnLoadExternalSubtitleClick" />
                             </StackPanel>
                         </Grid>
+                    </Border>
+
+                    <!-- Panel flotante de Ajustes de Reproducción (Tuerquita) -->
+                    <Border x:Name="PlayerSettingsPanel"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,18,100"
+                            Width="300"
+                            Background="#F210131C"
+                            BorderBrush="#4DF47521"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            Padding="14,12"
+                            Visibility="Collapsed">
+                        <Border.Effect>
+                            <DropShadowEffect Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.6" />
+                        </Border.Effect>
+                        <StackPanel Orientation="Vertical">
+                            <Grid Margin="0,0,0,10">
+                                <TextBlock Text="Ajustes de reproducción"
+                                           Foreground="#F8FAFC"
+                                           FontSize="13"
+                                           FontWeight="Bold"
+                                           VerticalAlignment="Center" />
+                                <Button Style="{StaticResource MinimalGhostButtonStyle}"
+                                        HorizontalAlignment="Right"
+                                        Padding="6,2"
+                                        ClickMode="Press"
+                                        Click="OnPlayerGearClick">
+                                    <TextBlock Text="✕" Foreground="#94A3B8" FontSize="12" FontWeight="Bold" />
+                                </Button>
+                            </Grid>
+
+                            <!-- Audio -->
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="Audio" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
+                                <Button HorizontalAlignment="Right"
+                                        MaxWidth="185"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="10,5"
+                                        ClickMode="Press"
+                                        ToolTip="Toca para alternar pista de audio (A)"
+                                        Click="OnCycleAudioMenuClick">
+                                    <TextBlock x:Name="AudioMenuValueText"
+                                               Text="Por defecto"
+                                               Foreground="#F8FAFC"
+                                               FontSize="12"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Button>
+                            </Grid>
+
+                            <!-- Subtítulos -->
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="Subtítulos" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
+                                <Button HorizontalAlignment="Right"
+                                        MaxWidth="185"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="10,5"
+                                        ClickMode="Press"
+                                        ToolTip="Toca para cambiar o desactivar subtítulos (S)"
+                                        Click="OnCycleSubtitleMenuClick">
+                                    <TextBlock x:Name="SubtitleMenuValueText"
+                                               Text="Automático"
+                                               Foreground="#F8FAFC"
+                                               FontSize="12"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Button>
+                            </Grid>
+
+                            <!-- Acciones rápidas de subtítulos: archivo externo y desfase -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0"
+                                        Content="+ Archivo .SRT/.ASS"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="8,5"
+                                        Margin="0,0,6,0"
+                                        FontSize="11.5"
+                                        ClickMode="Press"
+                                        Click="OnLoadExternalSubtitleClick" />
+                                <Button Grid.Column="1"
+                                        Content="-0.5s"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="8,5"
+                                        Margin="0,0,4,0"
+                                        FontSize="11.5"
+                                        ToolTip="Adelantar subtítulos 0.5s"
+                                        ClickMode="Press"
+                                        Click="OnSubDelayMinusClick" />
+                                <Button Grid.Column="2"
+                                        Content="+0.5s"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="8,5"
+                                        FontSize="11.5"
+                                        ToolTip="Retrasar subtítulos 0.5s"
+                                        ClickMode="Press"
+                                        Click="OnSubDelayPlusClick" />
+                            </Grid>
+
+                            <Border Height="1" Background="#22FFFFFF" Margin="0,0,0,10" />
+
+                            <!-- Velocidad -->
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="Velocidad" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
+                                <Button x:Name="SpeedBtn"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="12,5"
+                                        ClickMode="Press"
+                                        Click="OnSpeedCycleClick">
+                                    <TextBlock x:Name="SpeedLabel" Text="1.0x" FontSize="12" FontWeight="Bold" Foreground="#FF9F43" />
+                                </Button>
+                            </Grid>
+
+                            <!-- Auto-Skip -->
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="Auto-Skip Intro/Ending" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
+                                <Button x:Name="AutoSkipBtn"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="12,5"
+                                        ClickMode="Press"
+                                        Click="OnAutoSkipToggleClick">
+                                    <TextBlock x:Name="AutoSkipLabel" Text="OFF" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
+                                </Button>
+                            </Grid>
+
+                            <!-- Estadísticas técnicas -->
+                            <Grid>
+                                <TextBlock Text="Estadísticas técnicas (I)" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
+                                <Button x:Name="StatsToggleBtn"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="12,5"
+                                        ClickMode="Press"
+                                        Click="OnStatsToggleClick">
+                                    <TextBlock x:Name="StatsToggleLabel" Text="OFF" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
+                                </Button>
+                            </Grid>
+                        </StackPanel>
                     </Border>
 
                     <!-- Barra inferior flotante con animación -->
@@ -430,32 +727,36 @@
                                 PreviewMouseLeftButtonUp="OnTimelineMouseUp"
                                 ValueChanged="OnTimelineValueChanged"
                                 PreviewMouseMove="OnTimelineMouseMove"
-                                MouseLeave="OnTimelineMouseLeave" />
+                                MouseLeave="OnTimelineMouseLeave"
+                                LostMouseCapture="OnTimelineLostMouseCapture" />
 
-                        <!-- Miniatura flotante de previsualización al pasar el ratón (Scrubbing preview acelerado con FFmpeg) -->
+                        <!-- Indicador compacto de tiempo al pasar el ratón -->
                         <Popup x:Name="SeekbarPreviewPopup"
                                PlacementTarget="{Binding ElementName=TimelineSlider}"
                                Placement="Top"
                                AllowsTransparency="True"
                                IsOpen="False"
                                HorizontalOffset="0"
-                               VerticalOffset="-12">
-                            <Border Background="#1E293B"
-                                    BorderBrush="#6366F1"
-                                    BorderThickness="1.5"
+                               VerticalOffset="-8">
+                            <Border IsHitTestVisible="False"
+                                    Background="#E60F172A"
+                                    BorderBrush="#F47521"
+                                    BorderThickness="1.2"
                                     CornerRadius="8"
-                                    Padding="4">
-                                <StackPanel>
-                                    <Border Width="160" Height="90" Background="#0F172A" CornerRadius="4" ClipToBounds="True">
-                                        <Image x:Name="SeekbarPreviewImage" Stretch="UniformToFill" />
-                                    </Border>
+                                    Padding="6">
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                                    <Image x:Name="SeekbarPreviewImage"
+                                           Width="168"
+                                           Height="95"
+                                           Stretch="UniformToFill"
+                                           Margin="0,0,0,5"
+                                           Visibility="Collapsed" />
                                     <TextBlock x:Name="SeekbarPreviewTimeText"
                                                Text="00:00"
                                                Foreground="#F8FAFC"
                                                FontSize="11.5"
                                                FontWeight="Bold"
-                                               HorizontalAlignment="Center"
-                                               Margin="0,4,0,2" />
+                                               HorizontalAlignment="Center" />
                                 </StackPanel>
                             </Border>
                         </Popup>
@@ -479,73 +780,72 @@
 
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="PlayPauseBtn"
-                                    MinWidth="112"
-                                    Style="{StaticResource PrimaryButtonStyle}"
-                                    Margin="0,0,8,0"
+                                    Style="{StaticResource MinimalPlayCircleStyle}"
+                                    Margin="0,0,10,0"
+                                    ToolTip="Reproducir / Pausar (Espacio)"
                                     Click="OnPlayPauseClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,7,0">
-                                        <Canvas Width="24" Height="24">
-                                            <Path x:Name="PauseIconPath"
-                                                  Data="M6,4 H10 V20 H6 Z M14,4 H18 V20 H14 Z"
-                                                  Fill="#FFFFFF" />
-                                            <Path x:Name="PlayIconPath"
-                                                  Visibility="Collapsed"
-                                                  Data="M6,4 L20,12 L6,20 Z"
-                                                  Fill="#FFFFFF" />
-                                        </Canvas>
-                                    </Viewbox>
-                                    <TextBlock x:Name="PlayPauseLabel" Text="Pausar" VerticalAlignment="Center" />
-                                </StackPanel>
+                                <Viewbox Width="17" Height="17">
+                                    <Canvas Width="24" Height="24">
+                                        <Path x:Name="PauseIconPath"
+                                              Data="M7,5.5 A1.5,1.5 0 0 1 8.5,4 H9.5 A1.5,1.5 0 0 1 11,5.5 V18.5 A1.5,1.5 0 0 1 9.5,20 H8.5 A1.5,1.5 0 0 1 7,18.5 Z M13,5.5 A1.5,1.5 0 0 1 14.5,4 H15.5 A1.5,1.5 0 0 1 17,5.5 V18.5 A1.5,1.5 0 0 1 15.5,20 H14.5 A1.5,1.5 0 0 1 13,18.5 Z"
+                                              Fill="#FFFFFF" />
+                                        <Path x:Name="PlayIconPath"
+                                              Visibility="Collapsed"
+                                              Data="M7.5,5.2 C7.5,4.2 8.6,3.6 9.5,4.2 L19.6,11 C20.4,11.5 20.4,12.5 19.6,13 L9.5,19.8 C8.6,20.4 7.5,19.8 7.5,18.8 Z"
+                                              Fill="#FFFFFF" />
+                                    </Canvas>
+                                </Viewbox>
                             </Button>
-                            <Button Style="{StaticResource DarkButtonStyle}"
-                                    Margin="0,0,6,0"
+                            <TextBlock x:Name="PlayPauseLabel" Text="Pausar" Visibility="Collapsed" />
+
+                            <Button Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,2,0"
+                                    ToolTip="Retroceder 10 segundos (←)"
                                     Click="OnRewindClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,6,0">
+                                    <Viewbox Width="15" Height="15" Margin="0,0,4,0">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M12,5 A7,7 0 1 0 18.5,14.5 M12,5 L9,2 M12,5 L9,8"
-                                                  Stroke="#FF9F43" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                            <Path Data="M11.5,7 L6.5,12 L11.5,17 M17.5,7 L12.5,12 L17.5,17"
+                                                  Stroke="#E2E8F0" StrokeThickness="2.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
-                                    <TextBlock Text="10s" VerticalAlignment="Center" />
+                                    <TextBlock Text="10" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="12" FontWeight="SemiBold" />
                                 </StackPanel>
                             </Button>
-                            <Button Style="{StaticResource DarkButtonStyle}"
-                                    Margin="0,0,8,0"
+                            <Button Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Adelantar 10 segundos (→)"
                                     Click="OnForwardClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="10s" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                    <Viewbox Width="14" Height="14">
+                                    <TextBlock Text="10" VerticalAlignment="Center" Margin="0,0,4,0" Foreground="#CBD5E1" FontSize="12" FontWeight="SemiBold" />
+                                    <Viewbox Width="15" Height="15">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M12,5 A7,7 0 1 1 5.5,14.5 M12,5 L15,2 M12,5 L15,8"
-                                                  Stroke="#FF9F43" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                            <Path Data="M6.5,7 L11.5,12 L6.5,17 M12.5,7 L17.5,12 L12.5,17"
+                                                  Stroke="#E2E8F0" StrokeThickness="2.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
                                 </StackPanel>
                             </Button>
                             <Button x:Name="NextEpisodeBarBtn"
                                     ToolTip="Siguiente Episodio (N)"
-                                    Style="{StaticResource DarkButtonStyle}"
-                                    Margin="0,0,16,0"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,12,0"
                                     Visibility="Collapsed"
+                                    ClickMode="Press"
                                     Click="OnNextEpisodeClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,6,0">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M5,5 L15,12 L5,19 Z" Fill="#FF9F43" />
-                                            <Path Data="M18,5 V19" Stroke="#FF9F43" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
-                                    <TextBlock Text="Sig." VerticalAlignment="Center" />
-                                </StackPanel>
+                                <Viewbox Width="16" Height="16">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M5.5,5.8 C5.5,5 6.4,4.5 7.1,5 L15.5,11.2 C16.1,11.6 16.1,12.4 15.5,12.8 L7.1,19 C6.4,19.5 5.5,19 5.5,18.2 Z M17.5,5.5 A1,1 0 0 1 18.5,4.5 H19 A1,1 0 0 1 20,5.5 V18.5 A1,1 0 0 1 19,19.5 H18.5 A1,1 0 0 1 17.5,18.5 Z"
+                                              Fill="#FFFFFF" />
+                                    </Canvas>
+                                </Viewbox>
                             </Button>
 
-                            <Viewbox Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center">
+                            <Viewbox Width="16" Height="16" Margin="6,0,8,0" VerticalAlignment="Center">
                                 <Canvas Width="24" Height="24">
-                                    <Path Data="M11,5 L6,9 H2 V15 H6 L11,19 Z" Fill="#FF9F43" />
-                                    <Path Data="M15.5,8.5 C17,10 17,14 15.5,15.5 M18.5,6 C21,8.5 21,15.5 18.5,18"
-                                          Stroke="#FF9F43" StrokeThickness="2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                    <Path Data="M11,5 L6.5,9 H3 V15 H6.5 L11,19 Z" Fill="#CBD5E1" />
+                                    <Path Data="M15.2,8.8 C16.8,10.4 16.8,13.6 15.2,15.2 M18.2,6.4 C20.8,9 20.8,15 18.2,17.6"
+                                          Stroke="#CBD5E1" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                 </Canvas>
                             </Viewbox>
                             <Slider x:Name="VolumeSlider"
@@ -553,8 +853,13 @@
                                     Minimum="0"
                                     Maximum="100"
                                     Value="90"
+                                    IsMoveToPointEnabled="True"
                                     Style="{StaticResource CrunchySliderStyle}"
                                     VerticalAlignment="Center"
+                                    PreviewMouseLeftButtonDown="OnVolumeMouseDown"
+                                    PreviewMouseMove="OnVolumeMouseMove"
+                                    PreviewMouseLeftButtonUp="OnVolumeMouseUp"
+                                    MouseLeave="OnVolumeMouseLeave"
                                     ValueChanged="OnVolumeChanged" />
                         </StackPanel>
 
@@ -589,32 +894,78 @@
                         </StackPanel>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="ScreenshotBtn"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,4,0"
+                                    ToolTip="Capturar fotograma en Imágenes/AnimeW (C)"
+                                    ClickMode="Press"
+                                    Click="OnScreenshotClick">
+                                <Viewbox Width="17" Height="17">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M4,8 A2,2 0 0 1 6,6 H8.2 L9.6,4 H14.4 L15.8,6 H18 A2,2 0 0 1 20,8 V17 A2,2 0 0 1 18,19 H6 A2,2 0 0 1 4,17 Z"
+                                              Stroke="#E2E8F0" StrokeThickness="1.8" StrokeLineJoin="Round" Fill="Transparent" />
+                                        <Ellipse Width="6.6" Height="6.6" Canvas.Left="8.7" Canvas.Top="9.4" Stroke="#FF9F43" StrokeThickness="1.8" Fill="Transparent" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <Button x:Name="PlayerGearBtn"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,4,0"
+                                    ToolTip="Ajustes de reproducción (Audio, Subtítulos, Velocidad, Auto-Skip)"
+                                    ClickMode="Press"
+                                    Click="OnPlayerGearClick">
+                                <Viewbox Width="17" Height="17">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M19.4,15 A1.65,1.65 0 0 0 19.73,16.82 L19.79,16.88 A2,2 0 1 1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0 0 15.08,19.32 A1.65,1.65 0 0 0 14,20.83 V21 A2,2 0 1 1 10,21 V20.91 A1.65,1.65 0 0 0 8.92,19.4 A1.65,1.65 0 0 0 7.1,19.73 L7.04,19.79 A2,2 0 1 1 4.21,16.96 L4.27,16.9 A1.65,1.65 0 0 0 4.6,15.08 A1.65,1.65 0 0 0 3.09,14 H3 A2,2 0 1 1 3,10 H3.09 A1.65,1.65 0 0 0 4.6,8.92 A1.65,1.65 0 0 0 4.27,7.1 L4.21,7.04 A2,2 0 1 1 7.04,4.21 L7.1,4.27 A1.65,1.65 0 0 0 8.92,4.6 H9 A1.65,1.65 0 0 0 10,3.09 V3 A2,2 0 1 1 14,3 V3.09 A1.65,1.65 0 0 0 15,4.6 A1.65,1.65 0 0 0 16.82,4.27 L16.88,4.21 A2,2 0 1 1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0 0 19.32,8.92 V9 A1.65,1.65 0 0 0 20.83,10 H21 A2,2 0 1 1 21,14 H20.91 A1.65,1.65 0 0 0 19.4,15 Z"
+                                              Stroke="#E2E8F0" StrokeThickness="1.8" StrokeLineJoin="Round" Fill="Transparent" />
+                                        <Ellipse Width="6.4" Height="6.4" Canvas.Left="8.8" Canvas.Top="8.8" Stroke="#FF9F43" StrokeThickness="1.9" Fill="Transparent" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                            <Button x:Name="PipBtn"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,4,0"
+                                    ToolTip="Mini reproductor flotante (Picture-in-Picture)"
+                                    Click="OnPipToggleClick">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="16" Height="16">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M4,6.5 A2,2 0 0 1 6,4.5 H18 A2,2 0 0 1 20,6.5 V17.5 A2,2 0 0 1 18,19.5 H6 A2,2 0 0 1 4,17.5 Z"
+                                                  Stroke="#E2E8F0" StrokeThickness="1.9" Fill="Transparent" />
+                                            <Path Data="M12.5,12 H17.5 A0.8,0.8 0 0 1 18.3,12.8 V16.2 A0.8,0.8 0 0 1 17.5,17 H12.5 A0.8,0.8 0 0 1 11.7,16.2 V12.8 A0.8,0.8 0 0 1 12.5,12 Z"
+                                                  Fill="#FF9F43" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock x:Name="PipLabel" Text="Mini" Visibility="Collapsed" />
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="SaveChapterBtn"
-                                    Style="{StaticResource DarkButtonStyle}"
-                                    Margin="0,0,8,0"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
+                                    Margin="0,0,4,0"
                                     ToolTip="Guardar este capítulo en tu carpeta de descargas mientras lo ves"
                                     Click="OnSaveChapterClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,6,0">
+                                    <Viewbox Width="16" Height="16">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M12,4 V15 M7,11 L12,16 L17,11 M4,19 H20"
-                                                  Stroke="#FF9F43" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                            <Path Data="M12,4 V14 M8,10.5 L12,14.5 L16,10.5 M5,18.5 H19"
+                                                  Stroke="#E2E8F0" StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
-                                    <TextBlock x:Name="SaveChapterLabel" Text="Descargar" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SaveChapterLabel" Text="Descargar" Visibility="Collapsed" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="FullscreenBtn"
-                                    Style="{StaticResource DarkButtonStyle}"
+                                    Style="{StaticResource MinimalGhostButtonStyle}"
+                                    ToolTip="Pantalla Completa (F)"
                                     Click="OnFullscreenClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="14" Height="14" Margin="0,0,6,0">
+                                    <Viewbox Width="16" Height="16">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M4,9 V4 H9 M15,4 H20 V9 M20,15 V20 H15 M9,20 H4 V15"
-                                                  Stroke="#FF9F43" StrokeThickness="2.2" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                            <Path Data="M14,5 H19 V10 M19,5 L13.5,10.5 M10,19 H5 V14 M5,19 L10.5,13.5"
+                                                  Stroke="#E2E8F0" StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
-                                    <TextBlock x:Name="FullscreenLabel" Text="Pantalla Completa" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="FullscreenLabel" Text="Pantalla Completa" Visibility="Collapsed" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -625,21 +976,43 @@
             </vlc:VideoView>
         </Grid>
 
-        <!-- Pantalla de arranque inicial -->
-        <Border x:Name="SplashOverlay" Background="#090B10">
-            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                <TextBlock Text="AnimeW"
-                           Foreground="#F8FAFC"
-                           FontSize="34"
-                           FontWeight="Bold"
-                           HorizontalAlignment="Center" />
-                <TextBlock x:Name="StatusText"
-                           Text="Iniciando motor de streaming nativo..."
-                           Foreground="#94A3B8"
-                           FontSize="14"
-                           Margin="0,12,0,0"
-                           HorizontalAlignment="Center" />
-            </StackPanel>
+        <!-- Pantalla de arranque inicial: logo AnimeW llenándose a color -->
+        <Border x:Name="SplashOverlay" Background="#07090F">
+            <Grid Width="340" Height="72" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <!-- Capa base monocromática -->
+                <Image Source="pack://siteoforigin:,,,/wwwroot/assets/animew-logo.png"
+                       Width="340" Height="72" Stretch="Uniform" Opacity="0.22" />
+
+                <!-- Capa a color que se llena progresivamente de izquierda a derecha -->
+                <Image Source="pack://siteoforigin:,,,/wwwroot/assets/animew-logo.png"
+                       Width="340" Height="72" Stretch="Uniform">
+                    <Image.Clip>
+                        <RectangleGeometry x:Name="SplashLogoClip" Rect="0,0,0,72" />
+                    </Image.Clip>
+                    <Image.Effect>
+                        <DropShadowEffect Color="#F47521" BlurRadius="20" ShadowDepth="0" Opacity="0.65" />
+                    </Image.Effect>
+                </Image>
+
+                <Grid.Triggers>
+                    <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                        <BeginStoryboard>
+                            <Storyboard RepeatBehavior="Forever">
+                                <RectAnimation Storyboard.TargetName="SplashLogoClip"
+                                               Storyboard.TargetProperty="Rect"
+                                               From="0,0,0,72"
+                                               To="0,0,340,72"
+                                               Duration="0:0:1.1"
+                                               AutoReverse="True">
+                                    <RectAnimation.EasingFunction>
+                                        <CubicEase EasingMode="EaseInOut" />
+                                    </RectAnimation.EasingFunction>
+                                </RectAnimation>
+                            </Storyboard>
+                        </BeginStoryboard>
+                    </EventTrigger>
+                </Grid.Triggers>
+            </Grid>
         </Border>
     </Grid>
 </Window>

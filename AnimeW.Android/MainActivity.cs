@@ -1,0 +1,1128 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Android.App;
+using Android.Content;
+using Android.Content.PM;
+using Android.Content.Res;
+using Android.Graphics;
+using Android.Graphics.Drawables;
+using Android.OS;
+using Android.Text;
+using Android.Util;
+using Android.Views;
+using Android.Webkit;
+using Android.Widget;
+using AnimeW.Models;
+using AnimeW.Server;
+using AnimeW.Services;
+using AndroidUri = Android.Net.Uri;
+using Color = Android.Graphics.Color;
+using Orientation = Android.Widget.Orientation;
+using Path = System.IO.Path;
+
+namespace AnimeW.Android;
+
+[Activity(
+    Label = "AnimeW",
+    MainLauncher = true,
+    Exported = true,
+    Theme = "@android:style/Theme.Material.NoActionBar",
+    ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.KeyboardHidden | ConfigChanges.UiMode,
+    WindowSoftInputMode = SoftInput.AdjustResize)]
+public class MainActivity : Activity
+{
+    private static readonly HttpClient ImageHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
+
+    private LocalApiServer? _server;
+    private WebView? _webView;
+    private FrameLayout? _rootLayout;
+
+    // Escenario nativo del Reproductor + Pantalla de Carga Cinematográfica
+    private FrameLayout? _playerOverlay;
+    private VideoView? _videoView;
+
+    // BufferingCard (igual que en PC: Backdrop + Póster + Nombre del Anime + Episodio + Progreso)
+    private FrameLayout? _bufferingCard;
+    private ImageView? _loadingBackdropImg;
+    private ImageView? _loadingPosterImg;
+    private TextView? _loadingAnimeTitle;
+    private TextView? _loadingEpisodeTag;
+    private ProgressBar? _loadingProgressBar;
+    private TextView? _loadingStatusText;
+
+    // Controles OSD estilo Crunchyroll/Stremio
+    private FrameLayout? _osdContainer;
+    private TextView? _osdAnimeTitle;
+    private TextView? _osdEpisodeSub;
+    private TextView? _playerTimeCurrent;
+    private TextView? _playerTimeTotal;
+    private Button? _centerPlayPauseBtn;
+    private Button? _nextEpisodeBtn;
+    private SeekBar? _seekBar;
+
+    private SessionVisualMetadata? _currentMeta;
+    private string? _activePlaybackUrl;
+    private bool _isPlayerVisible;
+    private bool _isVideoPlayingReady;
+    private bool _isDraggingSeek;
+    private long _lastSavedHistoryMs;
+    private DateTimeOffset _lastUserInteraction = DateTimeOffset.UtcNow;
+    private CancellationTokenSource? _artworkLoadCts;
+
+    private Handler? _uiHandler;
+    private Java.Lang.Runnable? _telemetryRunnable;
+
+    private int Dp(float value)
+    {
+        var density = Resources?.DisplayMetrics?.Density ?? 2.5f;
+        return (int)Math.Round(value * density);
+    }
+
+    private static GradientDrawable MakeRoundedBg(string hexColor, float radiusDp, float density, string? strokeHex = null, float strokeDp = 1f)
+    {
+        var gd = new GradientDrawable();
+        gd.SetShape(ShapeType.Rectangle);
+        gd.SetCornerRadius(radiusDp * density);
+        gd.SetColor(Color.ParseColor(hexColor));
+        if (!string.IsNullOrEmpty(strokeHex))
+        {
+            gd.SetStroke((int)Math.Max(1, Math.Round(strokeDp * density)), Color.ParseColor(strokeHex));
+        }
+        return gd;
+    }
+
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex) ShowFatalError(ex);
+        };
+        global::Android.Runtime.AndroidEnvironment.UnhandledExceptionRaiser += (_, args) =>
+        {
+            args.Handled = true;
+            ShowFatalError(args.Exception);
+        };
+
+        try
+        {
+            _uiHandler = new Handler(Looper.MainLooper!);
+
+            _rootLayout = new FrameLayout(this)
+            {
+                LayoutParameters = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent)
+            };
+            _rootLayout.SetBackgroundColor(Color.ParseColor("#0B0B0D"));
+
+            _webView = CreateWebView();
+            _rootLayout.AddView(_webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+            SetContentView(_rootLayout);
+            ConfigureSystemBarsAndInsets(_rootLayout);
+
+            _webView.LoadDataWithBaseURL(
+                null,
+                "<html><body style='margin:0;background:#0b0b0d;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;'><div style='text-align:center'><div style='font-size:26px;font-weight:800;letter-spacing:2px;color:#fff;margin-bottom:8px;'>ANIME<span style='color:#f47521'>W</span></div><div style='font-size:13px;color:#a0a0a8;'>Cargando interfaz...</div></div></body></html>",
+                "text/html",
+                "utf-8",
+                null);
+
+            _ = InitializeBackendAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowFatalError(ex);
+        }
+    }
+
+    private async Task InitializeBackendAsync()
+    {
+        try
+        {
+            await ExtractWwwRootAsync().ConfigureAwait(false);
+
+            var srv = new LocalApiServer();
+            srv.Streamer.SessionStarting += OnSessionStarting;
+            srv.Streamer.StreamReady += OnStreamReady;
+            srv.Streamer.DirectStreamReady += OnDirectStreamReady;
+            srv.Streamer.SessionFailed += OnSessionFailed;
+
+            await srv.StartAsync().ConfigureAwait(false);
+            _server = srv;
+
+            RunOnUiThread(() =>
+            {
+                _webView?.LoadUrl(srv.BaseUrl);
+            });
+        }
+        catch (Exception ex)
+        {
+            ShowFatalError(ex);
+        }
+    }
+
+    private void ConfigureSystemBarsAndInsets(View rootView)
+    {
+        try
+        {
+            if (Window is not null)
+            {
+                Window.AddFlags(WindowManagerFlags.DrawsSystemBarBackgrounds);
+#pragma warning disable CA1422
+                Window.SetStatusBarColor(Color.ParseColor("#0B0B0D"));
+                Window.SetNavigationBarColor(Color.ParseColor("#0B0B0D"));
+#pragma warning restore CA1422
+
+                if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                {
+                    Window.DecorView?.WindowInsetsController?.SetSystemBarsAppearance(
+                        0,
+                        (int)(WindowInsetsControllerAppearance.LightStatusBars | WindowInsetsControllerAppearance.LightNavigationBars));
+                }
+            }
+
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                rootView.SetOnApplyWindowInsetsListener(new SafeAreaInsetsListener());
+                rootView.RequestApplyInsets();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void SetImmersiveFullscreen(bool fullscreen)
+    {
+        try
+        {
+            if (Window is null) return;
+            if (fullscreen)
+            {
+                Window.AddFlags(WindowManagerFlags.KeepScreenOn);
+                if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                {
+                    Window.DecorView?.WindowInsetsController?.Hide(WindowInsets.Type.StatusBars() | WindowInsets.Type.NavigationBars());
+                    if (Window.DecorView?.WindowInsetsController is { } ic)
+                        ic.SystemBarsBehavior = (int)WindowInsetsControllerBehavior.ShowTransientBarsBySwipe;
+                }
+            }
+            else
+            {
+                Window.ClearFlags(WindowManagerFlags.KeepScreenOn);
+                if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                {
+                    Window.DecorView?.WindowInsetsController?.Show(WindowInsets.Type.StatusBars() | WindowInsets.Type.NavigationBars());
+                }
+            }
+        }
+        catch { }
+    }
+
+    private sealed class SafeAreaInsetsListener : Java.Lang.Object, View.IOnApplyWindowInsetsListener
+    {
+        public WindowInsets OnApplyWindowInsets(View v, WindowInsets insets)
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                var mask = WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout();
+                var bars = insets.GetInsets(mask);
+                v.SetPadding(bars.Left, bars.Top, bars.Right, bars.Bottom);
+            }
+            return insets;
+        }
+    }
+
+    private void ShowFatalError(Exception ex)
+    {
+        RunOnUiThread(() =>
+        {
+            try
+            {
+                var scroll = new ScrollView(this);
+                scroll.SetBackgroundColor(Color.Black);
+                var tv = new TextView(this)
+                {
+                    Text = $"Error en AnimeW:\n\n{ex}",
+                    TextSize = 13
+                };
+                tv.SetTextColor(Color.White);
+                tv.SetPadding(Dp(20), Dp(40), Dp(20), Dp(20));
+                scroll.AddView(tv);
+                SetContentView(scroll);
+            }
+            catch { }
+        });
+    }
+
+    private WebView CreateWebView()
+    {
+        var wv = new WebView(this);
+        wv.SetBackgroundColor(Color.ParseColor("#0B0B0D"));
+        var settings = wv.Settings;
+        settings.JavaScriptEnabled = true;
+        settings.DomStorageEnabled = true;
+        settings.MediaPlaybackRequiresUserGesture = false;
+        settings.UseWideViewPort = true;
+        settings.LoadWithOverviewMode = true;
+        settings.BuiltInZoomControls = false;
+        settings.DisplayZoomControls = false;
+        settings.MixedContentMode = MixedContentHandling.AlwaysAllow;
+        settings.AllowFileAccess = true;
+
+        wv.SetWebViewClient(new AnimeWebViewClient());
+        wv.SetWebChromeClient(new WebChromeClient());
+        return wv;
+    }
+
+    private void EnsurePlayerOverlayBuilt()
+    {
+        if (_playerOverlay is not null || _rootLayout is null) return;
+        var density = Resources?.DisplayMetrics?.Density ?? 2.5f;
+
+        _playerOverlay = new FrameLayout(this) { Clickable = true, Focusable = true };
+        _playerOverlay.SetBackgroundColor(Color.Black);
+
+        // 1) Lienzo de video centrado manteniendo relación de aspecto
+        var videoContainer = new FrameLayout(this);
+        videoContainer.SetBackgroundColor(Color.Black);
+        _videoView = new VideoView(this);
+        var videoLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent)
+        {
+            Gravity = GravityFlags.Center
+        };
+        videoContainer.AddView(_videoView, videoLp);
+        _playerOverlay.AddView(videoContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        _videoView.Prepared += (_, _) =>
+        {
+            _isVideoPlayingReady = true;
+            if (_bufferingCard is not null) _bufferingCard.Visibility = ViewStates.Gone;
+            if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Visible;
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+
+            if (_currentMeta is { ResumePositionMs: > 3000 } meta && _videoView.Duration > meta.ResumePositionMs + 5000)
+            {
+                _videoView.SeekTo((int)meta.ResumePositionMs);
+            }
+
+            _videoView.Start();
+            if (_centerPlayPauseBtn is not null) _centerPlayPauseBtn.Text = "⏸";
+        };
+
+        _videoView.Completion += (_, _) =>
+        {
+            if (_currentMeta is { HasNextEpisode: true })
+            {
+                _ = PlayNextEpisodeAsync();
+            }
+            else
+            {
+                if (_centerPlayPauseBtn is not null) _centerPlayPauseBtn.Text = "▶";
+                if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Visible;
+            }
+        };
+
+        _videoView.Error += (_, e) =>
+        {
+            _isVideoPlayingReady = false;
+            if (_loadingStatusText is not null)
+            {
+                _loadingStatusText.SetTextColor(Color.ParseColor("#FCA5A5"));
+                _loadingStatusText.Text = $"Este códec requiere reproductor externo ({e.What}). Pulsa '↗ App Externa'.";
+            }
+            if (_bufferingCard is not null) _bufferingCard.Visibility = ViewStates.Visible;
+            e.Handled = true;
+        };
+
+        // 2) Controles OSD durante la reproducción
+        _osdContainer = new FrameLayout(this);
+
+        // Barra superior OSD
+        var topBar = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        topBar.SetGravity(GravityFlags.CenterVertical);
+        topBar.SetBackgroundColor(Color.Argb(185, 7, 9, 14));
+        topBar.SetPadding(Dp(14), Dp(10), Dp(14), Dp(10));
+
+        var backBtn = MakePillButton("← Volver", "#22FFFFFF", "#33FFFFFF", density);
+        backBtn.Click += async (_, _) => await ClosePlayerAsync();
+
+        var titleStack = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        titleStack.SetPadding(Dp(12), 0, Dp(10), 0);
+
+        _osdAnimeTitle = new TextView(this) { Text = "ANIME", TextSize = 15 };
+        _osdAnimeTitle.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        _osdAnimeTitle.SetTextColor(Color.White);
+        _osdAnimeTitle.SetSingleLine(true);
+        _osdAnimeTitle.Ellipsize = TextUtils.TruncateAt.End;
+
+        _osdEpisodeSub = new TextView(this) { Text = "", TextSize = 11.5f };
+        _osdEpisodeSub.SetTextColor(Color.ParseColor("#FFB066"));
+        _osdEpisodeSub.SetSingleLine(true);
+        _osdEpisodeSub.Ellipsize = TextUtils.TruncateAt.End;
+
+        titleStack.AddView(_osdAnimeTitle);
+        titleStack.AddView(_osdEpisodeSub);
+
+        var extBtn = MakePillButton("↗ Externo", "#22FFFFFF", "#33FFFFFF", density);
+        extBtn.Click += (_, _) => OpenInExternalAndroidPlayer();
+
+        var rotateBtn = MakePillButton("⛶ Girar", "#22FFFFFF", "#33FFFFFF", density);
+        rotateBtn.Click += (_, _) => ToggleOrientation();
+
+        topBar.AddView(backBtn);
+        topBar.AddView(titleStack, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        topBar.AddView(extBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(8) });
+        topBar.AddView(rotateBtn);
+
+        _osdContainer.AddView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Top
+        });
+
+        // Controles centrales (-10s | Play/Pause | +10s)
+        var centerRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        centerRow.SetGravity(GravityFlags.Center);
+
+        var rewBtn = MakeCircleButton("⏪ 10s", 46, "#880B0B0D", "#55FFFFFF", density, 12f);
+        rewBtn.Click += (_, _) =>
+        {
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            if (_videoView is { Duration: > 0 } vv)
+                vv.SeekTo(Math.Max(0, vv.CurrentPosition - 10000));
+        };
+
+        _centerPlayPauseBtn = MakeCircleButton("⏸", 62, "#E6F47521", "#FFFF9F43", density, 20f);
+        var centerBtnLp = new LinearLayout.LayoutParams(Dp(62), Dp(62))
+        {
+            LeftMargin = Dp(24),
+            RightMargin = Dp(24)
+        };
+        _centerPlayPauseBtn.Click += (_, _) =>
+        {
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            if (_videoView is null) return;
+            if (_videoView.IsPlaying)
+            {
+                _videoView.Pause();
+                _centerPlayPauseBtn.Text = "▶";
+            }
+            else
+            {
+                _videoView.Start();
+                _centerPlayPauseBtn.Text = "⏸";
+            }
+        };
+
+        var fwdBtn = MakeCircleButton("10s ⏩", 46, "#880B0B0D", "#55FFFFFF", density, 12f);
+        fwdBtn.Click += (_, _) =>
+        {
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            if (_videoView is { Duration: > 0 } vv)
+                vv.SeekTo(Math.Min(vv.Duration, vv.CurrentPosition + 10000));
+        };
+
+        centerRow.AddView(rewBtn, new LinearLayout.LayoutParams(Dp(58), Dp(46)));
+        centerRow.AddView(_centerPlayPauseBtn, centerBtnLp);
+        centerRow.AddView(fwdBtn, new LinearLayout.LayoutParams(Dp(58), Dp(46)));
+
+        _osdContainer.AddView(centerRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Center
+        });
+
+        // Barra inferior (Tiempo + SeekBar + Siguiente Episodio)
+        var bottomStack = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        bottomStack.SetBackgroundColor(Color.Argb(190, 7, 9, 14));
+        bottomStack.SetPadding(Dp(14), Dp(8), Dp(14), Dp(12));
+
+        _nextEpisodeBtn = MakePillButton("⏭ Siguiente Episodio", "#F47521", "#FF9F43", density);
+        _nextEpisodeBtn.Visibility = ViewStates.Gone;
+        _nextEpisodeBtn.Click += async (_, _) => await PlayNextEpisodeAsync();
+        var nextLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Right,
+            BottomMargin = Dp(6)
+        };
+        bottomStack.AddView(_nextEpisodeBtn, nextLp);
+
+        var seekRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        seekRow.SetGravity(GravityFlags.CenterVertical);
+
+        _playerTimeCurrent = new TextView(this) { Text = "00:00", TextSize = 12 };
+        _playerTimeCurrent.SetTextColor(Color.White);
+
+        _seekBar = new SeekBar(this) { Max = 1000 };
+        _seekBar.ProgressTintList = ColorStateList.ValueOf(Color.ParseColor("#F47521"));
+        _seekBar.ThumbTintList = ColorStateList.ValueOf(Color.ParseColor("#FF9F43"));
+        _seekBar.StartTrackingTouch += (_, _) =>
+        {
+            _isDraggingSeek = true;
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+        };
+        _seekBar.StopTrackingTouch += (_, e) =>
+        {
+            _isDraggingSeek = false;
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            if (_videoView is { Duration: > 0 } vv && e.SeekBar is not null)
+            {
+                vv.SeekTo((int)(e.SeekBar.Progress / 1000.0 * vv.Duration));
+            }
+        };
+
+        _playerTimeTotal = new TextView(this) { Text = "00:00", TextSize = 12 };
+        _playerTimeTotal.SetTextColor(Color.ParseColor("#A0A0A8"));
+
+        seekRow.AddView(_playerTimeCurrent);
+        seekRow.AddView(_seekBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f)
+        {
+            LeftMargin = Dp(8),
+            RightMargin = Dp(8)
+        });
+        seekRow.AddView(_playerTimeTotal);
+
+        bottomStack.AddView(seekRow);
+
+        _osdContainer.AddView(bottomStack, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Bottom
+        });
+
+        _playerOverlay.AddView(_osdContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        // Toque en video alterna visibilidad del OSD
+        videoContainer.Click += (_, _) =>
+        {
+            if (!_isVideoPlayingReady || _osdContainer is null) return;
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            _osdContainer.Visibility = _osdContainer.Visibility == ViewStates.Visible
+                ? ViewStates.Gone
+                : ViewStates.Visible;
+        };
+
+        // 3) BufferingCard Cinematográfica (idéntica a la pantalla de carga de PC)
+        _bufferingCard = new FrameLayout(this) { Clickable = true };
+        _bufferingCard.SetBackgroundColor(Color.ParseColor("#07090F"));
+
+        _loadingBackdropImg = new ImageView(this);
+        _loadingBackdropImg.SetScaleType(ImageView.ScaleType.CenterCrop);
+        _loadingBackdropImg.Alpha = 0.26f;
+        _bufferingCard.AddView(_loadingBackdropImg, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        var scrimView = new View(this);
+        scrimView.SetBackgroundColor(Color.Argb(175, 7, 9, 15));
+        _bufferingCard.AddView(scrimView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        // Barra superior en BufferingCard (Cancelar + App Externa)
+        var loadingTopRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        loadingTopRow.SetPadding(Dp(16), Dp(14), Dp(16), Dp(10));
+        loadingTopRow.SetGravity(GravityFlags.CenterVertical);
+
+        var cancelLoadBtn = MakePillButton("← Cancelar", "#26FFFFFF", "#44FFFFFF", density);
+        cancelLoadBtn.Click += async (_, _) => await ClosePlayerAsync();
+
+        var spacer = new View(this);
+        var loadingExtBtn = MakePillButton("↗ App Externa", "#26FFFFFF", "#44FFFFFF", density);
+        loadingExtBtn.Click += (_, _) => OpenInExternalAndroidPlayer();
+
+        loadingTopRow.AddView(cancelLoadBtn);
+        loadingTopRow.AddView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        loadingTopRow.AddView(loadingExtBtn);
+
+        _bufferingCard.AddView(loadingTopRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Top
+        });
+
+        // Tarjeta central con Póster + Nombre del Anime + Episodio + Barra de carga
+        var centerCard = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        centerCard.SetGravity(GravityFlags.CenterHorizontal);
+        centerCard.SetPadding(Dp(24), Dp(20), Dp(24), Dp(20));
+
+        var posterFrame = new FrameLayout(this)
+        {
+            Background = MakeRoundedBg("#141519", 14f, density, "#55FFFFFF", 1.5f),
+            ClipToOutline = true
+        };
+        posterFrame.SetPadding(Dp(2), Dp(2), Dp(2), Dp(2));
+
+        _loadingPosterImg = new ImageView(this);
+        _loadingPosterImg.SetScaleType(ImageView.ScaleType.CenterCrop);
+        posterFrame.AddView(_loadingPosterImg, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        centerCard.AddView(posterFrame, new LinearLayout.LayoutParams(Dp(126), Dp(180))
+        {
+            BottomMargin = Dp(16)
+        });
+
+        _loadingAnimeTitle = new TextView(this)
+        {
+            Text = "CARGANDO ANIME",
+            TextSize = 21,
+            Gravity = GravityFlags.Center
+        };
+        _loadingAnimeTitle.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        _loadingAnimeTitle.SetTextColor(Color.White);
+        _loadingAnimeTitle.SetMaxLines(2);
+        _loadingAnimeTitle.Ellipsize = TextUtils.TruncateAt.End;
+        centerCard.AddView(_loadingAnimeTitle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = Dp(6)
+        });
+
+        _loadingEpisodeTag = new TextView(this)
+        {
+            Text = "",
+            TextSize = 14,
+            Gravity = GravityFlags.Center
+        };
+        _loadingEpisodeTag.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        _loadingEpisodeTag.SetTextColor(Color.ParseColor("#F47521"));
+        _loadingEpisodeTag.SetSingleLine(true);
+        _loadingEpisodeTag.Ellipsize = TextUtils.TruncateAt.End;
+        centerCard.AddView(_loadingEpisodeTag, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = Dp(18)
+        });
+
+        _loadingProgressBar = new ProgressBar(this, null, global::Android.Resource.Attribute.ProgressBarStyleHorizontal)
+        {
+            Indeterminate = true,
+            Max = 100
+        };
+        _loadingProgressBar.IndeterminateTintList = ColorStateList.ValueOf(Color.ParseColor("#F47521"));
+        _loadingProgressBar.ProgressTintList = ColorStateList.ValueOf(Color.ParseColor("#F47521"));
+        centerCard.AddView(_loadingProgressBar, new LinearLayout.LayoutParams(Dp(240), Dp(8))
+        {
+            BottomMargin = Dp(10)
+        });
+
+        _loadingStatusText = new TextView(this)
+        {
+            Text = "Conectando con la fuente...",
+            TextSize = 12.5f,
+            Gravity = GravityFlags.Center
+        };
+        _loadingStatusText.SetTextColor(Color.ParseColor("#CBD5E1"));
+        centerCard.AddView(_loadingStatusText);
+
+        _bufferingCard.AddView(centerCard, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Center
+        });
+
+        _playerOverlay.AddView(_bufferingCard, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        _playerOverlay.Visibility = ViewStates.Gone;
+        _rootLayout.AddView(_playerOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+    }
+
+    private Button MakePillButton(string text, string bgHex, string strokeHex, float density)
+    {
+        var b = new Button(this)
+        {
+            Text = text,
+            TextSize = 12.5f
+        };
+        b.SetAllCaps(false);
+        b.SetTextColor(Color.White);
+        b.Background = MakeRoundedBg(bgHex, 10f, density, strokeHex, 1f);
+        b.SetPadding(Dp(12), Dp(6), Dp(12), Dp(6));
+        b.SetMinimumHeight(Dp(36));
+        b.SetMinimumWidth(0);
+        return b;
+    }
+
+    private Button MakeCircleButton(string text, float sizeDp, string bgHex, string strokeHex, float density, float fontSizeSp)
+    {
+        var b = new Button(this)
+        {
+            Text = text,
+            TextSize = fontSizeSp
+        };
+        b.SetAllCaps(false);
+        b.SetTextColor(Color.White);
+        b.Background = MakeRoundedBg(bgHex, sizeDp / 2f, density, strokeHex, 1.5f);
+        b.SetPadding(0, 0, 0, 0);
+        b.SetMinimumHeight(0);
+        b.SetMinimumWidth(0);
+        return b;
+    }
+
+    private void ToggleOrientation()
+    {
+        _lastUserInteraction = DateTimeOffset.UtcNow;
+        RequestedOrientation = RequestedOrientation == ScreenOrientation.SensorLandscape
+            ? ScreenOrientation.Portrait
+            : ScreenOrientation.SensorLandscape;
+    }
+
+    private void OnSessionStarting(SessionVisualMetadata meta)
+    {
+        RunOnUiThread(() =>
+        {
+            try
+            {
+                EnsurePlayerOverlayBuilt();
+                _currentMeta = meta;
+                _activePlaybackUrl = null;
+                _isVideoPlayingReady = false;
+                _isPlayerVisible = true;
+                _lastSavedHistoryMs = 0;
+
+                _videoView?.StopPlayback();
+
+                var cleanAnime = !string.IsNullOrWhiteSpace(meta.AnimeTitle) ? meta.AnimeTitle : meta.EpisodeTitle;
+                var epSub = !string.IsNullOrWhiteSpace(meta.EpisodeTag) ? meta.EpisodeTag : meta.EpisodeTitle;
+
+                if (_loadingAnimeTitle is not null) _loadingAnimeTitle.Text = cleanAnime.ToUpperInvariant();
+                if (_loadingEpisodeTag is not null) _loadingEpisodeTag.Text = epSub;
+                if (_loadingStatusText is not null)
+                {
+                    _loadingStatusText.SetTextColor(Color.ParseColor("#CBD5E1"));
+                    _loadingStatusText.Text = "Obteniendo stream del episodio...";
+                }
+                if (_loadingProgressBar is not null) _loadingProgressBar.Indeterminate = true;
+
+                if (_osdAnimeTitle is not null) _osdAnimeTitle.Text = cleanAnime;
+                if (_osdEpisodeSub is not null) _osdEpisodeSub.Text = epSub;
+                if (_nextEpisodeBtn is not null)
+                    _nextEpisodeBtn.Visibility = meta.HasNextEpisode ? ViewStates.Visible : ViewStates.Gone;
+
+                if (_loadingPosterImg is not null) _loadingPosterImg.SetImageBitmap(null);
+                if (_loadingBackdropImg is not null) _loadingBackdropImg.SetImageBitmap(null);
+
+                if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Gone;
+                if (_bufferingCard is not null) _bufferingCard.Visibility = ViewStates.Visible;
+                if (_playerOverlay is not null) _playerOverlay.Visibility = ViewStates.Visible;
+
+                SetImmersiveFullscreen(true);
+                StartTelemetryAndProgressTicker();
+                _ = LoadArtworkBitmapsAsync(meta.CoverImageUrl, meta.BannerImageUrl ?? meta.CoverImageUrl);
+            }
+            catch (Exception ex)
+            {
+                Toast.MakeText(this, ex.Message, ToastLength.Long)?.Show();
+            }
+        });
+    }
+
+    private async Task LoadArtworkBitmapsAsync(string? posterUrl, string? backdropUrl)
+    {
+        _artworkLoadCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _artworkLoadCts = cts;
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(posterUrl))
+            {
+                var bmp = await FetchBitmapAsync(posterUrl, cts.Token).ConfigureAwait(false);
+                if (bmp is not null && !cts.IsCancellationRequested)
+                {
+                    RunOnUiThread(() => _loadingPosterImg?.SetImageBitmap(bmp));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(backdropUrl))
+            {
+                var bgBmp = await FetchBitmapAsync(backdropUrl, cts.Token).ConfigureAwait(false);
+                if (bgBmp is not null && !cts.IsCancellationRequested)
+                {
+                    RunOnUiThread(() => _loadingBackdropImg?.SetImageBitmap(bgBmp));
+                }
+            }
+        }
+        catch { }
+    }
+
+    private async Task<Bitmap?> FetchBitmapAsync(string rawUrl, CancellationToken ct)
+    {
+        try
+        {
+            var fullUrl = rawUrl.StartsWith("/", StringComparison.Ordinal) && _server is not null
+                ? $"{_server.BaseUrl}{rawUrl}"
+                : rawUrl;
+            var bytes = await ImageHttp.GetByteArrayAsync(fullUrl, ct).ConfigureAwait(false);
+            return await BitmapFactory.DecodeByteArrayAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void OnStreamReady(CancellableTorrentStream stream, string title)
+    {
+        if (_server is null) return;
+        var st = _server.Streamer.GetStatus();
+        var fileName = Uri.EscapeDataString(st.ActiveFileName ?? "video.mp4");
+        var url = $"http://127.0.0.1:{_server.Port}/api/stream/{st.SessionId}/{Math.Max(0, st.ActiveFileIndex)}/{fileName}";
+        StartPlaybackOnUi(url, title, null);
+    }
+
+    private void OnDirectStreamReady(string streamUrl, string title, string? referer)
+    {
+        var effectiveUrl = streamUrl;
+        var effectiveReferer = referer;
+
+        if (_server is not null && streamUrl.Contains("/api/proxy-stream/", StringComparison.OrdinalIgnoreCase))
+        {
+            var (rawTarget, rawRef) = _server.Streamer.GetDirectStreamTarget();
+            if (!string.IsNullOrWhiteSpace(rawTarget) &&
+                !rawTarget.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase))
+            {
+                effectiveUrl = rawTarget;
+                effectiveReferer ??= rawRef;
+            }
+        }
+
+        StartPlaybackOnUi(effectiveUrl, title, effectiveReferer);
+    }
+
+    private void OnSessionFailed(string message)
+    {
+        RunOnUiThread(() =>
+        {
+            if (_isPlayerVisible && _loadingStatusText is not null)
+            {
+                _loadingStatusText.SetTextColor(Color.ParseColor("#FCA5A5"));
+                _loadingStatusText.Text = $"No se pudo cargar: {message}";
+                if (_loadingProgressBar is not null) _loadingProgressBar.Indeterminate = false;
+                if (_bufferingCard is not null) _bufferingCard.Visibility = ViewStates.Visible;
+            }
+            else
+            {
+                Toast.MakeText(this, $"Error de stream: {message}", ToastLength.Long)?.Show();
+            }
+        });
+    }
+
+    private void StartPlaybackOnUi(string streamUrl, string title, string? referer)
+    {
+        RunOnUiThread(() =>
+        {
+            try
+            {
+                EnsurePlayerOverlayBuilt();
+                _activePlaybackUrl = streamUrl;
+                _isPlayerVisible = true;
+
+                if (_osdEpisodeSub is not null && !string.IsNullOrWhiteSpace(title))
+                {
+                    _osdEpisodeSub.Text = title;
+                }
+
+                if (_loadingStatusText is not null)
+                {
+                    _loadingStatusText.SetTextColor(Color.ParseColor("#6EE7B7"));
+                    _loadingStatusText.Text = "Abriendo stream de video...";
+                }
+
+                if (_playerOverlay is not null) _playerOverlay.Visibility = ViewStates.Visible;
+                RequestedOrientation = ScreenOrientation.SensorLandscape;
+                SetImmersiveFullscreen(true);
+
+                if (_videoView is not null)
+                {
+                    _videoView.StopPlayback();
+                    var headers = new System.Collections.Generic.Dictionary<string, string>
+                    {
+                        ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    };
+                    if (!string.IsNullOrWhiteSpace(referer))
+                    {
+                        headers["Referer"] = referer;
+                        if (Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+                        {
+                            headers["Origin"] = $"{refUri.Scheme}://{refUri.Authority}";
+                        }
+                    }
+
+                    _videoView.SetVideoURI(AndroidUri.Parse(streamUrl), headers);
+                    _videoView.RequestFocus();
+                    _videoView.Start();
+                }
+
+                StartTelemetryAndProgressTicker();
+            }
+            catch (Exception ex)
+            {
+                Toast.MakeText(this, $"No se pudo reproducir: {ex.Message}", ToastLength.Long)?.Show();
+            }
+        });
+    }
+
+    private async Task PlayNextEpisodeAsync()
+    {
+        if (_server is null || _currentMeta is not { HasNextEpisode: true } meta) return;
+
+        var nextList = meta.NextEpisodes ?? [];
+        var first = nextList.FirstOrDefault();
+        var nextTorrent = meta.NextEpisodeTorrentUrl ?? first?.TorrentUrl;
+        var nextMagnet = meta.NextEpisodeMagnetUri ?? first?.MagnetUri;
+        var nextWeb = meta.NextEpisodeWebStreamPageUrl ?? first?.WebStreamPageUrl;
+        var nextDirect = meta.NextEpisodeDirectStreamUrl ?? first?.DirectStreamUrl;
+        var nextTitle = meta.NextEpisodeTitle ?? first?.Title ?? meta.AnimeTitle;
+        var nextTag = meta.NextEpisodeTag ?? first?.EpisodeTag;
+        var remaining = nextList.Count > 1 ? nextList.Skip(1).ToList() : [];
+
+        try
+        {
+            await _server.Streamer.StartSessionAsync(new StartStreamRequest(
+                Title: nextTitle,
+                TorrentUrl: nextTorrent,
+                MagnetUri: nextMagnet,
+                WebStreamPageUrl: nextWeb,
+                DirectStreamUrl: nextDirect,
+                AnimeTitle: meta.AnimeTitle,
+                EpisodeTag: nextTag,
+                CoverImageUrl: meta.CoverImageUrl,
+                BannerImageUrl: meta.BannerImageUrl,
+                AccentColor: meta.AccentColor,
+                ResumePositionMs: 0,
+                NextEpisodes: remaining));
+        }
+        catch (Exception ex)
+        {
+            RunOnUiThread(() => Toast.MakeText(this, $"Error en siguiente episodio: {ex.Message}", ToastLength.Long)?.Show());
+        }
+    }
+
+    private void OpenInExternalAndroidPlayer()
+    {
+        if (string.IsNullOrWhiteSpace(_activePlaybackUrl))
+        {
+            Toast.MakeText(this, "Aún obteniendo enlace del stream, espera un segundo...", ToastLength.Short)?.Show();
+            return;
+        }
+        try
+        {
+            var intent = new Intent(Intent.ActionView);
+            intent.SetDataAndType(AndroidUri.Parse(_activePlaybackUrl), "video/*");
+            intent.AddFlags(ActivityFlags.NewTask);
+            StartActivity(Intent.CreateChooser(intent, "Reproducir anime en..."));
+        }
+        catch (Exception ex)
+        {
+            Toast.MakeText(this, $"No se encontró reproductor externo: {ex.Message}", ToastLength.Short)?.Show();
+        }
+    }
+
+    private void StartTelemetryAndProgressTicker()
+    {
+        if (_uiHandler is null) return;
+        if (_telemetryRunnable is not null)
+            _uiHandler.RemoveCallbacks(_telemetryRunnable);
+
+        _telemetryRunnable = new Java.Lang.Runnable(() =>
+        {
+            if (!_isPlayerVisible) return;
+
+            try
+            {
+                if (!_isVideoPlayingReady && _server is not null)
+                {
+                    var st = _server.Streamer.GetStatus();
+                    if (st.Active && st.DownloadSpeedBytes > 0 && _loadingStatusText is not null)
+                    {
+                        var mbps = st.DownloadSpeedBytes / (1024.0 * 1024.0);
+                        _loadingStatusText.Text = $"Cargando P2P · {mbps:0.0} MB/s · {st.Seeds} seeds ({st.ActiveFileProgress:0}%)";
+                    }
+                }
+                else if (_videoView is { Duration: > 0 } vv)
+                {
+                    var pos = vv.CurrentPosition;
+                    var len = vv.Duration;
+                    if (!_isDraggingSeek && _seekBar is not null)
+                    {
+                        _seekBar.Progress = (int)Math.Clamp(pos * 1000.0 / len, 0, 1000);
+                    }
+                    if (_playerTimeCurrent is not null) _playerTimeCurrent.Text = FormatMs(pos);
+                    if (_playerTimeTotal is not null) _playerTimeTotal.Text = FormatMs(len);
+
+                    // Auto-ocultar OSD tras 4 segundos de reproducción continua
+                    if (vv.IsPlaying && _osdContainer is { Visibility: ViewStates.Visible } &&
+                        (DateTimeOffset.UtcNow - _lastUserInteraction).TotalSeconds > 4.0)
+                    {
+                        _osdContainer.Visibility = ViewStates.Gone;
+                    }
+
+                    // Guardar progreso en "Continuar Viendo" cada 5s
+                    if (Math.Abs(pos - _lastSavedHistoryMs) >= 5000)
+                    {
+                        _lastSavedHistoryMs = pos;
+                        _ = SaveWatchProgressAsync(pos, len);
+                    }
+                }
+            }
+            catch { }
+
+            _uiHandler.PostDelayed(_telemetryRunnable!, 450);
+        });
+        _uiHandler.Post(_telemetryRunnable);
+    }
+
+    private async Task SaveWatchProgressAsync(long posMs, long durMs)
+    {
+        if (_server is null || _currentMeta is null || durMs <= 0) return;
+        try
+        {
+            await _server.Store.UpsertWatchProgressAsync(new WatchHistoryItem
+            {
+                Key = _currentMeta.HistoryKey,
+                Title = _currentMeta.EpisodeTitle,
+                AnimeTitle = _currentMeta.AnimeTitle,
+                EpisodeTag = _currentMeta.EpisodeTag,
+                CoverImageUrl = _currentMeta.CoverImageUrl,
+                BannerImageUrl = _currentMeta.BannerImageUrl,
+                AccentColor = _currentMeta.AccentColor,
+                TorrentUrl = _currentMeta.TorrentUrl,
+                MagnetUri = _currentMeta.MagnetUri,
+                WebStreamPageUrl = _currentMeta.WebStreamPageUrl,
+                DirectStreamUrl = _currentMeta.DirectStreamUrl,
+                PositionMs = posMs,
+                DurationMs = durMs
+            }).ConfigureAwait(false);
+        }
+        catch { }
+    }
+
+    private async Task ClosePlayerAsync()
+    {
+        if (_videoView is { Duration: > 0, CurrentPosition: > 3000 } vv)
+        {
+            await SaveWatchProgressAsync(vv.CurrentPosition, vv.Duration);
+        }
+
+        _isPlayerVisible = false;
+        _isVideoPlayingReady = false;
+        _artworkLoadCts?.Cancel();
+
+        if (_uiHandler is not null && _telemetryRunnable is not null)
+            _uiHandler.RemoveCallbacks(_telemetryRunnable);
+
+        _videoView?.StopPlayback();
+        if (_playerOverlay is not null) _playerOverlay.Visibility = ViewStates.Gone;
+
+        SetImmersiveFullscreen(false);
+        RequestedOrientation = ScreenOrientation.Unspecified;
+
+        if (_server is not null)
+        {
+            try { await _server.Streamer.StopSessionAsync(); } catch { }
+            RunOnUiThread(() => _webView?.EvaluateJavascript("window.refreshAppConfig && window.refreshAppConfig()", null));
+        }
+    }
+
+    public override bool OnKeyDown(Keycode keyCode, KeyEvent? e)
+    {
+        if (keyCode == Keycode.Back)
+        {
+            if (_isPlayerVisible)
+            {
+                _ = ClosePlayerAsync();
+                return true;
+            }
+            if (_webView is not null)
+            {
+                // Si el drawer de episodios o el modal de opciones está abierto en JS, cerrarlo primero con botón Atrás!
+                _webView.EvaluateJavascript(
+                    "(function(){var d=document.getElementById('metaDetailsDrawer');if(d&&!d.classList.contains('hidden')){d.classList.add('hidden');return 'closed';}var s=document.getElementById('settingsModal');if(s&&!s.classList.contains('hidden')){s.classList.add('hidden');return 'closed';}return 'none';})()",
+                    new BackJsCallback(this));
+                return true;
+            }
+        }
+        return base.OnKeyDown(keyCode, e);
+    }
+
+    private sealed class BackJsCallback(MainActivity activity) : Java.Lang.Object, IValueCallback
+    {
+        public void OnReceiveValue(Java.Lang.Object? value)
+        {
+            var str = value?.ToString()?.Trim('"');
+            if (str == "closed") return;
+            if (activity._webView is { } wv && wv.CanGoBack())
+            {
+                wv.GoBack();
+            }
+            else
+            {
+                activity.MoveTaskToBack(true);
+            }
+        }
+    }
+
+    private async Task ExtractWwwRootAsync()
+    {
+        var targetRoot = Path.Combine(
+            System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
+            "AnimeW",
+            "wwwroot");
+        Directory.CreateDirectory(targetRoot);
+
+        await Task.Run(() =>
+        {
+            CopyAssetFolder("wwwroot", targetRoot);
+        }).ConfigureAwait(false);
+    }
+
+    private void CopyAssetFolder(string assetPath, string targetDir)
+    {
+        var entries = Assets?.List(assetPath);
+        if (entries is null || entries.Length == 0)
+        {
+            try
+            {
+                using var src = Assets?.Open(assetPath);
+                if (src is null) return;
+                var dir = Path.GetDirectoryName(targetDir);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                using var dst = File.Create(targetDir);
+                src.CopyTo(dst);
+            }
+            catch (Java.IO.FileNotFoundException)
+            {
+            }
+            return;
+        }
+
+        Directory.CreateDirectory(targetDir);
+        foreach (var entry in entries)
+        {
+            CopyAssetFolder($"{assetPath}/{entry}", Path.Combine(targetDir, entry));
+        }
+    }
+
+    private static string FormatMs(long ms)
+    {
+        var ts = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+        return ts.TotalHours >= 1
+            ? $"{(int)ts.TotalHours}:{ts.Minutes:D2}:{ts.Seconds:D2}"
+            : $"{ts.Minutes:D2}:{ts.Seconds:D2}";
+    }
+
+    protected override void OnDestroy()
+    {
+        base.OnDestroy();
+        _artworkLoadCts?.Cancel();
+        _videoView?.StopPlayback();
+        if (_server is not null)
+        {
+            _ = _server.DisposeAsync().AsTask();
+        }
+    }
+
+    private sealed class AnimeWebViewClient : WebViewClient
+    {
+        public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request)
+        {
+            return false;
+        }
+    }
+}

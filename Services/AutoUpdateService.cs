@@ -10,12 +10,14 @@ namespace AnimeW.Services;
 
 public sealed partial class AutoUpdateService
 {
-    public const string CurrentVersion = "1.4";
+    public const string CurrentVersion = "1.9.1";
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
     private readonly HttpClient _http;
     private int _isChecking;
+    private UpdateCandidate? _pendingCandidate;
+    public UpdateCheckResult? PendingUpdateResult { get; private set; }
 
     public event Action? UpdateReadyToRestart;
 
@@ -34,7 +36,7 @@ public sealed partial class AutoUpdateService
                 var cfg = await _store.GetConfigAsync();
                 if (!cfg.AutoUpdateEnabled) return;
                 var url = ResolveEffectiveRepoUrl(cfg.UpdateFolderUrl);
-                await CheckAndApplyAsync(url, CancellationToken.None);
+                await CheckForUpdateAsync(url, CancellationToken.None);
             }
             catch
             {
@@ -42,7 +44,7 @@ public sealed partial class AutoUpdateService
         });
     }
 
-    public async Task<UpdateCheckResult> CheckAndApplyAsync(string? repoUrl, CancellationToken ct = default)
+    public async Task<UpdateCheckResult> CheckForUpdateAsync(string? repoUrl, CancellationToken ct = default)
     {
         if (Interlocked.Exchange(ref _isChecking, 1) == 1)
         {
@@ -60,16 +62,43 @@ public sealed partial class AutoUpdateService
             var candidate = await FindLatestGitHubUpdateAsync(owner, repo, ct);
             if (candidate is null)
             {
-                return new UpdateCheckResult(false, CurrentVersion, null, $"Ya tienes la última versión ({CurrentVersion}).");
+                _pendingCandidate = null;
+                PendingUpdateResult = new UpdateCheckResult(false, CurrentVersion, null, $"Ya tienes la última versión ({CurrentVersion}).");
+                return PendingUpdateResult;
             }
 
-            await DownloadAndApplyUpdateAsync(candidate, ct);
-            return new UpdateCheckResult(true, CurrentVersion, candidate.VersionString, $"Actualizando desde GitHub a {candidate.VersionString}...");
+            _pendingCandidate = candidate;
+            PendingUpdateResult = new UpdateCheckResult(true, CurrentVersion, candidate.VersionString, $"Encontramos una actualización (v{candidate.VersionString}). ¿Deseas actualizar ahora?");
+            return PendingUpdateResult;
         }
         finally
         {
             Interlocked.Exchange(ref _isChecking, 0);
         }
+    }
+
+    public async Task<UpdateCheckResult> ApplyPendingUpdateAsync(string? repoUrl, CancellationToken ct = default)
+    {
+        var candidate = _pendingCandidate;
+        if (candidate is null)
+        {
+            var check = await CheckForUpdateAsync(repoUrl, ct);
+            if (!check.UpdateFound || _pendingCandidate is null)
+            {
+                return check;
+            }
+            candidate = _pendingCandidate;
+        }
+
+        await DownloadAndApplyUpdateAsync(candidate, ct);
+        return new UpdateCheckResult(true, CurrentVersion, candidate.VersionString, $"Actualizando desde GitHub a v{candidate.VersionString}...");
+    }
+
+    public async Task<UpdateCheckResult> CheckAndApplyAsync(string? repoUrl, CancellationToken ct = default)
+    {
+        var check = await CheckForUpdateAsync(repoUrl, ct);
+        if (!check.UpdateFound) return check;
+        return await ApplyPendingUpdateAsync(repoUrl, ct);
     }
 
     private static string ResolveEffectiveRepoUrl(string? configuredUrl)

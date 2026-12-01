@@ -2,8 +2,9 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>AnimeW — Plataforma de Streaming</title>
+  <link rel="icon" type="image/png" href="/assets/animew-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Chakra+Petch:wght@700&family=Cinzel:wght@800&family=Outfit:wght@400;600;800&family=Russo+One&display=swap" rel="stylesheet" />
@@ -13,70 +14,121 @@
   <div class="app-shell">
     <!-- Barra lateral vertical estilo Stremio (Board / Series / Biblioteca / Opciones) -->
     <aside class="stremio-rail">
+      <button type="button" id="sidebarCollapseBtn" class="rail-collapse-btn" aria-label="Ocultar barra lateral" title="Ocultar barra lateral">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <nav class="rail-nav">
         <button type="button" class="rail-btn active" data-nav="board" title="Inicio y Subidas Recientes">
           <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-6h5v6"/></svg>
+            <!-- Minimalist 4-tile bento grid (Explorar / Inicio) -->
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <rect x="3.5" y="3.5" width="7.2" height="7.2" rx="2.2" fill="currentColor" stroke="none"/>
+              <rect x="13.3" y="3.5" width="7.2" height="7.2" rx="3.6" fill="currentColor" stroke="none" opacity="0.55"/>
+              <rect x="3.5" y="13.3" width="7.2" height="7.2" rx="2.2" fill="currentColor" stroke="none" opacity="0.55"/>
+              <rect x="13.3" y="13.3" width="7.2" height="7.2" rx="2.2" fill="currentColor" stroke="none"/>
+            </svg>
           </span>
           <span class="rail-label">Inicio</span>
         </button>
         <button type="button" class="rail-btn" data-nav="library" title="Mi Biblioteca Guardada">
           <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24"><path d="M12 20.5s-7-4.5-9-9.2C1.4 7.5 4.2 4 7.8 4c2 0 3.5 1.1 4.2 2.4C12.7 5.1 14.2 4 16.2 4c3.6 0 6.4 3.5 4.8 7.3-2 4.7-9 9.2-9 9.2z"/></svg>
+            <!-- Minimalist solid bookmark ribbon -->
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <path d="M6.5 4.8A2.3 2.3 0 0 1 8.8 2.5h6.4a2.3 2.3 0 0 1 2.3 2.3v16.1a.9.9 0 0 1-1.45.72L12 18.4l-4.05 3.22A.9.9 0 0 1 6.5 20.9V4.8z" fill="currentColor" stroke="none"/>
+            </svg>
           </span>
           <span class="rail-label">Biblioteca</span>
         </button>
         <button type="button" class="rail-btn" data-nav="downloads" title="Capítulos Descargados (Offline)">
           <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M4 19h16"/></svg>
+            <!-- Minimalist circle + arrow -->
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9.2" fill="currentColor" opacity="0.16" stroke="none"/>
+              <path d="M12 7.2v6.6m0 0-2.8-2.8m2.8 2.8 2.8-2.8M8.2 16.8h7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </svg>
           </span>
           <span class="rail-label">Descargas</span>
         </button>
         <button type="button" class="rail-btn" data-nav="schedule" title="Calendario de Estrenos Semanales">
           <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <!-- Minimalist airing clock/pulse -->
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9.2" stroke="currentColor" stroke-width="1.9" fill="none" opacity="0.85"/>
+              <path d="M12 7.5v4.8l3.2 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </svg>
           </span>
-          <span class="rail-label">Calendario</span>
+          <span class="rail-label">Estrenos</span>
         </button>
         <button type="button" class="rail-btn" data-nav="nsfw" title="Contenido +18">
           <span class="rail-icon">
-            <span style="font-size: 12px; font-weight: 800; color: #f47521; letter-spacing: -0.5px;">+18</span>
+            <span class="nsfw-pill-glyph">18+</span>
           </span>
-          <span class="rail-label">Contenido +18</span>
+          <span class="rail-label">Adulto</span>
+        </button>
+        <button type="button" class="rail-btn" data-nav="az" title="Catálogo Alfabético Completo (A-Z)">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <path d="M4 17l3.5-10L11 17M5.2 14h4.6M14 7h6l-6 10h6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </svg>
+          </span>
+          <span class="rail-label">A-Z</span>
+        </button>
+        <button type="button" class="rail-btn" data-nav="watchparty" title="Watch Party (Reproducción Sincronizada)">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <circle cx="9" cy="8.5" r="3" stroke="currentColor" stroke-width="1.9" fill="none"/>
+              <path d="M3.5 18.5c0-2.8 2.4-4.5 5.5-4.5s5.5 1.7 5.5 4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/>
+              <circle cx="17" cy="9.5" r="2.2" stroke="currentColor" stroke-width="1.8" fill="none"/>
+              <path d="M15.8 14.5c2.2.3 4.2 1.7 4.2 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+            </svg>
+          </span>
+          <span class="rail-label">Party</span>
         </button>
       </nav>
 
       <div class="rail-bottom">
-        <button type="button" id="openSettingsBtn" class="rail-btn" title="Opciones, Fuente Web y Motor Stremio">
+        <button type="button" id="openSettingsBtn" class="rail-btn" title="Opciones, Fuente Web y Motor">
           <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <!-- Minimalist 3-slider equalizer (replaces clunky gear) -->
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <path d="M4.5 7h15M4.5 12h15M4.5 17h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"/>
+              <circle cx="9" cy="7" r="2.2" fill="currentColor" stroke="none"/>
+              <circle cx="15.5" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+              <circle cx="10.5" cy="17" r="2.2" fill="currentColor" stroke="none"/>
+            </svg>
           </span>
-          <span class="rail-label">Opciones</span>
+          <span class="rail-label">Ajustes</span>
         </button>
-        <div id="appVersionBadge" class="rail-version">Version 1.4</div>
+        <div id="appVersionBadge" class="rail-version">Version 1.9.1</div>
       </div>
     </aside>
+
+    <!-- Zona hover izquierda para mostrar la flechita cuando la barra está oculta -->
+    <div id="railRevealZone" class="rail-reveal-zone">
+      <button type="button" id="sidebarExpandBtn" class="rail-reveal-arrow" aria-label="Mostrar barra lateral" title="Mostrar barra lateral">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <polyline points="9 6 15 12 9 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+    </div>
 
     <!-- Área principal derecha -->
     <div class="workspace-area">
       <!-- Cabecera superior con Cápsula de Búsqueda Neo-Glass -->
       <header class="topbar">
         <div class="topbar-left">
-          <div class="brand-stack" id="recentHomeBtn" title="AnimeW · Inicio">
-            <svg class="brand-emblem" viewBox="0 0 100 100" aria-hidden="true">
-              <path d="M22,22 A38,38 0 1,1 78,78" fill="none" stroke="#f47521" stroke-width="6.5" stroke-linecap="round"/>
-              <polygon points="11,24 24,24 34,63 45,34 55,34 66,63 76,24 89,24 73,82 60,82 50,54 40,82 27,82" fill="#f8fafc" stroke="#111216" stroke-width="3" stroke-linejoin="round"/>
-              <polygon points="42,14 64,28 42,42" fill="#ff9f43" stroke="#111216" stroke-width="2.5" stroke-linejoin="round"/>
-            </svg>
-            <div class="brand-name-cool">ANIME<span>W</span></div>
-          </div>
+          <button type="button" class="brand-stack" id="recentHomeBtn" title="AnimeW · Inicio y Actualizar">
+            <img src="/assets/animew-logo.png" alt="AnimeW" class="brand-logo-img" />
+          </button>
         </div>
 
         <div class="search-center-stage">
           <form id="searchForm" class="aurora-search-capsule" autocomplete="off">
-            <span class="capsule-icon">
+            <button type="button" id="searchToggleBtn" class="capsule-icon" aria-label="Abrir buscador" title="Buscar anime">
               <svg class="glow-icon-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/></svg>
-            </span>
+            </button>
 
             <div class="capsule-field">
               <div id="searchTypoMirror" class="search-typo-mirror" aria-hidden="true"></div>
@@ -94,13 +146,6 @@
           </form>
 
           <div id="searchSuggestMenu" class="suggest-dropdown hidden"></div>
-        </div>
-
-        <div class="topbar-right">
-          <button type="button" id="refreshBtn" class="btn btn-ghost btn-sm" title="Actualizar catálogo">
-            <svg class="glow-icon-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-            Actualizar
-          </button>
         </div>
       </header>
 
@@ -137,10 +182,14 @@
           </div>
         </section>
 
-        <!-- Estado cargando con tipografía del anime llenándose -->
+        <!-- Estado cargando con logo de AnimeW llenándose a color -->
         <section id="loadingState" class="loading-state hidden">
-          <div id="loadingTitleFill" class="loading-typo-fill" data-text="RECIENTES">RECIENTES</div>
-          <p id="loadingText">Obteniendo capítulos y carátulas oficiales...</p>
+          <div id="loadingLogoLoader" class="loading-logo-loader">
+            <img src="/assets/animew-logo.png" alt="" class="loading-logo-base loading-logo-img" aria-hidden="true" />
+            <img src="/assets/animew-logo.png" alt="AnimeW" class="loading-logo-fill loading-logo-img" />
+          </div>
+          <div id="loadingTitleFill" class="loading-typo-fill hidden" data-text="RECIENTES">RECIENTES</div>
+          <p id="loadingText">Estrenos recientes</p>
         </section>
 
         <!-- Vista Mi Biblioteca (Stremio Library) -->
@@ -149,6 +198,13 @@
             <div class="toolbar-left">
               <h2>♥ Mi Biblioteca</h2>
               <span id="libraryCountBadge" class="count-badge">0 animes</span>
+            </div>
+            <div id="libraryStatusTabs" class="theme-presets-row" style="margin-top: 0;">
+              <button type="button" class="theme-preset-btn active" data-lib-tab="all">Todos</button>
+              <button type="button" class="theme-preset-btn" data-lib-tab="watching">▶ Viendo</button>
+              <button type="button" class="theme-preset-btn" data-lib-tab="plan">⏳ Pendientes</button>
+              <button type="button" class="theme-preset-btn" data-lib-tab="completed">✓ Completados</button>
+              <button type="button" class="theme-preset-btn" data-lib-tab="favorite">★ Favoritos</button>
             </div>
           </div>
           <div id="libraryGrid" class="poster-wall-grid"></div>
@@ -177,6 +233,62 @@
           <div id="scheduleGrid" class="poster-wall-grid"></div>
         </section>
 
+        <!-- Vista Catálogo Alfabético (A-Z) -->
+        <section id="azSection" class="catalog-section hidden">
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2>🔤 Catálogo Alfabético</h2>
+              <span id="azCountBadge" class="count-badge">0 animes</span>
+            </div>
+            <div class="toolbar-right">
+              <input id="azFilterInput" type="text" class="settings-input" placeholder="Filtrar título..." style="width: 200px; padding: 6px 10px;" />
+            </div>
+          </div>
+          <div id="azLetterBar" class="az-letter-bar"></div>
+          <div id="azGrid" class="poster-wall-grid"></div>
+        </section>
+
+        <!-- Vista Listas Personalizadas (Playlists) -->
+        <section id="playlistsSection" class="catalog-section hidden">
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2>📂 Listas Personalizadas</h2>
+              <span id="playlistsCountBadge" class="count-badge">0 listas</span>
+            </div>
+            <div class="toolbar-right" style="gap: 8px;">
+              <input id="newPlaylistNameInput" type="text" class="settings-input" placeholder="Ej. Para ver el finde" style="width: 210px; padding: 6px 10px;" />
+              <button type="button" id="createPlaylistBtn" class="btn btn-primary btn-sm">+ Crear Lista</button>
+            </div>
+          </div>
+          <div id="playlistTabsBar" class="theme-presets-row" style="margin-bottom: 14px;"></div>
+          <div id="playlistsGrid" class="poster-wall-grid"></div>
+        </section>
+
+        <!-- Vista Watch Party -->
+        <section id="watchpartySection" class="catalog-section hidden">
+          <div class="catalog-toolbar">
+            <div class="toolbar-left">
+              <h2>👥 Watch Party · Reproducción Sincronizada</h2>
+              <span id="wpStatusBadge" class="count-badge">Desconectado</span>
+            </div>
+          </div>
+          <div class="settings-card" style="max-width: 680px; margin: 12px auto;">
+            <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+              Crea o únete a una sala por WebSocket en tu red local (o túnel) para ver episodios sincronizados con chat en vivo en el Modo Cine Web.
+            </p>
+            <div class="settings-row" style="margin-bottom: 10px;">
+              <input id="wpUserNameInput" type="text" class="settings-input" placeholder="Tu apodo (ej. Nier)" />
+              <input id="wpRoomCodeInput" type="text" class="settings-input" placeholder="Código de sala (ej. AW-1234)" />
+            </div>
+            <div class="settings-row">
+              <button type="button" id="wpCreateRoomBtn" class="btn btn-primary">Crear Sala Nueva</button>
+              <button type="button" id="wpJoinRoomBtn" class="btn btn-secondary">Unirse a Sala</button>
+              <button type="button" id="wpOpenCinemaBtn" class="btn btn-cr-play">🎬 Abrir Modo Cine Web</button>
+            </div>
+            <div id="wpPeersInfo" style="margin-top: 12px; font-size: 12.5px; color: var(--text-muted);"></div>
+          </div>
+        </section>
+
         <!-- Vista Principal Catálogo / Board -->
         <section id="catalogSection" class="catalog-section hidden">
           <!-- Fila "Continuar Viendo" estilo Stremio Board -->
@@ -200,6 +312,7 @@
             </div>
 
             <div class="toolbar-right">
+              <select id="homeSourceSelect" class="sort-select" title="Fuente mostrada en Inicio"></select>
               <select id="genreSelect" class="sort-select" title="Buscar por género en todas las webs">
                 <option value="">🎭 Todos los géneros</option>
                 <option value="accion">Acción</option>
@@ -246,6 +359,9 @@
                 <option value="yaoi">Yaoi</option>
                 <option value="yuri">Yuri</option>
               </select>
+              <button type="button" id="surpriseMeBtn" class="btn btn-secondary btn-sm" title="Elegir un anime al azar">
+                🎲 ¡Sorpréndeme!
+              </button>
             </div>
           </div>
 
@@ -281,6 +397,13 @@
           <button type="button" id="toggleLibraryBtn" class="btn btn-secondary" style="width: 100%; margin-top: 10px;">
             + Añadir a Mi Biblioteca
           </button>
+
+          <div id="metaLibraryStatusGroup" class="theme-presets-row hidden" style="margin-top: 8px; justify-content: center;">
+            <button type="button" class="theme-preset-btn" data-meta-status="watching">▶ Viendo</button>
+            <button type="button" class="theme-preset-btn" data-meta-status="plan">⏳ Pendiente</button>
+            <button type="button" class="theme-preset-btn" data-meta-status="completed">✓ Completado</button>
+            <button type="button" class="theme-preset-btn" data-meta-status="favorite">★ Favorito</button>
+          </div>
         </div>
 
         <!-- Columna derecha: Selector de Episodios + StreamsList estilo Stremio/Torrentio -->
@@ -312,12 +435,12 @@
       </div>
 
       <form id="settingsSourceForm" class="settings-section">
-        <label class="field-label" for="settingsUrlInput">Dirección Web (HTML) o Feed RSS activa</label>
+        <label class="field-label" for="settingsUrlInput">Dirección Web (HTML), Feed RSS o ID/Canal de Telegram</label>
         <input
           id="settingsUrlInput"
           type="text"
           class="settings-input"
-          placeholder="https://..."
+          placeholder="https://... o ID de Telegram (ej. 2604940542)"
           spellcheck="false"
           required
         />
@@ -338,37 +461,47 @@
       <div class="settings-section">
         <div class="section-subtitle">Fuentes guardadas</div>
         <div id="savedSourcesList" class="settings-sources-list"></div>
-        <button type="button" id="loadSampleBtn" class="btn btn-ghost btn-sm" style="margin-top: 6px;">
-          Cargar feed abierto de prueba (PeerTube CC)
-        </button>
       </div>
 
-      <!-- Ajustes de Streaming inspirados en server-settings.json de Stremio -->
-      <form id="engineSettingsForm" class="settings-section magnet-box">
-        <div class="section-subtitle">⚡ Motor de Streaming (Inspirado en Stremio)</div>
+      <!-- Carpeta personalizada de descargas offline -->
+      <form id="downloadsDirForm" class="settings-section magnet-box">
+        <div class="section-subtitle">📁 Carpeta de descargas offline</div>
         <div class="settings-row">
-          <div style="flex: 1;">
-            <label class="mini-label" for="torrentProfileSelect">Perfil de conexiones BitTorrent</label>
-            <select id="torrentProfileSelect" class="settings-input">
-              <option value="ultra-fast">⚡ Ultra Rápido (220 peers/torrent · Recomendado)</option>
-              <option value="fast">🚀 Rápido (130 peers/torrent)</option>
-              <option value="default">🛡 Equilibrado (70 peers/torrent)</option>
-            </select>
-          </div>
-          <div style="width: 175px;">
-            <label class="mini-label" for="cacheSizeSelect">Límite Caché Disco</label>
-            <select id="cacheSizeSelect" class="settings-input">
-              <option value="2">2 GB</option>
-              <option value="6">6 GB (Recomendado)</option>
-              <option value="12">12 GB</option>
-              <option value="25">25 GB</option>
-            </select>
-          </div>
-          <button type="submit" class="btn btn-secondary" style="align-self: flex-end;">
-            Aplicar
-          </button>
+          <input
+            id="downloadsDirInput"
+            type="text"
+            class="settings-input"
+            placeholder="Carpeta por defecto (data/downloads)"
+            spellcheck="false"
+          />
+          <button type="button" id="pickDownloadsDirBtn" class="btn btn-secondary" style="flex: 0 0 auto;">Examinar...</button>
+          <button type="submit" class="btn btn-primary" style="flex: 0 0 auto;">Guardar</button>
         </div>
+        <div id="downloadsDirStatusText" style="font-size: 12px; color: var(--text-muted); margin-top: 6px;"></div>
       </form>
+
+      <!-- Cuenta de Telegram (MTProto para grupos por ID o privados) -->
+      <div id="telegramSettingsSection" class="settings-section magnet-box">
+        <div class="section-subtitle">✈️ Telegram (Grupos por ID / Canales)</div>
+        <div id="telegramStatusBadge" style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
+          Desconectado · Obtén tu API ID y API Hash en my.telegram.org
+        </div>
+        <form id="telegramLoginForm" style="display: flex; flex-direction: column; gap: 8px;">
+          <div class="settings-row">
+            <input id="tgApiIdInput" type="number" class="settings-input" placeholder="API ID (ej. 1234567)" />
+            <input id="tgApiHashInput" type="password" class="settings-input" placeholder="API Hash" spellcheck="false" />
+          </div>
+          <div class="settings-row">
+            <input id="tgPhoneInput" type="text" class="settings-input" placeholder="Teléfono con código (ej. +584121234567)" spellcheck="false" />
+            <button type="submit" id="tgConnectBtn" class="btn btn-primary" style="flex: 0 0 auto;">Conectar</button>
+            <button type="button" id="tgLogoutBtn" class="btn btn-secondary hidden" style="flex: 0 0 auto;">Cerrar sesión</button>
+          </div>
+        </form>
+        <form id="telegramVerifyForm" class="settings-row hidden" style="margin-top: 8px;">
+          <input id="tgVerifyInput" type="text" class="settings-input" placeholder="Código de Telegram o contraseña 2FA" spellcheck="false" />
+          <button type="submit" class="btn btn-primary" style="flex: 0 0 auto;">Verificar</button>
+        </form>
+      </div>
 
       <form id="autoUpdateForm" class="settings-section magnet-box">
         <div class="section-subtitle">Actualizaciones automáticas</div>
@@ -390,21 +523,83 @@
         <div id="updateStatusText" style="font-size: 12px; color: var(--text-muted); margin-top: 6px;"></div>
       </form>
 
-      <form id="directMagnetForm" class="settings-section magnet-box">
-        <label class="field-label" for="directMagnetInput">Reproducción rápida de enlace Magnet suelto</label>
-        <div class="settings-row">
-          <input
-            id="directMagnetInput"
-            type="text"
-            class="settings-input"
-            placeholder="magnet:?xt=urn:btih:..."
-            spellcheck="false"
-          />
-          <button type="submit" class="btn btn-secondary">
-            ▶ Reproducir
-          </button>
+      <!-- Personalización de Tema y Colores -->
+      <div id="themeSettingsSection" class="settings-section magnet-box">
+        <div class="section-subtitle" style="display: flex; align-items: center; justify-content: space-between;">
+          <span>🎨 Tema y Colores de la App</span>
+          <button type="button" id="resetThemeBtn" class="btn btn-ghost btn-sm" style="padding: 4px 10px; font-size: 11.5px;">Restablecer</button>
         </div>
-      </form>
+
+        <div id="themePresetRow" class="theme-presets-row">
+          <button type="button" class="theme-preset-btn" data-preset="crunchy">🧡 Naranja Clásico</button>
+          <button type="button" class="theme-preset-btn" data-preset="cyber">💠 Neón Cyber</button>
+          <button type="button" class="theme-preset-btn" data-preset="emerald">💚 Esmeralda</button>
+          <button type="button" class="theme-preset-btn" data-preset="purple">💜 Púrpura</button>
+          <button type="button" class="theme-preset-btn" data-preset="crimson">❤ Carmesí</button>
+        </div>
+
+        <div class="theme-color-grid">
+          <label class="theme-color-item">
+            <span>Principal</span>
+            <input id="themePrimaryInput" type="color" value="#f47521" />
+          </label>
+          <label class="theme-color-item">
+            <span>Acento / Brillo</span>
+            <input id="themeAccentInput" type="color" value="#ff9f43" />
+          </label>
+          <label class="theme-color-item">
+            <span>Fondo</span>
+            <input id="themeBgInput" type="color" value="#000000" />
+          </label>
+          <label class="theme-color-item">
+            <span>Tarjetas</span>
+            <input id="themeSurfaceInput" type="color" value="#141519" />
+          </label>
+          <label class="theme-color-item">
+            <span>Texto</span>
+            <input id="themeTextInput" type="color" value="#ffffff" />
+          </label>
+        </div>
+
+        <div class="section-subtitle" style="margin-top: 14px;">Densidad de tarjetas</div>
+        <div id="cardDensityRow" class="theme-presets-row">
+          <button type="button" class="theme-preset-btn" data-density="compact">Compacto</button>
+          <button type="button" class="theme-preset-btn active" data-density="normal">Normal</button>
+          <button type="button" class="theme-preset-btn" data-density="large">Grande</button>
+        </div>
+      </div>
+
+      <div class="settings-section magnet-box">
+        <div class="section-subtitle">🎬 Mejoras del Reproductor & Caché</div>
+        <div class="enhancements-grid">
+          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input id="enhAnime4kToggle" type="checkbox" />
+            <span>Anime4K WebGL (Upscaling en Modo Cine Web)</span>
+          </label>
+          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input id="enhNormalizerToggle" type="checkbox" />
+            <span>Normalizador de Audio (Web Audio)</span>
+          </label>
+          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input id="enhNightModeToggle" type="checkbox" />
+            <span>Modo Noche (Suavizar explosiones)</span>
+          </label>
+          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input id="enhAmbilightToggle" type="checkbox" checked />
+            <span>Modo Ambilight (Resplandor dinámico)</span>
+          </label>
+          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input id="enhPreloadNextToggle" type="checkbox" checked />
+            <span>Pre-cargar siguiente episodio (~2 min antes)</span>
+          </label>
+        </div>
+        <div class="settings-row" style="margin-top: 10px; align-items: center;">
+          <label style="font-size: 12.5px; color: var(--text-muted);">Auto-limpiar descargas vistas tras (días, 0=off):</label>
+          <input id="autoCleanDaysInput" type="number" min="0" max="365" value="0" class="settings-input" style="width: 80px;" />
+          <button type="button" id="saveAutoCleanBtn" class="btn btn-secondary btn-sm">Guardar</button>
+          <button type="button" id="runAutoCleanNowBtn" class="btn btn-ghost btn-sm">Limpiar ahora</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -449,6 +644,102 @@
     </div>
   </div>
 
+  <!-- Modal de Actualización Disponible (GitHub) -->
+  <div id="updatePromptModal" class="modal-backdrop hidden">
+    <div class="settings-card" style="max-width: 460px;">
+      <div class="settings-header">
+        <div>
+          <h2>🚀 ¡Encontramos una actualización!</h2>
+          <p id="updatePromptText">Hay una nueva versión disponible en GitHub. ¿Deseas actualizar ahora?</p>
+        </div>
+      </div>
+      <div id="updatePromptStatus" style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 14px;"></div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px;">
+        <button type="button" id="dismissUpdateBtn" class="btn btn-ghost">Más tarde</button>
+        <button type="button" id="confirmUpdateNowBtn" class="btn btn-primary">Actualizar ahora</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Selector Aleatorio ("¿Qué veo hoy?") -->
+  <div id="randomPickerModal" class="modal-backdrop hidden">
+    <div class="settings-card" style="max-width: 480px;">
+      <div class="settings-header">
+        <div>
+          <h2>🎲 ¿Qué veo hoy?</h2>
+          <p>Filtra y deja que AnimeW elija tu próximo anime.</p>
+        </div>
+        <button type="button" id="closeRandomPickerBtn" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="settings-section">
+        <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+          <input id="rndOnlyPlanToggle" type="checkbox" />
+          <span>Solo animes en "Pendiente" de Mi Biblioteca</span>
+        </label>
+        <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
+          <input id="rndShortOnlyToggle" type="checkbox" />
+          <span>Máximo 12 episodios (cortos)</span>
+        </label>
+        <div class="settings-row" style="margin-top: 10px;">
+          <select id="rndGenreSelect" class="sort-select" style="flex: 1;">
+            <option value="">Cualquier género</option>
+            <option value="Action">Acción</option>
+            <option value="Comedy">Comedia</option>
+            <option value="Fantasy">Fantasía</option>
+            <option value="Romance">Romance</option>
+            <option value="Sci-Fi">Ciencia Ficción</option>
+            <option value="Drama">Drama</option>
+            <option value="Mystery">Misterio</option>
+          </select>
+          <button type="button" id="spinRandomBtn" class="btn btn-primary">🎲 Girar Ruleta</button>
+        </div>
+        <div id="rndResultBox" class="hidden" style="margin-top: 14px; text-align: center;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modo Cine Web (Anime4K WebGL + Web Audio + Ambilight + Seek Preview + Watch Party Chat) -->
+  <div id="webCinemaModal" class="web-cinema-backdrop hidden">
+    <canvas id="ambilightCanvas" class="ambilight-canvas"></canvas>
+    <div class="web-cinema-stage">
+      <div class="web-cinema-topbar">
+        <div id="webCinemaTitle" class="web-cinema-title">AnimeW · Modo Cine</div>
+        <div class="web-cinema-toggles">
+          <button type="button" id="cinemaAnime4kBtn" class="btn btn-ghost btn-sm">✨ Anime4K</button>
+          <button type="button" id="cinemaNormalizerBtn" class="btn btn-ghost btn-sm">🔊 Normalizar</button>
+          <button type="button" id="cinemaNightBtn" class="btn btn-ghost btn-sm">🌙 Noche</button>
+          <button type="button" id="cinemaAmbilightBtn" class="btn btn-ghost btn-sm">🌈 Ambilight</button>
+          <button type="button" id="cinemaPartyToggleBtn" class="btn btn-ghost btn-sm">💬 Party</button>
+          <button type="button" id="closeWebCinemaBtn" class="btn btn-secondary btn-sm">✕ Salir</button>
+        </div>
+      </div>
+      <div class="web-cinema-video-wrap">
+        <video id="webCinemaVideo" crossorigin="anonymous" playsinline></video>
+        <canvas id="anime4kCanvas" class="anime4k-canvas hidden"></canvas>
+        <div id="webCinemaPartyOverlay" class="wp-chat-overlay hidden">
+          <div id="wpChatMessages" class="wp-chat-messages"></div>
+          <form id="wpChatForm" class="wp-chat-form">
+            <input id="wpChatInput" type="text" placeholder="Mensaje a la sala..." autocomplete="off" />
+            <button type="submit" class="btn btn-primary btn-sm">Enviar</button>
+          </form>
+        </div>
+      </div>
+      <div class="web-cinema-controls">
+        <button type="button" id="cinemaPlayPauseBtn" class="btn btn-primary btn-sm">▶</button>
+        <span id="cinemaTimeLabel" class="cinema-time">00:00 / 00:00</span>
+        <div id="cinemaSeekWrap" class="cinema-seek-wrap">
+          <div id="cinemaSeekPreview" class="cinema-seek-preview hidden">
+            <div id="cinemaPreviewThumb" class="cinema-preview-thumb"></div>
+            <span id="cinemaPreviewTime">00:00</span>
+          </div>
+          <input id="cinemaSeekBar" type="range" min="0" max="1000" value="0" class="cinema-seek-bar" />
+        </div>
+        <button type="button" id="cinemaFullscreenBtn" class="btn btn-ghost btn-sm">⛶</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
+  <script src="/enhancements.js"></script>
 </body>
 </html>

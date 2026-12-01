@@ -47,6 +47,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private readonly AnimeFlvService _animeFlv;
     private readonly TioAnimeService _tioAnime;
     private readonly BiblioKudoService _biblioKudo;
+    private readonly JkAnimeService _jkAnime;
+    private readonly MonosChinosService _monosChinos;
+    private readonly ModularScraperService? _modularScrapers;
     private readonly SemaphoreSlim _preloadLock = new(1, 1);
     private string? _preloadedWebUrl;
     private AnimeFlvService.ResolvedWebStream? _preloadedWebStream;
@@ -81,13 +84,16 @@ public sealed class TorrentStreamService : IAsyncDisposable
     public event Action<string, string, string?>? DirectStreamReady;
     public event Action<string>? SessionFailed;
 
-    public TorrentStreamService(SourceStoreService store, HttpClient http)
+    public TorrentStreamService(SourceStoreService store, HttpClient http, ModularScraperService? modularScrapers = null)
     {
         _store = store;
         _http = http;
+        _modularScrapers = modularScrapers;
         _animeFlv = new AnimeFlvService(http);
         _tioAnime = new TioAnimeService(http, _animeFlv);
         _biblioKudo = new BiblioKudoService(http, _animeFlv);
+        _jkAnime = new JkAnimeService(http, _animeFlv);
+        _monosChinos = new MonosChinosService(http, _animeFlv);
 
         // Parámetros inspirados en server-settings.json (btProfile: "ultra-fast" de Stremio):
         // StaleRequestTimeout reducido de 40s a 9s (inspirado en btRequestTimeout de Stremio) para evitar
@@ -182,26 +188,34 @@ public sealed class TorrentStreamService : IAsyncDisposable
         // Carpeta determinista estilo stremio-cache: permite reanudar instantáneamente sin redescargar piezas
         var stableKey = ComputeStableKey(torrentUrl ?? webPageUrl ?? directUrl, magnetUri);
 
-        SessionStarting?.Invoke(new SessionVisualMetadata
+        var nextQueue = request.NextEpisodes ?? [];
+        var firstNext = nextQueue.FirstOrDefault();
+
+        if (!request.DownloadOnly)
         {
-            HistoryKey = stableKey,
-            EpisodeTitle = displayTitle,
-            AnimeTitle = cleanAnime,
-            EpisodeTag = request.EpisodeTag ?? AnimeArtworkService.ExtractEpisodeTag(displayTitle),
-            CoverImageUrl = request.CoverImageUrl,
-            BannerImageUrl = request.BannerImageUrl,
-            AccentColor = string.IsNullOrWhiteSpace(request.AccentColor) ? "#6366F1" : request.AccentColor!,
-            TorrentUrl = torrentUrl,
-            MagnetUri = magnetUri,
-            WebStreamPageUrl = webPageUrl,
-            DirectStreamUrl = directUrl,
-            ResumePositionMs = request.ResumePositionMs,
-            NextEpisodeTorrentUrl = request.NextEpisodeTorrentUrl,
-            NextEpisodeMagnetUri = request.NextEpisodeMagnetUri,
-            NextEpisodeWebStreamPageUrl = request.NextEpisodeWebStreamPageUrl,
-            NextEpisodeTitle = request.NextEpisodeTitle,
-            NextEpisodeTag = request.NextEpisodeTag
-        });
+            SessionStarting?.Invoke(new SessionVisualMetadata
+            {
+                HistoryKey = stableKey,
+                EpisodeTitle = displayTitle,
+                AnimeTitle = cleanAnime,
+                EpisodeTag = request.EpisodeTag ?? AnimeArtworkService.ExtractEpisodeTag(displayTitle),
+                CoverImageUrl = request.CoverImageUrl,
+                BannerImageUrl = request.BannerImageUrl,
+                AccentColor = string.IsNullOrWhiteSpace(request.AccentColor) ? "#6366F1" : request.AccentColor!,
+                TorrentUrl = torrentUrl,
+                MagnetUri = magnetUri,
+                WebStreamPageUrl = webPageUrl,
+                DirectStreamUrl = directUrl,
+                ResumePositionMs = request.ResumePositionMs,
+                NextEpisodeTorrentUrl = request.NextEpisodeTorrentUrl ?? firstNext?.TorrentUrl,
+                NextEpisodeMagnetUri = request.NextEpisodeMagnetUri ?? firstNext?.MagnetUri,
+                NextEpisodeWebStreamPageUrl = request.NextEpisodeWebStreamPageUrl ?? firstNext?.WebStreamPageUrl,
+                NextEpisodeDirectStreamUrl = request.NextEpisodeDirectStreamUrl ?? firstNext?.DirectStreamUrl,
+                NextEpisodeTitle = request.NextEpisodeTitle ?? firstNext?.Title,
+                NextEpisodeTag = request.NextEpisodeTag ?? firstNext?.EpisodeTag,
+                NextEpisodes = nextQueue
+            });
+        }
 
         if (isWebStream)
         {
@@ -260,7 +274,18 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 var playbackUrl = _localServerPort > 0
                     ? $"http://127.0.0.1:{_localServerPort}/api/proxy-stream/{_sessionId}"
                     : resolvedUrl;
-                DirectStreamReady?.Invoke(playbackUrl, $"{displayTitle} · {serverName}", referer);
+                if (request.DownloadOnly)
+                {
+                    _keepAsDownload = true;
+                    if (Interlocked.Exchange(ref _directDownloadStarted, 1) == 0)
+                    {
+                        _ = DownloadDirectStreamToDiskAsync(_directStreamUrl, _directStreamReferer, _sessionTitle);
+                    }
+                }
+                else
+                {
+                    DirectStreamReady?.Invoke(playbackUrl, $"{displayTitle} · {serverName}", referer);
+                }
                 return BuildStatusSnapshot();
             }
             catch (Exception ex)
@@ -433,11 +458,20 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private async Task<AnimeFlvService.ResolvedWebStream> ResolveWebPageInternalAsync(string webPageUrl, CancellationToken ct)
     {
         var hasWebUri = Uri.TryCreate(webPageUrl, UriKind.Absolute, out var webUri);
+        if (hasWebUri && _modularScrapers?.TryMatch(webUri!) is { } modularDef)
+        {
+            return await _modularScrapers.ResolveEpisodeStreamAsync(modularDef, webPageUrl, ct);
+        }
+
         return hasWebUri && TioAnimeService.IsTioAnimeUri(webUri!)
             ? await _tioAnime.ResolveEpisodeStreamAsync(webPageUrl, ct)
-            : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
-                ? await _biblioKudo.ResolveEpisodeStreamAsync(webPageUrl, ct)
-                : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl, ct);
+            : hasWebUri && JkAnimeService.IsJkAnimeUri(webUri!)
+                ? await _jkAnime.ResolveEpisodeStreamAsync(webPageUrl, ct)
+                : hasWebUri && MonosChinosService.IsMonosChinosUri(webUri!)
+                    ? await _monosChinos.ResolveEpisodeStreamAsync(webPageUrl, ct)
+                    : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
+                        ? await _biblioKudo.ResolveEpisodeStreamAsync(webPageUrl, ct)
+                        : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl, ct);
     }
 
     private static string ComputeStableKey(string? torrentUrl, string? magnetUri)

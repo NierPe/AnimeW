@@ -1,0 +1,873 @@
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web;
+using AnimeW.Models;
+using AnimeW.Services;
+
+namespace AnimeW.Server;
+
+public sealed partial class LocalApiServer
+{
+    private static readonly JsonSerializerOptions AndroidJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private TcpListener? _tcpListener;
+    private CancellationTokenSource? _listenerCts;
+    private Task? _listenerLoopTask;
+    private string _wwwrootPath = string.Empty;
+
+    public Task StartAsync(CancellationToken ct = default)
+    {
+        _wwwrootPath = ResolveWwwRootPath();
+
+        _tcpListener = new TcpListener(IPAddress.Loopback, 0);
+        _tcpListener.Start();
+        Port = ((IPEndPoint)_tcpListener.LocalEndpoint).Port;
+
+        _listenerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _listenerLoopTask = Task.Run(() => AcceptLoopAsync(_listenerCts.Token), _listenerCts.Token);
+
+        Streamer.SetServerPort(Port);
+        Telegram.SetServerPort(Port);
+        Streamer.WarmUpEngineInBackground();
+        return Task.CompletedTask;
+    }
+
+    private async Task StopAndroidListenerAsync()
+    {
+        try { _listenerCts?.Cancel(); } catch { }
+        try { _tcpListener?.Stop(); } catch { }
+        if (_listenerLoopTask is not null)
+        {
+            try { await _listenerLoopTask.ConfigureAwait(false); } catch { }
+        }
+        _listenerCts?.Dispose();
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _tcpListener is not null)
+        {
+            TcpClient? client = null;
+            try
+            {
+                client = await _tcpListener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (ct.IsCancellationRequested) break;
+                continue;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                using (client)
+                {
+                    try
+                    {
+                        client.NoDelay = true;
+                        await using var netStream = client.GetStream();
+                        await HandleTcpClientAsync(netStream, ct).ConfigureAwait(false);
+                        await netStream.FlushAsync(ct).ConfigureAwait(false);
+                        try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
+                    }
+                    catch
+                    {
+                        // Conexión abortada por el cliente (ej. seek de video o pestaña cerrada)
+                    }
+                }
+            }, ct);
+        }
+    }
+
+    private sealed class SimpleHttpRequest
+    {
+        public string Method { get; init; } = "GET";
+        public string Path { get; init; } = "/";
+        public Dictionary<string, string> Query { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> Headers { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public byte[] Body { get; init; } = [];
+    }
+
+    private static async Task<SimpleHttpRequest?> ReadHttpRequestAsync(Stream stream, CancellationToken ct)
+    {
+        var headerBuf = new List<byte>(2048);
+        var single = new byte[1];
+        var matched = 0;
+
+        while (headerBuf.Count < 65536)
+        {
+            var read = await stream.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (read == 0) return null;
+            var b = single[0];
+            headerBuf.Add(b);
+
+            if ((matched == 0 && b == '\r') ||
+                (matched == 1 && b == '\n') ||
+                (matched == 2 && b == '\r') ||
+                (matched == 3 && b == '\n'))
+            {
+                matched++;
+                if (matched == 4) break;
+            }
+            else
+            {
+                matched = b == '\r' ? 1 : 0;
+            }
+        }
+
+        if (matched < 4) return null;
+
+        var headerText = Encoding.ASCII.GetString(headerBuf.ToArray());
+        var lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0) return null;
+
+        var firstParts = lines[0].Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
+        if (firstParts.Length < 2) return null;
+
+        var method = firstParts[0].ToUpperInvariant();
+        var rawTarget = firstParts[1];
+        var qIdx = rawTarget.IndexOf('?');
+        var rawPath = qIdx >= 0 ? rawTarget[..qIdx] : rawTarget;
+        var rawQuery = qIdx >= 0 ? rawTarget[(qIdx + 1)..] : string.Empty;
+
+        var queryDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(rawQuery))
+        {
+            var parsedQs = HttpUtility.ParseQueryString(rawQuery);
+            foreach (var key in parsedQs.AllKeys)
+            {
+                if (!string.IsNullOrEmpty(key))
+                    queryDict[key] = parsedQs[key] ?? string.Empty;
+            }
+        }
+
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 1; i < lines.Length; i++)
+        {
+            var colon = lines[i].IndexOf(':');
+            if (colon > 0)
+            {
+                var k = lines[i][..colon].Trim();
+                var v = lines[i][(colon + 1)..].Trim();
+                headers[k] = v;
+            }
+        }
+
+        var bodyBytes = Array.Empty<byte>();
+        if (headers.TryGetValue("Transfer-Encoding", out var teStr) &&
+            teStr.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+        {
+            using var ms = new MemoryStream();
+            while (true)
+            {
+                var sizeLine = await ReadAsciiLineAsync(stream, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(sizeLine)) break;
+                var semi = sizeLine.IndexOf(';');
+                var hex = (semi >= 0 ? sizeLine[..semi] : sizeLine).Trim();
+                if (!int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkLen) || chunkLen <= 0)
+                {
+                    await ReadAsciiLineAsync(stream, ct).ConfigureAwait(false);
+                    break;
+                }
+                var chunk = new byte[chunkLen];
+                var off = 0;
+                while (off < chunkLen)
+                {
+                    var r = await stream.ReadAsync(chunk.AsMemory(off, chunkLen - off), ct).ConfigureAwait(false);
+                    if (r <= 0) break;
+                    off += r;
+                }
+                ms.Write(chunk, 0, off);
+                await ReadAsciiLineAsync(stream, ct).ConfigureAwait(false); // trailing CRLF
+            }
+            bodyBytes = ms.ToArray();
+        }
+        else if (headers.TryGetValue("Content-Length", out var clStr) &&
+            int.TryParse(clStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var contentLen) &&
+            contentLen > 0 && contentLen <= 10 * 1024 * 1024)
+        {
+            bodyBytes = new byte[contentLen];
+            var offset = 0;
+            while (offset < contentLen)
+            {
+                var r = await stream.ReadAsync(bodyBytes.AsMemory(offset, contentLen - offset), ct).ConfigureAwait(false);
+                if (r <= 0) break;
+                offset += r;
+            }
+        }
+
+        return new SimpleHttpRequest
+        {
+            Method = method,
+            Path = Uri.UnescapeDataString(rawPath),
+            Query = queryDict,
+            Headers = headers,
+            Body = bodyBytes
+        };
+    }
+
+    private static async Task<string?> ReadAsciiLineAsync(Stream stream, CancellationToken ct)
+    {
+        var buf = new List<byte>(64);
+        var single = new byte[1];
+        while (buf.Count < 4096)
+        {
+            var r = await stream.ReadAsync(single.AsMemory(0, 1), ct).ConfigureAwait(false);
+            if (r == 0) return buf.Count > 0 ? Encoding.ASCII.GetString(buf.ToArray()).TrimEnd('\r') : null;
+            if (single[0] == '\n') break;
+            buf.Add(single[0]);
+        }
+        return Encoding.ASCII.GetString(buf.ToArray()).TrimEnd('\r');
+    }
+
+    private static async Task WriteHttpHeadersAsync(
+        Stream stream,
+        int statusCode,
+        string contentType,
+        long? contentLength = null,
+        string? contentRange = null,
+        string? cacheControl = "no-store",
+        bool acceptRanges = false,
+        CancellationToken ct = default)
+    {
+        var reason = statusCode switch
+        {
+            200 => "OK",
+            206 => "Partial Content",
+            400 => "Bad Request",
+            404 => "Not Found",
+            416 => "Range Not Satisfiable",
+            503 => "Service Unavailable",
+            _ => "Server Error"
+        };
+
+        var sb = new StringBuilder(256);
+        sb.Append($"HTTP/1.1 {statusCode} {reason}\r\n");
+        if (!string.IsNullOrWhiteSpace(contentType))
+            sb.Append($"Content-Type: {contentType}\r\n");
+        if (contentLength.HasValue)
+            sb.Append($"Content-Length: {contentLength.Value}\r\n");
+        if (acceptRanges)
+            sb.Append("Accept-Ranges: bytes\r\n");
+        if (!string.IsNullOrWhiteSpace(contentRange))
+            sb.Append($"Content-Range: {contentRange}\r\n");
+        if (!string.IsNullOrWhiteSpace(cacheControl))
+            sb.Append($"Cache-Control: {cacheControl}\r\n");
+        sb.Append("Access-Control-Allow-Origin: *\r\n");
+        sb.Append("Connection: close\r\n\r\n");
+
+        var bytes = Encoding.ASCII.GetBytes(sb.ToString());
+        await stream.WriteAsync(bytes, ct).ConfigureAwait(false);
+    }
+
+    private static async Task WriteJsonAsync<T>(Stream stream, T data, int statusCode = 200, CancellationToken ct = default)
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(data, AndroidJsonOptions);
+        await WriteHttpHeadersAsync(stream, statusCode, "application/json; charset=utf-8", payload.Length, ct: ct).ConfigureAwait(false);
+        await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+    }
+
+    private static T? ParseJson<T>(SimpleHttpRequest req)
+    {
+        if (req.Body.Length == 0) return default;
+        return JsonSerializer.Deserialize<T>(req.Body, AndroidJsonOptions);
+    }
+
+    private async Task HandleTcpClientAsync(Stream outStream, CancellationToken ct)
+    {
+        var req = await ReadHttpRequestAsync(outStream, ct).ConfigureAwait(false);
+        if (req is null) return;
+
+        var path = req.Path;
+        var method = req.Method;
+
+        if (!path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+        {
+            await ServeStaticAsync(path, method == "HEAD", outStream, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (method == "GET" && (path == "/api/config" || path == "/api/config/export"))
+        {
+            await WriteJsonAsync(outStream, await Store.GetConfigAsync(), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/import")
+        {
+            var imported = ParseJson<AppConfig>(req);
+            if (imported is null)
+            {
+                await WriteJsonAsync(outStream, new { error = "Respaldo JSON inválido." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.ImportConfigAsync(imported), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/sources")
+        {
+            var body = ParseJson<AddSourceRequest>(req);
+            if (body is null || string.IsNullOrWhiteSpace(body.Url))
+            {
+                await WriteJsonAsync(outStream, new { error = "La URL es obligatoria." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.AddOrUpdateSourceAsync(body.Name, body.Url), ct: ct);
+            return;
+        }
+
+        if (method == "DELETE" && path.StartsWith("/api/config/sources/", StringComparison.Ordinal))
+        {
+            var id = path["/api/config/sources/".Length..];
+            await WriteJsonAsync(outStream, await Store.RemoveSourceAsync(id), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/engine")
+        {
+            var body = ParseJson<UpdateEngineSettingsRequest>(req);
+            var cfg = await Store.UpdateEngineSettingsAsync(body?.TorrentProfile ?? "ultra-fast", body?.MaxCacheSizeGb ?? 6);
+            Store.EnforceCacheQuotaInBackground();
+            await WriteJsonAsync(outStream, cfg, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/app/info")
+        {
+            await WriteJsonAsync(outStream, new { version = Services.AutoUpdateService.CurrentVersion }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/updater")
+        {
+            var body = ParseJson<UpdateAutoUpdaterSettingsRequest>(req);
+            await WriteJsonAsync(outStream, await Store.UpdateAutoUpdateSettingsAsync(body?.AutoUpdateEnabled ?? false, body?.UpdateFolderUrl), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/welcome-seen")
+        {
+            await WriteJsonAsync(outStream, await Store.MarkWelcomeSeenAsync(), ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/update/pending")
+        {
+            await WriteJsonAsync(outStream, Updater.PendingUpdateResult ?? new UpdateCheckResult(false, Services.AutoUpdateService.CurrentVersion, null, string.Empty), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/update/check")
+        {
+            await WriteJsonAsync(outStream, new UpdateCheckResult(false, Services.AutoUpdateService.CurrentVersion, null, "Actualizaciones manuales en Android."), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/downloads-dir")
+        {
+            var body = ParseJson<UpdateDownloadsDirRequest>(req);
+            var cfg = await Store.UpdateDownloadsDirectoryAsync(body?.Directory);
+            await WriteJsonAsync(outStream, new { config = cfg, effectiveDir = Store.DownloadsDirectory }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/downloads-dir/pick")
+        {
+            await WriteJsonAsync(outStream, new { cancelled = true, directory = (string?)null }, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/schedule")
+        {
+            try
+            {
+                var items = await Artwork.GetWeeklyScheduleAsync(ct);
+                await WriteJsonAsync(outStream, new { items }, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/library/toggle")
+        {
+            var item = ParseJson<LibraryAnimeItem>(req);
+            if (item is null || string.IsNullOrWhiteSpace(item.AnimeTitle))
+            {
+                await WriteJsonAsync(outStream, new { error = "Nombre de anime requerido." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.ToggleLibraryAnimeAsync(item), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/library/status")
+        {
+            var body = ParseJson<UpdateLibraryStatusRequest>(req);
+            if (body is null || string.IsNullOrWhiteSpace(body.AnimeTitle))
+            {
+                await WriteJsonAsync(outStream, new { error = "Nombre de anime requerido." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.UpdateLibraryStatusAsync(body.AnimeTitle, body.Status), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/history/watched")
+        {
+            var body = ParseJson<ToggleWatchedEpisodeRequest>(req);
+            if (body is null || string.IsNullOrWhiteSpace(body.AnimeTitle))
+            {
+                await WriteJsonAsync(outStream, new { error = "Nombre de anime requerido." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.ToggleWatchedEpisodeAsync(body.AnimeTitle, body.EpisodeTag), ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/lan/info")
+        {
+            var urls = LanQrHelper.GetLocalLanUrls(Port);
+            await WriteJsonAsync(outStream, new { port = Port, urls }, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/lan/qr.svg")
+        {
+            req.Query.TryGetValue("text", out var text);
+            var target = string.IsNullOrWhiteSpace(text)
+                ? LanQrHelper.GetLocalLanUrls(Port).First()
+                : text;
+            var svgBytes = Encoding.UTF8.GetBytes(LanQrHelper.GenerateSvg(target));
+            await WriteHttpHeadersAsync(outStream, 200, "image/svg+xml; charset=utf-8", svgBytes.Length, ct: ct);
+            await outStream.WriteAsync(svgBytes, ct);
+            return;
+        }
+
+        if (method == "DELETE" && path.StartsWith("/api/history/", StringComparison.Ordinal))
+        {
+            var key = path["/api/history/".Length..];
+            await WriteJsonAsync(outStream, await Store.RemoveWatchHistoryAsync(key), ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/downloads")
+        {
+            Directory.CreateDirectory(Store.DownloadsDirectory);
+            var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v" };
+            var files = Directory.EnumerateFiles(Store.DownloadsDirectory)
+                .Select(p => new FileInfo(p))
+                .Where(f => videoExts.Contains(f.Extension) && f.Length > 0)
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Select(f => new
+                {
+                    fileName = f.Name,
+                    title = Path.GetFileNameWithoutExtension(f.Name),
+                    sizeBytes = f.Length,
+                    updatedAt = f.LastWriteTimeUtc,
+                    isDownloading = string.Equals(Streamer.ActiveFileFullPath, f.FullName, StringComparison.OrdinalIgnoreCase)
+                })
+                .ToList();
+            await WriteJsonAsync(outStream, new { directory = Store.DownloadsDirectory, items = files }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/play")
+        {
+            var body = ParseJson<PlayOfflineRequest>(req);
+            if (body is null || string.IsNullOrWhiteSpace(body.FileName))
+            {
+                await WriteJsonAsync(outStream, new { error = "Archivo no especificado." }, 400, ct);
+                return;
+            }
+            var safeName = Path.GetFileName(body.FileName);
+            var fullPath = Path.Combine(Store.DownloadsDirectory, safeName);
+            if (!File.Exists(fullPath))
+            {
+                await WriteJsonAsync(outStream, new { error = "El archivo ya no existe." }, 404, ct);
+                return;
+            }
+            await Streamer.StartOfflineFileSessionAsync(fullPath, Path.GetFileNameWithoutExtension(safeName));
+            await WriteJsonAsync(outStream, Streamer.GetStatus(), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/start")
+        {
+            try
+            {
+                var body = ParseJson<StartStreamRequest>(req);
+                if (body is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
+                await WriteJsonAsync(outStream, await Streamer.StartSessionAsync(body with { DownloadOnly = true }, ct), ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/delete")
+        {
+            var body = ParseJson<PlayOfflineRequest>(req);
+            var safeName = Path.GetFileName(body?.FileName ?? string.Empty);
+            var fullPath = Path.Combine(Store.DownloadsDirectory, safeName);
+            if (File.Exists(fullPath)) File.Delete(fullPath);
+            await WriteJsonAsync(outStream, new { ok = true, exists = File.Exists(fullPath) }, ct: ct);
+            return;
+        }
+
+        if (method == "DELETE" && path == "/api/downloads")
+        {
+            req.Query.TryGetValue("fileName", out var fileName);
+            var safeName = Path.GetFileName(fileName ?? string.Empty);
+            var fullPath = Path.Combine(Store.DownloadsDirectory, safeName);
+            if (File.Exists(fullPath)) File.Delete(fullPath);
+            await WriteJsonAsync(outStream, new { ok = true, exists = File.Exists(fullPath) }, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/tools/status")
+        {
+            await WriteJsonAsync(outStream, new { hasAria2 = false, hasFfmpeg = false }, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/artwork/suggest")
+        {
+            req.Query.TryGetValue("q", out var q);
+            if (string.IsNullOrWhiteSpace(q))
+            {
+                await WriteJsonAsync(outStream, Array.Empty<AnimeArtworkInfo>(), ct: ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Artwork.SuggestAnimeAsync(q, ct), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/use-all")
+        {
+            await Store.SaveLastSourceAsync("all");
+            await WriteJsonAsync(outStream, await Store.GetConfigAsync(), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/sources/select")
+        {
+            var body = ParseJson<SelectSourceRequest>(req);
+            if (body is null || string.IsNullOrWhiteSpace(body.Url))
+            {
+                await WriteJsonAsync(outStream, new { error = "Se requiere la URL de la fuente." }, 400, ct);
+                return;
+            }
+            await Store.SaveLastSourceAsync(body.Url.Trim());
+            await WriteJsonAsync(outStream, await Store.GetConfigAsync(), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/catalog/fetch")
+        {
+            try
+            {
+                var body = ParseJson<FetchCatalogRequest>(req);
+                if (body is null)
+                {
+                    await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct);
+                    return;
+                }
+                CatalogResponse result;
+                if (string.Equals(body.Url, "all", StringComparison.OrdinalIgnoreCase))
+                {
+                    var cfg = await Store.GetConfigAsync();
+                    var sources = cfg.SavedSources.Where(s => !string.IsNullOrWhiteSpace(s.Url)).ToList();
+                    if (sources.Count == 0)
+                    {
+                        await WriteJsonAsync(outStream, new { error = "No hay fuentes guardadas." }, 400, ct);
+                        return;
+                    }
+                    var tasks = sources.Select(async s =>
+                    {
+                        try { return await Discovery.FetchCatalogAsync(s.Url, body.Query, body.ForceLightweight, body.SortMode, body.Genre, body.Page, ct); }
+                        catch { return null; }
+                    }).ToArray();
+                    var responses = (await Task.WhenAll(tasks)).Where(r => r is not null).ToList()!;
+                    var merged = new List<CatalogItem>();
+                    var maxLen = responses.Count > 0 ? responses.Max(r => r!.Items.Count) : 0;
+                    for (var i = 0; i < maxLen; i++)
+                        foreach (var r in responses)
+                            if (i < r!.Items.Count) merged.Add(r.Items[i]);
+                    result = new CatalogResponse
+                    {
+                        SourceUrl = "all",
+                        SourceType = "multi",
+                        FeedTitle = $"Todas las fuentes ({responses.Count})",
+                        AppliedQuery = body.Query?.Trim() ?? string.Empty,
+                        LightweightMode = body.ForceLightweight,
+                        Items = merged
+                    };
+                }
+                else
+                {
+                    await Store.SaveLastSourceAsync(body.Url);
+                    result = await Discovery.FetchCatalogAsync(body.Url, body.Query, body.ForceLightweight, body.SortMode, body.Genre, body.Page, ct);
+                }
+
+                await EnrichAndProxyCoversAsync(result.Items, ct);
+                await WriteJsonAsync(outStream, result, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/session/prefetch")
+        {
+            var body = ParseJson<StartStreamRequest>(req);
+            if (body is not null)
+                await Streamer.PrefetchTorrentAsync(body.TorrentUrl, ct);
+            await WriteJsonAsync(outStream, new { ok = true }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/session/start")
+        {
+            try
+            {
+                var body = ParseJson<StartStreamRequest>(req);
+                if (body is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
+                await WriteJsonAsync(outStream, await Streamer.StartSessionAsync(body, ct), ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/session/select-file")
+        {
+            try
+            {
+                var body = ParseJson<SelectFileRequest>(req);
+                await WriteJsonAsync(outStream, await Streamer.SelectFileAsync(body?.FileIndex ?? 0, ct), ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "GET" && path == "/api/session/status")
+        {
+            await WriteJsonAsync(outStream, Streamer.GetStatus(), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/session/stop")
+        {
+            await Streamer.StopSessionAsync();
+            await WriteJsonAsync(outStream, new { ok = true }, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/telegram/status")
+        {
+            await WriteJsonAsync(outStream, await Telegram.GetStatusAsync(), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/telegram/login")
+        {
+            try
+            {
+                var body = ParseJson<TelegramLoginRequest>(req);
+                if (body is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
+                await WriteJsonAsync(outStream, await Telegram.ConfigureAndStartLoginAsync(body.ApiId, body.ApiHash, body.PhoneNumber), ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/telegram/verify")
+        {
+            try
+            {
+                var body = ParseJson<TelegramVerifyRequest>(req);
+                await WriteJsonAsync(outStream, await Telegram.SubmitVerificationAsync(body?.Value ?? string.Empty), ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/telegram/logout")
+        {
+            await WriteJsonAsync(outStream, await Telegram.LogoutAsync(), ct: ct);
+            return;
+        }
+
+        if ((method == "GET" || method == "HEAD") && path.StartsWith("/api/telegram/stream/", StringComparison.Ordinal))
+        {
+            var segs = path["/api/telegram/stream/".Length..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 2 && long.TryParse(segs[0], out var chatId) && int.TryParse(segs[1], out var msgId))
+            {
+                req.Headers.TryGetValue("Range", out var rangeVal);
+                await Telegram.HandleStreamCoreAsync(
+                    chatId,
+                    msgId,
+                    rangeVal,
+                    method == "HEAD",
+                    (statusCode, contentType, contentLength, contentRange) =>
+                        WriteHttpHeadersAsync(outStream, statusCode, contentType ?? "video/mp4", contentLength, contentRange, acceptRanges: true, ct: ct),
+                    outStream,
+                    ct);
+                return;
+            }
+            await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/proxy-image")
+        {
+            req.Query.TryGetValue("url", out var imgUrl);
+            var cached = await GetOrFetchProxyImageAsync(imgUrl, ct);
+            if (cached is null)
+            {
+                await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+                return;
+            }
+            await WriteHttpHeadersAsync(outStream, 200, cached.Value.ContentType, cached.Value.Bytes.Length, cacheControl: "public, max-age=86400", ct: ct);
+            await outStream.WriteAsync(cached.Value.Bytes, ct);
+            return;
+        }
+
+        if ((method == "GET" || method == "HEAD") && path.StartsWith("/api/proxy-stream/", StringComparison.Ordinal))
+        {
+            var (targetUrl, referer) = Streamer.GetDirectStreamTarget();
+            if (string.IsNullOrWhiteSpace(targetUrl))
+            {
+                await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+                return;
+            }
+            using var msg = new HttpRequestMessage(method == "HEAD" ? HttpMethod.Head : HttpMethod.Get, targetUrl);
+            msg.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36");
+            if (!string.IsNullOrWhiteSpace(referer)) msg.Headers.TryAddWithoutValidation("Referer", referer);
+            if (req.Headers.TryGetValue("Range", out var rangeVal) && !string.IsNullOrWhiteSpace(rangeVal))
+                msg.Headers.TryAddWithoutValidation("Range", rangeVal);
+
+            using var resp = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
+            var ctHdr = resp.Content.Headers.ContentType?.ToString() ?? "video/mp4";
+            var crHdr = resp.Content.Headers.ContentRange?.ToString();
+            await WriteHttpHeadersAsync(outStream, (int)resp.StatusCode, ctHdr, resp.Content.Headers.ContentLength, crHdr, acceptRanges: true, ct: ct);
+            if (method != "HEAD")
+                await resp.Content.CopyToAsync(outStream, ct);
+            return;
+        }
+
+        if ((method == "GET" || method == "HEAD") && path.StartsWith("/api/stream/", StringComparison.Ordinal))
+        {
+            var segs = path["/api/stream/".Length..].Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 2 && int.TryParse(segs[1], out var fileIndex))
+            {
+                (long Length, string MimeType) meta;
+                try { meta = Streamer.GetFileMetadata(fileIndex); }
+                catch { await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct); return; }
+
+                long start = 0;
+                long end = meta.Length - 1;
+                var isRange = false;
+                if (req.Headers.TryGetValue("Range", out var rangeHeader) &&
+                    !string.IsNullOrWhiteSpace(rangeHeader) &&
+                    rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+                {
+                    var spec = rangeHeader[6..].Split(',')[0].Trim().Split('-');
+                    if (spec.Length == 2 && long.TryParse(spec[0], out var ps))
+                    {
+                        start = Math.Clamp(ps, 0, meta.Length - 1);
+                        end = long.TryParse(spec[1], out var pe) ? Math.Clamp(pe, start, meta.Length - 1) : meta.Length - 1;
+                        isRange = true;
+                    }
+                }
+                var len = end - start + 1;
+                var contentRange = isRange ? $"bytes {start}-{end}/{meta.Length}" : null;
+                await WriteHttpHeadersAsync(outStream, isRange ? 206 : 200, meta.MimeType, len, contentRange, acceptRanges: true, ct: ct);
+                if (method == "HEAD") return;
+
+                const int chunkSize = 256 * 1024;
+                var buf = ArrayPool<byte>.Shared.Rent(chunkSize);
+                try
+                {
+                    var currentOffset = start;
+                    var remaining = len;
+                    while (remaining > 0 && !ct.IsCancellationRequested)
+                    {
+                        var toRead = (int)Math.Min(chunkSize, remaining);
+                        var bytesRead = await Streamer.ReadStreamChunkAsync(fileIndex, currentOffset, buf, toRead, ct);
+                        if (bytesRead <= 0) break;
+                        await outStream.WriteAsync(buf.AsMemory(0, bytesRead), ct);
+                        currentOffset += bytesRead;
+                        remaining -= bytesRead;
+                    }
+                }
+                finally { ArrayPool<byte>.Shared.Return(buf); }
+                return;
+            }
+        }
+
+        await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+    }
+
+    private async Task ServeStaticAsync(string path, bool isHead, Stream outStream, CancellationToken ct)
+    {
+        var rel = path.TrimStart('/');
+        if (string.IsNullOrWhiteSpace(rel)) rel = "index.html";
+        var full = Path.GetFullPath(Path.Combine(_wwwrootPath, rel.Replace('/', Path.DirectorySeparatorChar)));
+        if (!full.StartsWith(_wwwrootPath, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+        {
+            await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+            return;
+        }
+        var ext = Path.GetExtension(full).ToLowerInvariant();
+        var mime = ext switch
+        {
+            ".html" => "text/html; charset=utf-8",
+            ".css" => "text/css; charset=utf-8",
+            ".js" => "application/javascript; charset=utf-8",
+            ".json" => "application/json; charset=utf-8",
+            ".png" => "image/png",
+            ".svg" => "image/svg+xml",
+            ".ico" => "image/x-icon",
+            _ => "application/octet-stream"
+        };
+        var bytes = await File.ReadAllBytesAsync(full, ct);
+        await WriteHttpHeadersAsync(outStream, 200, mime, bytes.Length, ct: ct);
+        if (!isHead)
+            await outStream.WriteAsync(bytes, ct);
+    }
+}

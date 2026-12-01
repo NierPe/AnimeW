@@ -74,7 +74,7 @@ public sealed partial class AnimeArtworkService
         {
             var clean = item.AnimeTitle;
             if (!string.IsNullOrWhiteSpace(clean) &&
-                (!_cache.TryGetValue(clean, out var cached) || string.IsNullOrWhiteSpace(cached.Synopsis)) &&
+                (!_cache.TryGetValue(clean, out var cached) || string.IsNullOrWhiteSpace(cached.CoverUrl)) &&
                 seen.Add(clean))
             {
                 uniqueKeys.Add(clean);
@@ -83,9 +83,27 @@ public sealed partial class AnimeArtworkService
 
         if (uniqueKeys.Count > 0)
         {
-            foreach (var chunk in uniqueKeys.Take(36).Chunk(18))
+            using var enrichCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            enrichCts.CancelAfter(TimeSpan.FromMilliseconds(3200));
+            try
             {
-                await FetchAniListBatchAsync(chunk, ct);
+                await Task.WhenAll(uniqueKeys.Take(48).Chunk(12).Select(chunk => FetchAniListBatchAsync(chunk, enrichCts.Token)));
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            }
+
+            // Solo usar Jikan para títulos que realmente NO tienen ninguna imagen (evita demorar Estrenos Recientes)
+            var itemsWithoutCover = items
+                .Where(i => string.IsNullOrWhiteSpace(i.CoverImageUrl) && !string.IsNullOrWhiteSpace(i.AnimeTitle))
+                .Select(i => i.AnimeTitle)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Where(k => !_cache.TryGetValue(k, out var a) || string.IsNullOrWhiteSpace(a.CoverUrl))
+                .Take(12)
+                .ToList();
+            if (itemsWithoutCover.Count > 0 && !ct.IsCancellationRequested)
+            {
+                await FetchJikanFallbackBatchAsync(itemsWithoutCover, ct);
             }
 
             _ = SaveCacheToDiskAsync();
@@ -162,7 +180,7 @@ public sealed partial class AnimeArtworkService
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(4));
+            cts.CancelAfter(TimeSpan.FromSeconds(4.5));
 
             var payload = JsonSerializer.Serialize(new
             {
@@ -225,15 +243,17 @@ public sealed partial class AnimeArtworkService
         for (var i = 0; i < titles.Length; i++)
         {
             sb.Append($$"""
-                 q{{i}}: Media(search: $s{{i}}, type: ANIME, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
-                   title { romaji english }
-                   seasonYear
-                   averageScore
-                   episodes
-                   genres
-                   description(asHtml: false)
-                   bannerImage
-                   coverImage { extraLarge large color }
+                 q{{i}}: Page(page: 1, perPage: 1) {
+                   media(search: $s{{i}}, type: ANIME, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+                     title { romaji english }
+                     seasonYear
+                     averageScore
+                     episodes
+                     genres
+                     description(asHtml: false)
+                     bannerImage
+                     coverImage { extraLarge large color }
+                   }
                  }
                 """);
         }
@@ -242,7 +262,7 @@ public sealed partial class AnimeArtworkService
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(4));
+            cts.CancelAfter(TimeSpan.FromSeconds(4.5));
 
             var payload = JsonSerializer.Serialize(new
             {
@@ -266,17 +286,19 @@ public sealed partial class AnimeArtworkService
             for (var i = 0; i < titles.Length; i++)
             {
                 var key = titles[i];
-                if (dataEl.TryGetProperty($"q{i}", out var mediaEl) && mediaEl.ValueKind == JsonValueKind.Object)
+                if (dataEl.TryGetProperty($"q{i}", out var pageEl) &&
+                    pageEl.ValueKind == JsonValueKind.Object &&
+                    pageEl.TryGetProperty("media", out var mediaArr) &&
+                    mediaArr.ValueKind == JsonValueKind.Array &&
+                    mediaArr.GetArrayLength() > 0)
                 {
-                    var parsed = ParseMediaNode(key, mediaEl);
-                    if (parsed is not null)
+                    var parsed = ParseMediaNode(key, mediaArr[0]);
+                    if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.CoverUrl))
                     {
                         _cache[key] = parsed;
                         continue;
                     }
                 }
-
-                _cache.TryAdd(key, new AnimeArtworkInfo { SearchKey = key, DisplayTitle = key });
             }
         }
         catch
@@ -722,5 +744,126 @@ public sealed partial class AnimeArtworkService
         }
 
         return list;
+    }
+
+    private readonly ConcurrentDictionary<string, string?> _logoCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public async Task<string?> GetAnimeLogoUrlAsync(string? animeTitle, CancellationToken ct = default)
+    {
+        var clean = ExtractCleanAnimeTitle(animeTitle ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+
+        if (_logoCache.TryGetValue(clean, out var cached))
+            return cached;
+
+        try
+        {
+            var url = $"https://v3-cinemeta.strem.io/catalog/series/top/search={Uri.EscapeDataString(clean)}.json";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("AnimeW/1.5");
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _logoCache[clean] = null;
+                return null;
+            }
+
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("metas", out var metas) || metas.ValueKind != JsonValueKind.Array)
+            {
+                _logoCache[clean] = null;
+                return null;
+            }
+
+            foreach (var meta in metas.EnumerateArray().Take(3))
+            {
+                var imdbId = meta.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(imdbId) || !imdbId.StartsWith("tt", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var logoUrl = $"https://images.metahub.space/logo/medium/{imdbId}/img";
+                using var headReq = new HttpRequestMessage(HttpMethod.Head, logoUrl);
+                using var headResp = await _http.SendAsync(headReq, ct);
+                if (headResp.IsSuccessStatusCode &&
+                    headResp.Content.Headers.ContentType?.MediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    _logoCache[clean] = logoUrl;
+                    return logoUrl;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        _logoCache[clean] = null;
+        return null;
+    }
+
+    private async Task FetchJikanFallbackBatchAsync(List<string> titles, CancellationToken ct)
+    {
+        using var sem = new SemaphoreSlim(6, 6);
+        var tasks = titles.Select(async title =>
+        {
+            await sem.WaitAsync(ct);
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromMilliseconds(2200));
+                var url = $"https://api.jikan.moe/v4/anime?q={Uri.EscapeDataString(title)}&limit=1";
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.UserAgent.ParseAdd("AnimeW/1.5");
+                using var resp = await _http.SendAsync(req, cts.Token);
+                if (!resp.IsSuccessStatusCode) return;
+
+                var json = await resp.Content.ReadAsStringAsync(cts.Token);
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("data", out var arr) || arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0)
+                    return;
+
+                var item = arr[0];
+                string? cover = null;
+                if (item.TryGetProperty("images", out var imgs) && imgs.TryGetProperty("jpg", out var jpg))
+                {
+                    cover = (jpg.TryGetProperty("large_image_url", out var lEl) ? lEl.GetString() : null)
+                            ?? (jpg.TryGetProperty("image_url", out var iEl) ? iEl.GetString() : null);
+                }
+                if (string.IsNullOrWhiteSpace(cover)) return;
+
+                var displayTitle = (item.TryGetProperty("title_english", out var teEl) && teEl.ValueKind == JsonValueKind.String ? teEl.GetString() : null)
+                                   ?? (item.TryGetProperty("title", out var tEl) ? tEl.GetString() : null)
+                                   ?? title;
+                var synopsis = item.TryGetProperty("synopsis", out var synEl) ? synEl.GetString() : null;
+                int? score = item.TryGetProperty("score", out var scEl) && scEl.ValueKind == JsonValueKind.Number
+                    ? (int)Math.Round(scEl.GetDouble() * 10)
+                    : null;
+                int? year = item.TryGetProperty("year", out var yrEl) && yrEl.ValueKind == JsonValueKind.Number
+                    ? yrEl.GetInt32()
+                    : null;
+
+                _cache[title] = new AnimeArtworkInfo
+                {
+                    SearchKey = title,
+                    DisplayTitle = displayTitle,
+                    CoverUrl = cover,
+                    BannerUrl = cover,
+                    AccentColor = "#F47521",
+                    AverageScore = score,
+                    Year = year,
+                    Genres = [],
+                    Synopsis = synopsis
+                };
+            }
+            catch
+            {
+            }
+            finally
+            {
+                sem.Release();
+            }
+        });
+
+        await Task.WhenAll(tasks);
     }
 }
