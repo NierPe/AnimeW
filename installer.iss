@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8E7E9C4B-5A2F-4D3E-9B1A-2C6F8E4A9D10}
 AppName=AnimeW
-AppVersion=1.9.1
+AppVersion=2.4
 AppPublisher=NierPe
 DefaultDirName={autopf32}\AnimeW
 DefaultGroupName=AnimeW
@@ -25,7 +25,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "d:\NierDEV\AnimeW\publish-sc\*"; DestDir: "{app}"; Excludes: "libvlc\win-x86\*,libvlc\win-arm64\*,*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "d:\NierDEV\AnimeW\publish-sc\*"; DestDir: "{app}"; Excludes: "libvlc\win-x86\*,libvlc\win-arm64\*,libvlc\win-x64\plugins\access_output\*,libvlc\win-x64\plugins\stream_out\*,libvlc\win-x64\plugins\visualization\*,libvlc\win-x64\plugins\mux\*,libvlc\win-x64\plugins\lua\*,*.pdb,Microsoft.Web.WebView2.*.xml"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\AnimeW"; Filename: "{app}\AnimeW.exe"

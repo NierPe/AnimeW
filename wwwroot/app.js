@@ -222,16 +222,8 @@
       el.searchForm.classList.add("expanded");
     }
 
-    const isFocused = document.activeElement === el.mainSearchInput;
-    if (val.trim().length > 0 && (isSearchingNow || !isFocused)) {
-      const cleanName = cleanDisplayQuery(val) || val.trim();
-      el.searchTypoMirror.className = `search-typo-mirror ${fontClassForTitle(cleanName)}`;
-      el.searchTypoMirror.textContent = cleanName + ((state.forceLightweight || hasLightKeyword) ? " · x265" : "");
-      el.mainSearchInput.classList.add("typo-overlay-mode");
-    } else {
-      el.searchTypoMirror.textContent = "";
-      el.mainSearchInput.classList.remove("typo-overlay-mode");
-    }
+    el.searchTypoMirror.textContent = "";
+    el.mainSearchInput.classList.remove("typo-overlay-mode");
   }
 
   function parseTitleMetadata(rawTitle) {
@@ -278,15 +270,13 @@
     if (el.scheduleSection) el.scheduleSection.classList.add("hidden");
     const azSec = document.getElementById("azSection");
     const plSec = document.getElementById("playlistsSection");
-    const wpSec = document.getElementById("watchpartySection");
     if (azSec) azSec.classList.add("hidden");
     if (plSec) plSec.classList.add("hidden");
-    if (wpSec) wpSec.classList.add("hidden");
     el.emptyState.classList.add("hidden");
     el.noResultsState.classList.add("hidden");
 
-    if (navName === "az" || navName === "playlists" || navName === "watchparty") {
-      const target = navName === "az" ? azSec : navName === "playlists" ? plSec : wpSec;
+    if (navName === "az" || navName === "playlists") {
+      const target = navName === "az" ? azSec : plSec;
       if (target) target.classList.remove("hidden");
       window.dispatchEvent(new CustomEvent("animew:nav", { detail: { navName } }));
       return;
@@ -840,7 +830,7 @@
   // =========================================================
   async function openAllEpisodesForAnime(lead) {
     const animeTitle = lead.animeTitle || lead.title;
-    openMetaDetailsForAnime(animeTitle);
+    openMetaDetailsForAnime(animeTitle, lead.releaseGroup || null);
 
     const currentStreams = state.activeMetaSeries?.streams || [];
     if (currentStreams.length <= 2 && lead.webStreamPageUrl && animeTitle) {
@@ -886,10 +876,16 @@
     }
   }
 
-  function openMetaDetailsForAnime(animeTitle) {
-    const matching = state.items.filter(
+  function openMetaDetailsForAnime(animeTitle, preferredReleaseGroup = null) {
+    let matching = state.items.filter(
       (i) => (i.animeTitle || "").toLowerCase() === (animeTitle || "").toLowerCase()
     );
+    if (preferredReleaseGroup) {
+      const bySource = matching.filter(
+        (i) => (i.releaseGroup || "").toLowerCase() === preferredReleaseGroup.toLowerCase()
+      );
+      if (bySource.length > 0) matching = bySource;
+    }
     if (matching.length === 0) return;
 
     const primary = matching[0];
@@ -1493,10 +1489,33 @@
       state.catalog = data;
       state.items = data.items || [];
 
-      // Si estamos en Inicio sin búsqueda/género y hay pocos elementos para llenar filas simétricas, pedir página 2
-      if (!queryText && !genreSlug && state.items.length > 0 && state.items.length < 24) {
-        try {
-          const page2 = await api("/api/catalog/fetch", {
+      if (state.items.length === 0) {
+        el.noResultsText.textContent = queryText
+          ? `No se encontraron resultados para "${queryText}"${data.lightweightMode ? " en formato x265/HEVC" : ""}.`
+          : "La fuente configurada no devolvió episodios en este momento.";
+        el.noResultsState.classList.remove("hidden");
+      } else {
+        el.feedTitleHeading.textContent = queryText
+          ? `Resultados para "${queryText}"`
+          : (data.feedTitle && !data.feedTitle.includes(" + ") ? data.feedTitle : "Subidas recientes");
+        if (data.lightweightMode) {
+          el.activeModePill.textContent = "🪶 Modo Ligero x265/HEVC · Más recientes";
+          el.activeModePill.classList.add("light-pill");
+        } else {
+          el.activeModePill.textContent = "⚡ Priorizando más recientes";
+          el.activeModePill.classList.remove("light-pill");
+        }
+
+        // Renderizar página 1 inmediatamente sin bloquear esperando página 2
+        renderCatalogView();
+        el.catalogSection.classList.remove("hidden");
+        if (!queryText && !genreSlug && state.activeNav === "board") {
+          checkLibraryNewEpisodesNotification();
+        }
+
+        // Si estamos en Inicio sin búsqueda/género y hay pocos elementos, completar página 2 en segundo plano
+        if (!queryText && !genreSlug && state.items.length > 0 && state.items.length < 24) {
+          api("/api/catalog/fetch", {
             method: "POST",
             body: JSON.stringify({
               url: singleSourceUrl,
@@ -1506,41 +1525,23 @@
               forceLightweight: state.forceLightweight,
               sortMode: remoteSort
             })
-          });
-          if (Array.isArray(page2.items) && page2.items.length > 0) {
-            state.currentPage = 2;
-            const seen = new Set(state.items.map((x) => (x.animeTitle || x.title).toLowerCase()));
-            for (const extra of page2.items) {
-              const k = (extra.animeTitle || extra.title).toLowerCase();
-              if (!seen.has(k)) {
-                seen.add(k);
-                state.items.push(extra);
+          }).then((page2) => {
+            if (myToken !== catalogFetchToken) return;
+            if (Array.isArray(page2?.items) && page2.items.length > 0) {
+              state.currentPage = 2;
+              const seen = new Set(state.items.map((x) => (x.animeTitle || x.title).toLowerCase()));
+              let added = false;
+              for (const extra of page2.items) {
+                const k = (extra.animeTitle || extra.title).toLowerCase();
+                if (!seen.has(k)) {
+                  seen.add(k);
+                  state.items.push(extra);
+                  added = true;
+                }
               }
+              if (added) renderCatalogView();
             }
-          }
-        } catch {
-        }
-      }
-
-      if (state.items.length === 0) {
-        el.noResultsText.textContent = queryText
-          ? `No se encontraron resultados para "${queryText}"${data.lightweightMode ? " en formato x265/HEVC" : ""}.`
-          : "La fuente configurada no devolvió episodios en este momento.";
-        el.noResultsState.classList.remove("hidden");
-      } else {
-        el.feedTitleHeading.textContent = data.feedTitle || "Subidas recientes";
-        if (data.lightweightMode) {
-          el.activeModePill.textContent = "🪶 Modo Ligero x265/HEVC · Más recientes";
-          el.activeModePill.classList.add("light-pill");
-        } else {
-          el.activeModePill.textContent = "⚡ Priorizando más recientes";
-          el.activeModePill.classList.remove("light-pill");
-        }
-
-        renderCatalogView();
-        el.catalogSection.classList.remove("hidden");
-        if (!queryText && !genreSlug && state.activeNav === "board") {
-          checkLibraryNewEpisodesNotification();
+          }).catch(() => { });
         }
       }
     } catch (err) {
@@ -1598,6 +1599,17 @@
     return list;
   }
 
+  function formatSourceLabel(raw) {
+    const s = (raw || "").trim();
+    if (/animeflv/i.test(s)) return "AnimeFLV";
+    if (/jkanime/i.test(s)) return "JKAnime";
+    if (/monoschinos/i.test(s)) return "MonosChinos";
+    if (/animeav1/i.test(s)) return "AnimeAV1";
+    if (/tioanime/i.test(s)) return "TioAnime";
+    if (/bibliokudo/i.test(s)) return "BiblioKudo";
+    return s.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/+$/, "");
+  }
+
   function renderHomeSourceSelector() {
     if (!el.homeSourceSelect) return;
     const saved = state.config.savedSources || [];
@@ -1614,7 +1626,7 @@
     for (const src of sfwSources) {
       const opt = document.createElement("option");
       opt.value = src.url;
-      opt.textContent = `🌐 ${src.name}`;
+      opt.textContent = `🌐 ${formatSourceLabel(src.name || src.url)}`;
       el.homeSourceSelect.appendChild(opt);
     }
 
@@ -1643,14 +1655,25 @@
 
     // Ventana principal agrupada en muro de pósters estilo Stremio Discover
     el.heroBanner.classList.add("hidden");
+    const isSearching = Boolean(state.currentSearchText.trim());
+    const epNumOf = (it) => {
+      const m = (it.episodeTag || it.title || "").match(/(?:Ep\.?|Episodio|Cap\.?|E)?\s*0*(\d+(?:\.\d+)?)/i);
+      return m ? parseFloat(m[1]) : Number.MAX_SAFE_INTEGER;
+    };
     const groups = new Map();
     for (const item of filtered) {
-      const key = (item.animeTitle || item.title).toLowerCase().trim();
+      const baseKey = (item.animeTitle || item.title).toLowerCase().trim();
+      const key = isSearching
+        ? `${baseKey}||${(item.releaseGroup || "").toLowerCase().trim()}`
+        : baseKey;
       if (!groups.has(key)) {
-        groups.set(key, { lead: item, count: 1 });
+        groups.set(key, { lead: item, firstEp: item, count: 1 });
       } else {
         const g = groups.get(key);
         g.count++;
+        if (epNumOf(item) < epNumOf(g.firstEp)) {
+          g.firstEp = item;
+        }
         if (!g.lead.coverImageUrl && item.coverImageUrl) {
           g.lead.coverImageUrl = item.coverImageUrl;
         }
@@ -1758,7 +1781,8 @@
 
       const sb = document.createElement("div");
       sb.className = "stremio-poster-sub";
-      sb.textContent = lead.episodeTag ? `${lead.episodeTag} · ${lead.publishedDisplay}` : lead.publishedDisplay;
+      const subBase = lead.episodeTag ? `${lead.episodeTag} · ${lead.publishedDisplay}` : lead.publishedDisplay;
+      sb.textContent = isSearching && lead.releaseGroup ? `🌐 ${lead.releaseGroup} · ${subBase}` : subBase;
 
       const posterActions = document.createElement("div");
       posterActions.className = "card-actions";
@@ -1771,7 +1795,7 @@
       quickPlayBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M7.5 5.2C7.5 4.2 8.6 3.6 9.5 4.2l10.2 6.8c.8.5.8 1.5 0 2L9.5 19.8c-.9.6-2 0-2-1V5.2z" fill="currentColor"/></svg>`;
       quickPlayBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        startStreamingItem(lead);
+        startStreamingItem(isSearching ? (group.firstEp || lead) : lead);
       });
 
       const quickInfoBtn = document.createElement("button");
@@ -2311,12 +2335,8 @@
             body: JSON.stringify({ url: val })
           });
         }
-        state.currentSearchText = "";
-        if (el.mainSearchInput) el.mainSearchInput.value = "";
-        state.activeGenre = "";
-        if (el.genreSelect) el.genreSelect.value = "";
         state.items = [];
-        updateSearchVisualState(false);
+        updateSearchVisualState(Boolean(state.currentSearchText));
         await fetchAndRenderCatalog();
       } catch (err) {
         showAlert(err.message);
@@ -2820,6 +2840,20 @@
     });
   }
 
+  const settingsCopyWalletBtn = document.getElementById("settingsCopyWalletBtn");
+  const settingsSupportWalletInput = document.getElementById("settingsSupportWalletInput");
+  if (settingsCopyWalletBtn && settingsSupportWalletInput) {
+    settingsCopyWalletBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText("0x132809aE259f5Ae49cE57B0A9F2cefdAfb667a4d");
+        settingsCopyWalletBtn.textContent = "¡Copiada!";
+        setTimeout(() => { settingsCopyWalletBtn.textContent = "Copiar"; }, 1800);
+      } catch {
+        settingsSupportWalletInput.select();
+      }
+    });
+  }
+
   for (const btn of document.querySelectorAll(".welcome-add-src")) {
     btn.addEventListener("click", async () => {
       const name = btn.dataset.name;
@@ -2948,11 +2982,92 @@
     fontClassForTitle
   };
 
+  async function setupRemoteControlUi() {
+    const openBtn = document.getElementById("openRemoteModalBtn");
+    const modal = document.getElementById("remoteControlModal");
+    const closeBtn = document.getElementById("closeRemoteModalBtn");
+    const regenBtn = document.getElementById("remoteRegenPinBtn");
+    const addrEl = document.getElementById("remoteAddressText");
+    const pinEl = document.getElementById("remotePinText");
+    const badgeEl = document.getElementById("remoteConnectedBadge");
+    const statusEl = document.getElementById("remoteStatusText");
+    if (!openBtn || !modal) return;
+
+    if (window.AnimeWAndroid && typeof window.AnimeWAndroid.openPcRemote === "function") {
+      openBtn.classList.remove("hidden");
+      openBtn.addEventListener("click", () => {
+        window.AnimeWAndroid.openPcRemote();
+      });
+      return;
+    }
+
+    let pollTimer = null;
+
+    async function refreshRemoteInfo() {
+      try {
+        const res = await fetch("/api/remote/info", { cache: "no-store" });
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (!data || !data.supported) return false;
+
+        openBtn.classList.remove("hidden");
+        const primaryIp = Array.isArray(data.ips) && data.ips.length > 0 ? data.ips[0] : "127.0.0.1";
+        if (addrEl) addrEl.textContent = `${primaryIp}:${data.port}`;
+        if (pinEl) pinEl.textContent = data.pin || "----";
+        const count = Number(data.connectedCount || 0);
+        if (badgeEl) {
+          badgeEl.textContent = count === 1 ? "1 conectado" : `${count} conectados`;
+          badgeEl.style.background = count > 0 ? "rgba(34,197,94,0.18)" : "rgba(244,117,33,0.16)";
+          badgeEl.style.color = count > 0 ? "#4ade80" : "#f47521";
+        }
+        if (statusEl) {
+          statusEl.textContent = count > 0 ? `Mando activo (${data.machineName || "PC"})` : "Esperando dispositivo...";
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function closeRemoteModal() {
+      modal.classList.add("hidden");
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    openBtn.addEventListener("click", async () => {
+      await refreshRemoteInfo();
+      modal.classList.remove("hidden");
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(refreshRemoteInfo, 2500);
+    });
+
+    closeBtn?.addEventListener("click", closeRemoteModal);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeRemoteModal();
+    });
+
+    regenBtn?.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/remote/regenerate-pin", { method: "POST" });
+        if (res.ok) {
+          const data = await res.json();
+          if (pinEl && data.pin) pinEl.textContent = data.pin;
+        }
+      } catch { }
+    });
+
+    await refreshRemoteInfo();
+  }
+
   (async function init() {
     try {
       state.config = await api("/api/config");
       await refreshDownloads();
       refreshLanQrInfo();
+      void setupRemoteControlUi();
       updateSearchVisualState(false);
       if (el.welcomeModal && !state.config.hasSeenWelcome) {
         el.welcomeModal.classList.remove("hidden");

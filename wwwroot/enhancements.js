@@ -8,6 +8,8 @@
   // 1. CATÁLOGO ALFABÉTICO (A-Z)
   // =========================================================================
   let currentAzLetter = "ALL";
+  let currentAzPage = 1;
+  const azPageSize = 20;
   let azInitialized = false;
 
   function initAzBar() {
@@ -25,9 +27,10 @@
       btn.textContent = l === "ALL" ? "Todos" : l;
       btn.addEventListener("click", () => {
         currentAzLetter = l;
+        currentAzPage = 1;
         for (const b of bar.querySelectorAll(".az-letter-btn")) b.classList.remove("active");
         btn.classList.add("active");
-        loadAzCatalog();
+        loadAzCatalog(1);
       });
       bar.appendChild(btn);
     }
@@ -37,23 +40,98 @@
       let timer = null;
       filterInput.addEventListener("input", () => {
         clearTimeout(timer);
-        timer = setTimeout(loadAzCatalog, 280);
+        timer = setTimeout(() => {
+          currentAzPage = 1;
+          loadAzCatalog(1);
+        }, 280);
       });
     }
   }
 
-  async function loadAzCatalog() {
+  function renderAzPagination(page, totalPages) {
+    const bars = [$("azPaginationBarTop"), $("azPaginationBar")].filter(Boolean);
+    if (bars.length === 0) return;
+
+    for (const bar of bars) {
+      bar.innerHTML = "";
+      if (!totalPages || totalPages < 1) continue;
+
+      const makeBtn = (label, targetPage, { active = false, disabled = false } = {}) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `az-page-btn ${active ? "active" : ""}`;
+        btn.textContent = label;
+        btn.disabled = disabled;
+        if (!disabled && !active) {
+          btn.addEventListener("click", () => {
+            currentAzPage = targetPage;
+            loadAzCatalog(targetPage);
+            $("azSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          });
+        }
+        return btn;
+      };
+
+      const addEllipsis = () => {
+        const sp = document.createElement("span");
+        sp.className = "az-page-ellipsis";
+        sp.textContent = "...";
+        bar.appendChild(sp);
+      };
+
+      bar.appendChild(makeBtn("«", Math.max(1, page - 1), { disabled: page <= 1 }));
+
+      const tokens = [];
+      if (totalPages <= 9) {
+        for (let i = 1; i <= totalPages; i++) tokens.push(i);
+      } else {
+        const windowStart = Math.max(2, Math.min(page - 2, totalPages - 5));
+        const windowEnd = Math.min(totalPages - 1, Math.max(page + 2, 6));
+        tokens.push(1);
+        if (windowStart > 2) tokens.push("...");
+        for (let i = windowStart; i <= windowEnd; i++) tokens.push(i);
+        if (windowEnd < totalPages - 1) tokens.push("...");
+        tokens.push(totalPages);
+      }
+
+      for (const t of tokens) {
+        if (t === "...") addEllipsis();
+        else bar.appendChild(makeBtn(String(t), t, { active: t === page }));
+      }
+
+      bar.appendChild(makeBtn("»", Math.min(totalPages, page + 1), { disabled: page >= totalPages }));
+    }
+  }
+
+  async function loadAzCatalog(page = currentAzPage) {
     initAzBar();
     const grid = $("azGrid");
     const badge = $("azCountBadge");
+    const pagBar = $("azPaginationBar");
+    const pagBarTop = $("azPaginationBarTop");
     if (!grid) return;
 
+    currentAzPage = Math.max(1, page || 1);
     grid.innerHTML = `<div style="color: var(--text-muted); padding: 18px;">Cargando catálogo alfabético...</div>`;
+    if (pagBar) pagBar.innerHTML = "";
+    if (pagBarTop) pagBarTop.innerHTML = "";
+
     try {
       const q = ($("azFilterInput")?.value || "").trim();
-      const res = await app().api(`/api/catalog/alphabetical?letter=${encodeURIComponent(currentAzLetter)}&q=${encodeURIComponent(q)}`);
+      const res = await app().api(
+        `/api/catalog/alphabetical?letter=${encodeURIComponent(currentAzLetter)}&q=${encodeURIComponent(q)}&page=${currentAzPage}&pageSize=${azPageSize}`
+      );
       const items = res?.items || [];
-      if (badge) badge.textContent = `${items.length} animes`;
+      const total = Number(res?.total ?? items.length);
+      const activePage = Number(res?.page ?? currentAzPage);
+      const totalPages = Number(res?.totalPages ?? 1);
+      currentAzPage = activePage;
+
+      if (badge) {
+        badge.textContent = totalPages > 1
+          ? `${total} animes · Pág. ${activePage}/${totalPages}`
+          : `${total} animes`;
+      }
 
       grid.innerHTML = "";
       if (items.length === 0) {
@@ -64,6 +142,7 @@
       for (const item of items) {
         grid.appendChild(buildSimplePosterCard(item));
       }
+      renderAzPagination(activePage, totalPages);
     } catch (err) {
       grid.innerHTML = `<div style="color: var(--danger); padding: 18px;">Error: ${err.message}</div>`;
     }
@@ -283,425 +362,6 @@
   });
 
   // =========================================================================
-  // 3. WATCH PARTY (WEBSOCKETS)
-  // =========================================================================
-  let wpSocket = null;
-  let wpSuppressSync = false;
-
-  function appendWpChat(sender, text, isSystem = false) {
-    const box = $("wpChatMessages");
-    if (!box) return;
-    const row = document.createElement("div");
-    row.style.color = isSystem ? "var(--accent-cyan)" : "#fff";
-    row.innerHTML = isSystem
-      ? `<em>${escapeHtml(text)}</em>`
-      : `<strong style="color: var(--primary);">${escapeHtml(sender)}:</strong> ${escapeHtml(text)}`;
-    box.appendChild(row);
-    box.scrollTop = box.scrollHeight;
-  }
-
-  function escapeHtml(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
-
-  function connectWatchParty(roomCode) {
-    if (wpSocket) {
-      try { wpSocket.close(); } catch { }
-      wpSocket = null;
-    }
-    const name = ($("wpUserNameInput")?.value || "Otaku").trim();
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${location.host}/ws/watchparty?room=${encodeURIComponent(roomCode || "")}&name=${encodeURIComponent(name)}`;
-    wpSocket = new WebSocket(url);
-
-    wpSocket.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === "room_state") {
-          if ($("wpRoomCodeInput")) $("wpRoomCodeInput").value = msg.room;
-          if ($("wpStatusBadge")) $("wpStatusBadge").textContent = `Sala: ${msg.room}`;
-          if ($("wpPeersInfo")) $("wpPeersInfo").textContent = `Conectados (${(msg.peers || []).length}): ${(msg.peers || []).join(", ")}`;
-          appendWpChat("", `Conectado a sala ${msg.room}`, true);
-        } else if (msg.type === "system") {
-          if ($("wpPeersInfo") && msg.peers) $("wpPeersInfo").textContent = `Conectados (${msg.peers.length}): ${msg.peers.join(", ")}`;
-          appendWpChat("", msg.text, true);
-        } else if (msg.type === "chat") {
-          appendWpChat(msg.sender, msg.text, false);
-        } else if (msg.type === "sync") {
-          const vid = $("webCinemaVideo");
-          if (!vid) return;
-          wpSuppressSync = true;
-          if (msg.streamUrl && vid.src !== msg.streamUrl) {
-            vid.src = msg.streamUrl;
-          }
-          if (typeof msg.position === "number" && Math.abs(vid.currentTime - msg.position) > 1.2) {
-            vid.currentTime = msg.position;
-          }
-          if (msg.isPlaying && vid.paused) vid.play().catch(() => { });
-          if (!msg.isPlaying && !vid.paused) vid.pause();
-          setTimeout(() => { wpSuppressSync = false; }, 250);
-        }
-      } catch { }
-    };
-
-    wpSocket.onclose = () => {
-      if ($("wpStatusBadge")) $("wpStatusBadge").textContent = "Desconectado";
-    };
-  }
-
-  function sendWpSync(action) {
-    if (wpSuppressSync || !wpSocket || wpSocket.readyState !== WebSocket.OPEN) return;
-    const vid = $("webCinemaVideo");
-    if (!vid) return;
-    wpSocket.send(JSON.stringify({
-      type: "sync",
-      action,
-      position: vid.currentTime || 0,
-      isPlaying: !vid.paused,
-      title: $("webCinemaTitle")?.textContent || "",
-      streamUrl: vid.currentSrc || vid.src || ""
-    }));
-  }
-
-  $("wpCreateRoomBtn")?.addEventListener("click", () => {
-    const code = `AW-${Math.floor(1000 + Math.random() * 9000)}`;
-    connectWatchParty(code);
-  });
-
-  $("wpJoinRoomBtn")?.addEventListener("click", () => {
-    const code = ($("wpRoomCodeInput")?.value || "").trim();
-    if (!code) return;
-    connectWatchParty(code);
-  });
-
-  $("wpChatForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const inp = $("wpChatInput");
-    const text = (inp?.value || "").trim();
-    if (!text || !wpSocket || wpSocket.readyState !== WebSocket.OPEN) return;
-    wpSocket.send(JSON.stringify({ type: "chat", text }));
-    if (inp) inp.value = "";
-  });
-
-  // =========================================================================
-  // 4. MODO CINE WEB (ANIME4K WEBGL + WEB AUDIO + AMBILIGHT + SEEK PREVIEW)
-  // =========================================================================
-  let audioCtx = null;
-  let audioSource = null;
-  let compressorNode = null;
-  let nightFilterNode = null;
-  let cinemaAnimId = null;
-  let activeStoryboard = null;
-  let preloadedNext = false;
-  let glProgram = null;
-  let glTex = null;
-
-  function setupWebAudio(videoEl) {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      audioCtx = new AC();
-      audioSource = audioCtx.createMediaElementSource(videoEl);
-      compressorNode = audioCtx.createDynamicsCompressor();
-      compressorNode.threshold.value = -26;
-      compressorNode.knee.value = 18;
-      compressorNode.ratio.value = 8;
-      compressorNode.attack.value = 0.004;
-      compressorNode.release.value = 0.25;
-
-      nightFilterNode = audioCtx.createBiquadFilter();
-      nightFilterNode.type = "lowpass";
-      nightFilterNode.frequency.value = 22000;
-
-      audioSource.connect(compressorNode);
-      compressorNode.connect(nightFilterNode);
-      nightFilterNode.connect(audioCtx.destination);
-    }
-    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => { });
-
-    const cfg = app().getConfig() || {};
-    if (compressorNode) {
-      compressorNode.ratio.value = cfg.audioNormalizerEnabled ? 10 : 1;
-      compressorNode.threshold.value = cfg.audioNormalizerEnabled ? -28 : 0;
-    }
-    if (nightFilterNode) {
-      nightFilterNode.frequency.value = cfg.nightModeAudioEnabled ? 3600 : 22000;
-    }
-  }
-
-  function initAnime4kGl(canvas, video) {
-    const gl = canvas.getContext("webgl");
-    if (!gl) return null;
-    if (!glProgram) {
-      const vs = `attribute vec2 aPos; varying vec2 vUv; void main(){ vUv = aPos*0.5+0.5; vUv.y = 1.0 - vUv.y; gl_Position = vec4(aPos,0.0,1.0); }`;
-      // Anime4K-inspired adaptive luma sharpening + deblocking shader
-      const fs = `
-        precision mediump float;
-        uniform sampler2D uTex;
-        uniform vec2 uStep;
-        varying vec2 vUv;
-        float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
-        void main(){
-          vec3 c = texture2D(uTex, vUv).rgb;
-          vec3 n = texture2D(uTex, vUv + vec2(0.0, -uStep.y)).rgb;
-          vec3 s = texture2D(uTex, vUv + vec2(0.0,  uStep.y)).rgb;
-          vec3 e = texture2D(uTex, vUv + vec2( uStep.x, 0.0)).rgb;
-          vec3 w = texture2D(uTex, vUv + vec2(-uStep.x, 0.0)).rgb;
-          float lc = luma(c);
-          float avg = (luma(n)+luma(s)+luma(e)+luma(w))*0.25;
-          float edge = clamp((lc - avg) * 1.45, -0.18, 0.18);
-          gl_FragColor = vec4(clamp(c + edge, 0.0, 1.0), 1.0);
-        }`;
-      const compile = (type, src) => {
-        const sh = gl.createShader(type);
-        gl.shaderSource(sh, src);
-        gl.compileShader(sh);
-        return sh;
-      };
-      glProgram = gl.createProgram();
-      gl.attachShader(glProgram, compile(gl.VERTEX_SHADER, vs));
-      gl.attachShader(glProgram, compile(gl.FRAGMENT_SHADER, fs));
-      gl.linkProgram(glProgram);
-      gl.useProgram(glProgram);
-
-      const buf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-      const loc = gl.getAttribLocation(glProgram, "aPos");
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-
-      glTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, glTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    }
-    return gl;
-  }
-
-  function renderCinemaFrame() {
-    const modal = $("webCinemaModal");
-    const vid = $("webCinemaVideo");
-    if (!modal || modal.classList.contains("hidden") || !vid) {
-      cinemaAnimId = null;
-      return;
-    }
-
-    const cfg = app().getConfig() || {};
-    if (cfg.ambilightEnabled && vid.readyState >= 2) {
-      const amb = $("ambilightCanvas");
-      if (amb) {
-        const ctx = amb.getContext("2d");
-        if (ctx) {
-          amb.width = 48;
-          amb.height = 27;
-          ctx.drawImage(vid, 0, 0, 48, 27);
-        }
-      }
-    }
-
-    const a4kCanvas = $("anime4kCanvas");
-    if (cfg.anime4KEnabled && a4kCanvas && vid.readyState >= 2 && vid.videoWidth > 0) {
-      a4kCanvas.classList.remove("hidden");
-      vid.style.opacity = "0";
-      vid.style.position = "absolute";
-      if (a4kCanvas.width !== vid.videoWidth || a4kCanvas.height !== vid.videoHeight) {
-        a4kCanvas.width = vid.videoWidth;
-        a4kCanvas.height = vid.videoHeight;
-      }
-      const gl = initAnime4kGl(a4kCanvas, vid);
-      if (gl) {
-        gl.viewport(0, 0, a4kCanvas.width, a4kCanvas.height);
-        gl.bindTexture(gl.TEXTURE_2D, glTex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
-        gl.uniform2f(gl.getUniformLocation(glProgram, "uStep"), 1.0 / a4kCanvas.width, 1.0 / a4kCanvas.height);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      }
-    } else if (a4kCanvas) {
-      a4kCanvas.classList.add("hidden");
-      vid.style.opacity = "1";
-      vid.style.position = "static";
-    }
-
-    cinemaAnimId = requestAnimationFrame(renderCinemaFrame);
-  }
-
-  function formatSec(sec) {
-    if (!isFinite(sec) || sec < 0) return "00:00";
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  }
-
-  async function openWebCinema(streamUrl, title, offlineFileName = null) {
-    const modal = $("webCinemaModal");
-    const vid = $("webCinemaVideo");
-    if (!modal || !vid) return;
-
-    $("webCinemaTitle").textContent = title || "AnimeW · Modo Cine";
-    modal.classList.remove("hidden");
-    preloadedNext = false;
-    activeStoryboard = null;
-
-    if (streamUrl) {
-      vid.src = streamUrl;
-    }
-
-    // Windows SMTC via WebView2 MediaSession API
-    if ("mediaSession" in navigator) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: title || "AnimeW",
-        artist: "AnimeW Streaming",
-        artwork: [{ src: "/assets/animew-icon.png", sizes: "512x512", type: "image/png" }]
-      });
-      navigator.mediaSession.setActionHandler("play", () => vid.play());
-      navigator.mediaSession.setActionHandler("pause", () => vid.pause());
-    }
-
-    setupWebAudio(vid);
-    vid.play().catch(() => { });
-    if (!cinemaAnimId) cinemaAnimId = requestAnimationFrame(renderCinemaFrame);
-
-    // Storyboard para Seek Preview
-    try {
-      const q = offlineFileName ? `?file=${encodeURIComponent(offlineFileName)}` : "";
-      const sb = await app().api(`/api/video/storyboard${q}`);
-      if (sb && sb.imageUrl) activeStoryboard = sb;
-    } catch { }
-  }
-
-  $("wpOpenCinemaBtn")?.addEventListener("click", async () => {
-    try {
-      const st = await app().api("/api/session/status");
-      if (st?.active && st.streamUrl) {
-        openWebCinema(st.streamUrl, st.title || "Watch Party");
-      } else {
-        openWebCinema("", "Watch Party · Esperando reproducción");
-      }
-    } catch {
-      openWebCinema("", "Watch Party");
-    }
-  });
-
-  $("closeWebCinemaBtn")?.addEventListener("click", () => {
-    const modal = $("webCinemaModal");
-    const vid = $("webCinemaVideo");
-    if (vid) vid.pause();
-    if (modal) modal.classList.add("hidden");
-    if (cinemaAnimId) {
-      cancelAnimationFrame(cinemaAnimId);
-      cinemaAnimId = null;
-    }
-  });
-
-  const cinemaVid = $("webCinemaVideo");
-  if (cinemaVid) {
-    cinemaVid.addEventListener("play", () => {
-      $("cinemaPlayPauseBtn").textContent = "⏸";
-      sendWpSync("play");
-    });
-    cinemaVid.addEventListener("pause", () => {
-      $("cinemaPlayPauseBtn").textContent = "▶";
-      sendWpSync("pause");
-    });
-    cinemaVid.addEventListener("seeked", () => sendWpSync("seek"));
-    cinemaVid.addEventListener("timeupdate", () => {
-      const dur = cinemaVid.duration || 0;
-      const cur = cinemaVid.currentTime || 0;
-      $("cinemaTimeLabel").textContent = `${formatSec(cur)} / ${formatSec(dur)}`;
-      if (dur > 0) {
-        $("cinemaSeekBar").value = Math.round((cur / dur) * 1000);
-        // Pre-carga del siguiente episodio cuando faltan <= 120s
-        if (!preloadedNext && dur - cur <= 120 && (app().getConfig()?.preloadNextEpisodeEnabled ?? true)) {
-          preloadedNext = true;
-          const nextUrl = app().getActiveMetaSeries()?.nextEpisodeTorrentUrl;
-          if (nextUrl) {
-            app().api("/api/session/prefetch", {
-              method: "POST",
-              body: JSON.stringify({ torrentUrl: nextUrl })
-            }).catch(() => { });
-          }
-        }
-      }
-    });
-  }
-
-  $("cinemaPlayPauseBtn")?.addEventListener("click", () => {
-    if (!cinemaVid) return;
-    if (cinemaVid.paused) cinemaVid.play().catch(() => { });
-    else cinemaVid.pause();
-  });
-
-  $("cinemaSeekBar")?.addEventListener("input", (e) => {
-    if (!cinemaVid || !cinemaVid.duration) return;
-    cinemaVid.currentTime = (Number(e.target.value) / 1000) * cinemaVid.duration;
-  });
-
-  $("cinemaSeekBar")?.addEventListener("mousemove", (e) => {
-    const preview = $("cinemaSeekPreview");
-    const thumb = $("cinemaPreviewThumb");
-    const timeEl = $("cinemaPreviewTime");
-    if (!preview || !cinemaVid || !cinemaVid.duration) return;
-
-    const rect = e.target.getBoundingClientRect();
-    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const sec = pct * cinemaVid.duration;
-    preview.style.left = `${pct * 100}%`;
-    timeEl.textContent = formatSec(sec);
-
-    if (activeStoryboard) {
-      const idx = Math.min(activeStoryboard.totalFrames - 1, Math.floor(sec / activeStoryboard.intervalSeconds));
-      const col = idx % activeStoryboard.columns;
-      const row = Math.floor(idx / activeStoryboard.columns);
-      thumb.style.backgroundImage = `url(${activeStoryboard.imageUrl})`;
-      thumb.style.backgroundPosition = `-${col * activeStoryboard.thumbWidth}px -${row * activeStoryboard.thumbHeight}px`;
-      thumb.style.display = "block";
-    } else {
-      thumb.style.display = "none";
-    }
-    preview.classList.remove("hidden");
-  });
-
-  $("cinemaSeekBar")?.addEventListener("mouseleave", () => {
-    $("cinemaSeekPreview")?.classList.add("hidden");
-  });
-
-  $("cinemaFullscreenBtn")?.addEventListener("click", () => {
-    const stage = $("webCinemaModal");
-    if (!document.fullscreenElement) stage?.requestFullscreen?.().catch(() => { });
-    else document.exitFullscreen?.().catch(() => { });
-  });
-
-  $("cinemaPartyToggleBtn")?.addEventListener("click", () => {
-    $("webCinemaPartyOverlay")?.classList.toggle("hidden");
-  });
-
-  async function toggleEnhancement(key, btnId) {
-    const cfg = app().getConfig() || {};
-    cfg[key] = !cfg[key];
-    const updated = await app().api("/api/config/enhancements", {
-      method: "POST",
-      body: JSON.stringify({
-        anime4KEnabled: !!cfg.anime4KEnabled,
-        audioNormalizerEnabled: !!cfg.audioNormalizerEnabled,
-        nightModeAudioEnabled: !!cfg.nightModeAudioEnabled,
-        ambilightEnabled: cfg.ambilightEnabled ?? true,
-        preloadNextEpisodeEnabled: cfg.preloadNextEpisodeEnabled ?? true
-      })
-    });
-    app().setConfig(updated);
-    $(btnId)?.classList.toggle("active-toggle", !!updated[key]);
-    if (cinemaVid) setupWebAudio(cinemaVid);
-  }
-
-  $("cinemaAnime4kBtn")?.addEventListener("click", () => toggleEnhancement("anime4KEnabled", "cinemaAnime4kBtn"));
-  $("cinemaNormalizerBtn")?.addEventListener("click", () => toggleEnhancement("audioNormalizerEnabled", "cinemaNormalizerBtn"));
-  $("cinemaNightBtn")?.addEventListener("click", () => toggleEnhancement("nightModeAudioEnabled", "cinemaNightBtn"));
-  $("cinemaAmbilightBtn")?.addEventListener("click", () => toggleEnhancement("ambilightEnabled", "cinemaAmbilightBtn"));
-
-  // =========================================================================
   // 5. AJUSTES: SCRAPERS MODULARES, AUTO-LIMPIEZA, TELEGRAM BACKUP, MEJORAS
   // =========================================================================
   async function loadModularScrapersList() {
@@ -810,19 +470,20 @@
     app().setConfig(cfg);
   });
 
-  for (const id of ["enhAnime4kToggle", "enhNormalizerToggle", "enhNightModeToggle", "enhAmbilightToggle", "enhPreloadNextToggle"]) {
+  for (const id of ["enhAnime4kToggle", "enhPreloadNextToggle"]) {
     $(id)?.addEventListener("change", async () => {
-      const cfg = await app().api("/api/config/enhancements", {
+      const cfg = app().getConfig() || {};
+      const updated = await app().api("/api/config/enhancements", {
         method: "POST",
         body: JSON.stringify({
           anime4KEnabled: !!$("enhAnime4kToggle")?.checked,
-          audioNormalizerEnabled: !!$("enhNormalizerToggle")?.checked,
-          nightModeAudioEnabled: !!$("enhNightModeToggle")?.checked,
-          ambilightEnabled: !!$("enhAmbilightToggle")?.checked,
+          audioNormalizerEnabled: !!cfg.audioNormalizerEnabled,
+          nightModeAudioEnabled: !!cfg.nightModeAudioEnabled,
+          ambilightEnabled: cfg.ambilightEnabled ?? true,
           preloadNextEpisodeEnabled: !!$("enhPreloadNextToggle")?.checked
         })
       });
-      app().setConfig(cfg);
+      app().setConfig(updated);
     });
   }
 
@@ -831,9 +492,6 @@
     if ($("autoCleanDaysInput")) $("autoCleanDaysInput").value = cfg.autoCleanWatchedDays ?? 0;
     if ($("tgAutoBackupToggle")) $("tgAutoBackupToggle").checked = !!cfg.autoTelegramBackupEnabled;
     if ($("enhAnime4kToggle")) $("enhAnime4kToggle").checked = !!cfg.anime4KEnabled;
-    if ($("enhNormalizerToggle")) $("enhNormalizerToggle").checked = !!cfg.audioNormalizerEnabled;
-    if ($("enhNightModeToggle")) $("enhNightModeToggle").checked = !!cfg.nightModeAudioEnabled;
-    if ($("enhAmbilightToggle")) $("enhAmbilightToggle").checked = cfg.ambilightEnabled ?? true;
     if ($("enhPreloadNextToggle")) $("enhPreloadNextToggle").checked = cfg.preloadNextEpisodeEnabled ?? true;
     loadModularScrapersList();
   });
@@ -886,7 +544,7 @@
         $("closeMetaDrawerBtn")?.click();
         $("closeSettingsBtn")?.click();
         $("closeRandomPickerBtn")?.click();
-        $("closeWebCinemaBtn")?.click();
+        
       }
     }
     requestAnimationFrame(pollGamepad);

@@ -49,6 +49,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private readonly BiblioKudoService _biblioKudo;
     private readonly JkAnimeService _jkAnime;
     private readonly MonosChinosService _monosChinos;
+    private readonly AnimeAv1Service _animeAv1;
     private readonly ModularScraperService? _modularScrapers;
     private readonly SemaphoreSlim _preloadLock = new(1, 1);
     private string? _preloadedWebUrl;
@@ -94,6 +95,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
         _biblioKudo = new BiblioKudoService(http, _animeFlv);
         _jkAnime = new JkAnimeService(http, _animeFlv);
         _monosChinos = new MonosChinosService(http, _animeFlv);
+        _animeAv1 = new AnimeAv1Service(http, _animeFlv);
 
         // Parámetros inspirados en server-settings.json (btProfile: "ultra-fast" de Stremio):
         // StaleRequestTimeout reducido de 40s a 9s (inspirado en btRequestTimeout de Stremio) para evitar
@@ -271,7 +273,10 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 _directStreamUrl = resolvedUrl;
                 _directStreamReferer = referer;
                 _activeFileFullPath = null;
-                var playbackUrl = _localServerPort > 0
+                var isHlsStream = resolvedUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                  resolvedUrl.Contains("/hls", StringComparison.OrdinalIgnoreCase) ||
+                                  resolvedUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
+                var playbackUrl = (!isHlsStream && _localServerPort > 0)
                     ? $"http://127.0.0.1:{_localServerPort}/api/proxy-stream/{_sessionId}"
                     : resolvedUrl;
                 if (request.DownloadOnly)
@@ -469,7 +474,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 ? await _jkAnime.ResolveEpisodeStreamAsync(webPageUrl, ct)
                 : hasWebUri && MonosChinosService.IsMonosChinosUri(webUri!)
                     ? await _monosChinos.ResolveEpisodeStreamAsync(webPageUrl, ct)
-                    : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
+                    : hasWebUri && AnimeAv1Service.IsAnimeAv1Uri(webUri!)
+                        ? await _animeAv1.ResolveEpisodeStreamAsync(webPageUrl, ct)
+                        : hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!))
                         ? await _biblioKudo.ResolveEpisodeStreamAsync(webPageUrl, ct)
                         : await _animeFlv.ResolveEpisodeStreamAsync(webPageUrl, ct);
     }
@@ -954,7 +961,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     HasMetadata = true,
                     Progress = 100,
                     ActiveFileProgress = _keepAsDownload ? Math.Round(_directDownloadPercent, 1) : 0,
-                    StreamUrl = _directStreamUrl,
+                    StreamUrl = $"/api/proxy-stream/{_sessionId}",
                     ErrorMessage = _errorMessage
                 };
             }
@@ -1013,6 +1020,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
             AvailablePeers = manager.Peers.Available,
             ActiveFileIndex = _activeFileIndex,
             ActiveFileName = activeFileName,
+            StreamUrl = _activeFileIndex >= 0 && !string.IsNullOrWhiteSpace(activeFileName)
+                ? $"/api/stream/{_sessionId}/{_activeFileIndex}/{Uri.EscapeDataString(activeFileName)}"
+                : null,
             Files = files,
             ErrorMessage = _errorMessage
         };

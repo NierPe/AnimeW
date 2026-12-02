@@ -229,6 +229,21 @@ public sealed class SourceStoreService
         }
     }
 
+    public async Task SetAnime4KEnabledAsync(bool enabled)
+    {
+        await _lock.WaitAsync();
+        try
+        {
+            var config = await LoadInternalAsync();
+            config.Anime4KEnabled = enabled;
+            await SaveInternalAsync(config);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public async Task SaveSeriesTrackPreferenceAsync(string animeTitle, string? audioTrackName, string? subtitleTrackName)
     {
         if (string.IsNullOrWhiteSpace(animeTitle)) return;

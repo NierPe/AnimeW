@@ -53,6 +53,7 @@ public sealed partial class FeedDiscoveryService
     private readonly BiblioKudoService _biblioKudo;
     private readonly JkAnimeService _jkAnime;
     private readonly MonosChinosService _monosChinos;
+    private readonly AnimeAv1Service _animeAv1;
     private readonly TelegramService? _telegram;
     private readonly ModularScraperService? _modularScrapers;
 
@@ -66,7 +67,10 @@ public sealed partial class FeedDiscoveryService
         _biblioKudo = new BiblioKudoService(http, _animeFlv);
         _jkAnime = new JkAnimeService(http, _animeFlv);
         _monosChinos = new MonosChinosService(http, _animeFlv);
+        _animeAv1 = new AnimeAv1Service(http, _animeFlv);
     }
+
+    public AnimeAv1Service AnimeAv1 => _animeAv1;
 
     public Task FillMissingCoversAsync(IEnumerable<CatalogItem> items, CancellationToken ct = default)
         => _animeFlv.FillMissingCoversAsync(items, ct);
@@ -158,6 +162,11 @@ public sealed partial class FeedDiscoveryService
         if (MonosChinosService.IsMonosChinosUri(baseUri))
         {
             return await _monosChinos.FetchCatalogAsync(baseUri, rawSearchQuery, genre, page, ct);
+        }
+
+        if (AnimeAv1Service.IsAnimeAv1Uri(baseUri))
+        {
+            return await _animeAv1.FetchCatalogAsync(baseUri, rawSearchQuery, genre, page, ct);
         }
 
         // 2) URL directa a archivo .torrent

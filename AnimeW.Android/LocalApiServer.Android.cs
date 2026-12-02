@@ -375,7 +375,31 @@ public sealed partial class LocalApiServer
 
         if (method == "POST" && path == "/api/update/check")
         {
-            await WriteJsonAsync(outStream, new UpdateCheckResult(false, Services.AutoUpdateService.CurrentVersion, null, "Actualizaciones manuales en Android."), ct: ct);
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var res = await Updater.CheckForUpdateAsync(cfg.UpdateFolderUrl, ct);
+                await WriteJsonAsync(outStream, res, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new UpdateCheckResult(false, Services.AutoUpdateService.CurrentVersion, null, $"Error al comprobar: {ex.Message}"), 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/update/install")
+        {
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var res = await Updater.ApplyPendingUpdateAsync(cfg.UpdateFolderUrl, ct);
+                await WriteJsonAsync(outStream, res, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new UpdateCheckResult(false, Services.AutoUpdateService.CurrentVersion, null, $"Error al instalar: {ex.Message}"), 400, ct);
+            }
             return;
         }
 

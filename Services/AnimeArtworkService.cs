@@ -43,11 +43,9 @@ public sealed partial class AnimeArtworkService
         LoadCacheFromDisk();
     }
 
-    public async Task EnrichCatalogItemsAsync(List<CatalogItem> items, CancellationToken ct = default)
+    public void ApplyCachedArtwork(List<CatalogItem> items)
     {
         if (items.Count == 0) return;
-
-        // 1. Paso rápido en memoria (0ms): aplicar carátulas ya conocidas instantáneamente
         foreach (var item in items)
         {
             var clean = !string.IsNullOrWhiteSpace(item.AnimeTitle)
@@ -66,12 +64,23 @@ public sealed partial class AnimeArtworkService
                 ApplyArtworkToItem(item, art);
             }
         }
+    }
+
+    public async Task EnrichCatalogItemsAsync(List<CatalogItem> items, CancellationToken ct = default, bool onlyMissingCovers = false)
+    {
+        if (items.Count == 0) return;
+
+        // 1. Paso rápido en memoria (0ms): aplicar carátulas ya conocidas instantáneamente
+        ApplyCachedArtwork(items);
 
         var uniqueKeys = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var item in items)
         {
+            if (onlyMissingCovers && !string.IsNullOrWhiteSpace(item.CoverImageUrl))
+                continue;
+
             var clean = item.AnimeTitle;
             if (!string.IsNullOrWhiteSpace(clean) &&
                 (!_cache.TryGetValue(clean, out var cached) || string.IsNullOrWhiteSpace(cached.CoverUrl)) &&
@@ -84,7 +93,7 @@ public sealed partial class AnimeArtworkService
         if (uniqueKeys.Count > 0)
         {
             using var enrichCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            enrichCts.CancelAfter(TimeSpan.FromMilliseconds(3200));
+            enrichCts.CancelAfter(TimeSpan.FromMilliseconds(onlyMissingCovers ? 1500 : 3200));
             try
             {
                 await Task.WhenAll(uniqueKeys.Take(48).Chunk(12).Select(chunk => FetchAniListBatchAsync(chunk, enrichCts.Token)));
@@ -93,17 +102,20 @@ public sealed partial class AnimeArtworkService
             {
             }
 
-            // Solo usar Jikan para títulos que realmente NO tienen ninguna imagen (evita demorar Estrenos Recientes)
-            var itemsWithoutCover = items
-                .Where(i => string.IsNullOrWhiteSpace(i.CoverImageUrl) && !string.IsNullOrWhiteSpace(i.AnimeTitle))
-                .Select(i => i.AnimeTitle)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Where(k => !_cache.TryGetValue(k, out var a) || string.IsNullOrWhiteSpace(a.CoverUrl))
-                .Take(12)
-                .ToList();
-            if (itemsWithoutCover.Count > 0 && !ct.IsCancellationRequested)
+            if (!onlyMissingCovers)
             {
-                await FetchJikanFallbackBatchAsync(itemsWithoutCover, ct);
+                // Solo usar Jikan en enriquecimiento completo en segundo plano para títulos sin imagen
+                var itemsWithoutCover = items
+                    .Where(i => string.IsNullOrWhiteSpace(i.CoverImageUrl) && !string.IsNullOrWhiteSpace(i.AnimeTitle))
+                    .Select(i => i.AnimeTitle)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(k => !_cache.TryGetValue(k, out var a) || string.IsNullOrWhiteSpace(a.CoverUrl))
+                    .Take(12)
+                    .ToList();
+                if (itemsWithoutCover.Count > 0 && !ct.IsCancellationRequested)
+                {
+                    await FetchJikanFallbackBatchAsync(itemsWithoutCover, ct);
+                }
             }
 
             _ = SaveCacheToDiskAsync();

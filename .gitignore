@@ -5,6 +5,7 @@ publish-sc/
 installer/
 data/
 tools/*.exe
+tools/*.dll
 *.pfx
 *.cer
 *.user

@@ -183,6 +183,11 @@
 
         <!-- 2) Reproductor Nativo Integrado (MKV / x265 10-bit / AV1 / Subtítulos ASS / Dual Audio) -->
         <Grid x:Name="NativePlayerRoot" Visibility="Collapsed" Background="#000000" Focusable="True" MouseMove="OnPlayerMouseMove">
+            <wv2:WebView2 x:Name="Anime4kWebView"
+                          Visibility="Collapsed"
+                          DefaultBackgroundColor="#FF000000"
+                          IsHitTestVisible="False" />
+
             <!-- Lienzo de video nativo acelerado por GPU (siempre a tamaño completo, sin encogerse) -->
             <vlc:VideoView x:Name="VlcVideoView"
                            Background="Black"
@@ -357,7 +362,7 @@
                         </StackPanel>
                     </Border>
 
-                    <Grid x:Name="BufferingCard" Visibility="Collapsed" Background="#EE07090F">
+                    <Grid x:Name="BufferingCard" Visibility="Collapsed" Background="#FF07090F">
                         <!-- Imagen de fondo cinematográfica del anime -->
                         <Image x:Name="LoadingBackdropImage"
                                Stretch="UniformToFill"
@@ -382,14 +387,11 @@
                                     Width="148"
                                     Height="210"
                                     CornerRadius="14"
-                                    BorderBrush="#66FFFFFF"
+                                    BorderBrush="#55FFFFFF"
                                     BorderThickness="1.5"
                                     HorizontalAlignment="Center"
                                     Margin="0,0,0,22"
                                     ClipToBounds="True">
-                                <Border.Effect>
-                                    <DropShadowEffect Color="#000000" BlurRadius="28" ShadowDepth="8" Opacity="0.75" />
-                                </Border.Effect>
                                 <Image x:Name="LoadingPosterImage" Stretch="UniformToFill" />
                             </Border>
 
@@ -515,6 +517,17 @@
                             </StackPanel>
 
                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="NormalAnime4kBtn"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Margin="0,0,8,0"
+                                        Padding="10,5"
+                                        FontSize="12"
+                                        BorderBrush="#475569"
+                                        ToolTip="Activar/desactivar Anime4K WebGL en reproducción normal"
+                                        Click="OnAnime4kToggleClick">
+                                    <TextBlock x:Name="NormalAnime4kBtnText" Text="✨ Anime4K: OFF" VerticalAlignment="Center" Foreground="#CBD5E1" FontWeight="SemiBold" />
+                                </Button>
+
                                 <StackPanel x:Name="EpisodePickerGroup" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,4,0">
                                     <Viewbox Width="14" Height="14" VerticalAlignment="Center" Margin="0,0,5,0">
                                         <Canvas Width="24" Height="24">
@@ -668,6 +681,19 @@
                                 </Button>
                             </Grid>
 
+                            <!-- Anime4K / Nitidez HD -->
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Text="Anime4K / Nitidez HD" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
+                                <Button x:Name="Anime4kToggleBtn"
+                                        HorizontalAlignment="Right"
+                                        Style="{StaticResource DarkButtonStyle}"
+                                        Padding="12,5"
+                                        ClickMode="Press"
+                                        Click="OnAnime4kToggleClick">
+                                    <TextBlock x:Name="Anime4kLabel" Text="OFF" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
+                                </Button>
+                            </Grid>
+
                             <!-- Estadísticas técnicas -->
                             <Grid>
                                 <TextBlock Text="Estadísticas técnicas (I)" Foreground="#CBD5E1" FontSize="12.5" VerticalAlignment="Center" />
@@ -680,6 +706,37 @@
                                     <TextBlock x:Name="StatsToggleLabel" Text="OFF" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
                                 </Button>
                             </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Indicador compacto de tiempo sobre la barra inferior (sin Popup Win32 ni relayout para evitar parpadeo) -->
+                    <Border x:Name="SeekbarPreviewBox"
+                            IsHitTestVisible="False"
+                            Opacity="0"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,0,96"
+                            Background="#E60F172A"
+                            BorderBrush="#F47521"
+                            BorderThickness="1.2"
+                            CornerRadius="8"
+                            Padding="6">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="SeekbarPreviewTransform" X="0" />
+                        </Border.RenderTransform>
+                        <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                            <Image x:Name="SeekbarPreviewImage"
+                                   Width="168"
+                                   Height="95"
+                                   Stretch="UniformToFill"
+                                   Margin="0,0,0,5"
+                                   Visibility="Collapsed" />
+                            <TextBlock x:Name="SeekbarPreviewTimeText"
+                                       Text="00:00"
+                                       Foreground="#F8FAFC"
+                                       FontSize="11.5"
+                                       FontWeight="Bold"
+                                       HorizontalAlignment="Center" />
                         </StackPanel>
                     </Border>
 
@@ -722,44 +779,13 @@
                                 Value="0"
                                 Style="{StaticResource CrunchySliderStyle}"
                                 VerticalAlignment="Center"
-                                IsMoveToPointEnabled="True"
+                                IsMoveToPointEnabled="False"
                                 PreviewMouseLeftButtonDown="OnTimelineMouseDown"
                                 PreviewMouseLeftButtonUp="OnTimelineMouseUp"
                                 ValueChanged="OnTimelineValueChanged"
                                 PreviewMouseMove="OnTimelineMouseMove"
                                 MouseLeave="OnTimelineMouseLeave"
                                 LostMouseCapture="OnTimelineLostMouseCapture" />
-
-                        <!-- Indicador compacto de tiempo al pasar el ratón -->
-                        <Popup x:Name="SeekbarPreviewPopup"
-                               PlacementTarget="{Binding ElementName=TimelineSlider}"
-                               Placement="Top"
-                               AllowsTransparency="True"
-                               IsOpen="False"
-                               HorizontalOffset="0"
-                               VerticalOffset="-8">
-                            <Border IsHitTestVisible="False"
-                                    Background="#E60F172A"
-                                    BorderBrush="#F47521"
-                                    BorderThickness="1.2"
-                                    CornerRadius="8"
-                                    Padding="6">
-                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
-                                    <Image x:Name="SeekbarPreviewImage"
-                                           Width="168"
-                                           Height="95"
-                                           Stretch="UniformToFill"
-                                           Margin="0,0,0,5"
-                                           Visibility="Collapsed" />
-                                    <TextBlock x:Name="SeekbarPreviewTimeText"
-                                               Text="00:00"
-                                               Foreground="#F8FAFC"
-                                               FontSize="11.5"
-                                               FontWeight="Bold"
-                                               HorizontalAlignment="Center" />
-                                </StackPanel>
-                            </Border>
-                        </Popup>
 
                         <TextBlock x:Name="TotalTimeText"
                                    Grid.Column="2"

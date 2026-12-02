@@ -111,7 +111,7 @@ public sealed partial class MonosChinosService
         var animeEntries = ParseSearchAnimes(searchHtml, origin);
 
         var episodeItems = new List<CatalogItem>();
-        var topAnimes = animeEntries.Take(2).ToList();
+        var topAnimes = animeEntries.Take(12).ToList();
         var episodeLists = await Task.WhenAll(topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, ct)));
 
         foreach (var list in episodeLists)
@@ -190,16 +190,22 @@ public sealed partial class MonosChinosService
         }
 
         var errors = new List<string>();
-        foreach (var (serverName, embedUrl) in candidates.OrderBy(c => ServerPriority(c.ServerName)))
+        foreach (var (serverName, embedUrl) in candidates.OrderBy(c => ServerPriority(c.ServerName, c.EmbedUrl)).Take(6))
         {
             try
             {
-                var resolved = await _extractor.TryExtractFromEmbedAsync(serverName, embedUrl, pageUrl, ct);
+                using var serverCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                serverCts.CancelAfter(TimeSpan.FromSeconds(8));
+                var resolved = await _extractor.TryExtractFromEmbedAsync(serverName, embedUrl, pageUrl, serverCts.Token);
                 if (resolved is not null)
                 {
                     return resolved;
                 }
                 errors.Add($"{serverName}: sin stream");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                errors.Add($"{serverName}: timeout");
             }
             catch (Exception ex)
             {
@@ -213,19 +219,21 @@ public sealed partial class MonosChinosService
                 : "No se pudo extraer ningún stream compatible de MonosChinos.");
     }
 
-    private static int ServerPriority(string serverName)
+    private static int ServerPriority(string serverName, string embedUrl)
     {
-        var s = serverName.ToLowerInvariant();
-        if (s.Contains("streamwish")) return 1;
-        if (s.Contains("vidhide")) return 2;
+        var s = $"{serverName} {embedUrl}".ToLowerInvariant();
+        if (s.Contains("hls")) return 1;
+        if (s.Contains("mp4upload")) return 2;
         if (s.Contains("voe")) return 3;
-        if (s.Contains("filemoon")) return 4;
-        if (s.Contains("streamtape")) return 5;
-        if (s.Contains("mixdrop")) return 6;
-        if (s.Contains("dood")) return 7;
-        if (s.Contains("mp4upload")) return 8;
+        if (s.Contains("streamtape")) return 4;
+        if (s.Contains("filemoon")) return 5;
+        if (s.Contains("streamwish")) return 6;
+        if (s.Contains("vidhide")) return 7;
+        if (s.Contains("dood")) return 8;
         if (s.Contains("uqload")) return 9;
-        return 20;
+        if (s.Contains("mixdrop")) return 10;
+        if (s.Contains("byse")) return 18;
+        return 15;
     }
 
     private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(
@@ -266,9 +274,30 @@ public sealed partial class MonosChinosService
         var tag = dtMatch.Value;
         var totalStr = ExtractAttr(tag, "data-e");
         var slug = ExtractAttr(tag, "data-u");
-        if (string.IsNullOrWhiteSpace(slug) || !int.TryParse(totalStr, out var total) || total <= 0)
+        if (string.IsNullOrWhiteSpace(slug) || !int.TryParse(totalStr, out var total) || total < 0)
         {
             return [];
+        }
+
+        if (total == 0)
+        {
+            return
+            [
+                new CatalogItem
+                {
+                    Title = string.IsNullOrWhiteSpace(title) ? "Especial / Película" : $"{title} — Ep. 1",
+                    AnimeTitle = title,
+                    EpisodeTag = "Ep. 1",
+                    CoverImageUrl = fallbackCover,
+                    WebStreamPageUrl = $"{origin}/ver/{slug}/0",
+                    ReleaseGroup = "MonosChinos",
+                    PublishedAt = DateTimeOffset.UtcNow,
+                    PublishedDisplay = "MonosChinos",
+                    IsRecent = true,
+                    Category = "MonosChinos",
+                    PageOrder = 0
+                }
+            ];
         }
 
         var items = new List<CatalogItem>(total);

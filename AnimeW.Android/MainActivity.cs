@@ -40,6 +40,7 @@ public class MainActivity : Activity
     private LocalApiServer? _server;
     private WebView? _webView;
     private FrameLayout? _rootLayout;
+    private PcRemoteController? _remoteController;
 
     // Escenario nativo del Reproductor + Pantalla de Carga Cinematográfica
     private FrameLayout? _playerOverlay;
@@ -122,6 +123,9 @@ public class MainActivity : Activity
             _webView = CreateWebView();
             _rootLayout.AddView(_webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
 
+            _remoteController = new PcRemoteController(this, _rootLayout);
+            _webView.AddJavascriptInterface(new AndroidJsBridge(this), "AnimeWAndroid");
+
             SetContentView(_rootLayout);
             ConfigureSystemBarsAndInsets(_rootLayout);
 
@@ -151,9 +155,11 @@ public class MainActivity : Activity
             srv.Streamer.StreamReady += OnStreamReady;
             srv.Streamer.DirectStreamReady += OnDirectStreamReady;
             srv.Streamer.SessionFailed += OnSessionFailed;
+            srv.Updater.AndroidApkReadyToInstall += apkPath => RunOnUiThread(() => InstallDownloadedApk(apkPath));
 
             await srv.StartAsync().ConfigureAwait(false);
             _server = srv;
+            srv.Updater.CheckAndApplyInBackground();
 
             RunOnUiThread(() =>
             {
@@ -1022,6 +1028,19 @@ public class MainActivity : Activity
 
     public override bool OnKeyDown(Keycode keyCode, KeyEvent? e)
     {
+        if (_remoteController?.IsOverlayVisible == true)
+        {
+            if (keyCode == Keycode.Back)
+            {
+                _remoteController.Hide();
+                return true;
+            }
+            if (_remoteController.HandleVolumeKey(keyCode))
+            {
+                return true;
+            }
+        }
+
         if (keyCode == Keycode.Back)
         {
             if (_isPlayerVisible)
@@ -1111,10 +1130,55 @@ public class MainActivity : Activity
     {
         base.OnDestroy();
         _artworkLoadCts?.Cancel();
+        _remoteController?.Dispose();
         _videoView?.StopPlayback();
         if (_server is not null)
         {
             _ = _server.DisposeAsync().AsTask();
+        }
+    }
+
+    private void InstallDownloadedApk(string apkPath)
+    {
+        try
+        {
+            if (!File.Exists(apkPath))
+            {
+                Toast.MakeText(this, "No se encontró el APK descargado.", ToastLength.Short)?.Show();
+                return;
+            }
+
+            if (OperatingSystem.IsAndroidVersionAtLeast(26) && PackageManager is { } pm && !pm.CanRequestPackageInstalls())
+            {
+                Toast.MakeText(this, "Activa 'Permitir desde esta fuente' para instalar la actualización.", ToastLength.Long)?.Show();
+                var permIntent = new Intent(
+                    global::Android.Provider.Settings.ActionManageUnknownAppSources,
+                    AndroidUri.Parse($"package:{PackageName}"));
+                permIntent.AddFlags(ActivityFlags.NewTask);
+                StartActivity(permIntent);
+                return;
+            }
+
+            ApkContentProvider.ActiveApkPath = apkPath;
+            var contentUri = AndroidUri.Parse($"content://{ApkContentProvider.Authority}/{Uri.EscapeDataString(Path.GetFileName(apkPath))}");
+            var intent = new Intent(Intent.ActionView);
+            intent.SetDataAndType(contentUri, "application/vnd.android.package-archive");
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission | ActivityFlags.NewTask);
+            StartActivity(intent);
+        }
+        catch (Exception ex)
+        {
+            Toast.MakeText(this, $"No se pudo abrir el instalador: {ex.Message}", ToastLength.Long)?.Show();
+        }
+    }
+
+    private sealed class AndroidJsBridge(MainActivity activity) : Java.Lang.Object
+    {
+        [JavascriptInterface]
+        [Java.Interop.Export("openPcRemote")]
+        public void OpenPcRemote()
+        {
+            activity.RunOnUiThread(() => activity._remoteController?.Show());
         }
     }
 
@@ -1125,4 +1189,27 @@ public class MainActivity : Activity
             return false;
         }
     }
+}
+
+[ContentProvider(["com.nierpe.animew.apkprovider"], Exported = false, GrantUriPermissions = true)]
+public sealed class ApkContentProvider : ContentProvider
+{
+    public const string Authority = "com.nierpe.animew.apkprovider";
+    public static string? ActiveApkPath { get; set; }
+
+    public override bool OnCreate() => true;
+
+    public override ParcelFileDescriptor? OpenFile(AndroidUri uri, string mode)
+    {
+        var path = ActiveApkPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new Java.IO.FileNotFoundException("APK no disponible");
+        return ParcelFileDescriptor.Open(new Java.IO.File(path), ParcelFileMode.ReadOnly);
+    }
+
+    public override string? GetType(AndroidUri uri) => "application/vnd.android.package-archive";
+    public override global::Android.Database.ICursor? Query(AndroidUri uri, string[]? projection, string? selection, string[]? selectionArgs, string? sortOrder) => null;
+    public override AndroidUri? Insert(AndroidUri uri, ContentValues? values) => null;
+    public override int Delete(AndroidUri uri, string? selection, string[]? selectionArgs) => 0;
+    public override int Update(AndroidUri uri, ContentValues? values, string? selection, string[]? selectionArgs) => 0;
 }

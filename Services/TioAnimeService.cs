@@ -117,7 +117,7 @@ public sealed partial class TioAnimeService
         var animeEntries = ParseSearchAnimes(searchHtml, origin);
 
         var episodeItems = new List<CatalogItem>();
-        var topAnimes = animeEntries.Take(2).ToList();
+        var topAnimes = animeEntries.Take(12).ToList();
         var animeTasks = topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, siteLabel, ct)).ToArray();
         var episodeLists = await Task.WhenAll(animeTasks);
 

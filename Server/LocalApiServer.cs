@@ -25,7 +25,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
 {
 #if !ANDROID
     private WebApplication? _app;
-    public WatchPartyHub WatchParty { get; } = new();
+    public RemoteControlHub RemoteControl { get; } = new();
 #endif
     public SourceStoreService Store { get; }
     public FeedDiscoveryService Discovery { get; }
@@ -40,6 +40,8 @@ public sealed partial class LocalApiServer : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _imageProxyGate = new(6, 6);
     private readonly ConcurrentDictionary<string, (byte[] Bytes, string ContentType)> _imageMemCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, List<CatalogItem> Items, int SourcesCount)> _azCatalogCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, CatalogResponse Data)> _catalogCache = new(StringComparer.Ordinal);
 
     public int Port { get; private set; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
@@ -99,6 +101,23 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             }
         });
 
+        app.Use(async (ctx, next) =>
+        {
+            if (!ctx.WebSockets.IsWebSocketRequest)
+            {
+                ctx.Response.Headers.AccessControlAllowOrigin = "*";
+                ctx.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
+                ctx.Response.Headers.AccessControlAllowHeaders = "Range, Content-Type, Authorization";
+                ctx.Response.Headers.AccessControlExposeHeaders = "Content-Length, Content-Range, Accept-Ranges";
+                if (HttpMethods.IsOptions(ctx.Request.Method))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status204NoContent;
+                    return;
+                }
+            }
+            await next();
+        });
+
         app.UseWebSockets();
         MapApiRoutes(app);
 
@@ -115,6 +134,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         Port = new Uri(normalizedBound).Port;
         Streamer.SetServerPort(Port);
         Telegram.SetServerPort(Port);
+        RemoteControl.StartDiscoveryListener(() => Port);
 
         // Precalentar motor DHT y sockets P2P en segundo plano desde el arranque
         Streamer.WarmUpEngineInBackground();
@@ -222,117 +242,206 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         });
 
         // Alphabetical Catalog (from ALL configured sources + library)
-        app.MapGet("/api/catalog/alphabetical", async (string? letter, string? q, string? sourceUrl, CancellationToken ct) =>
+        app.MapGet("/api/catalog/alphabetical", async (string? letter, string? q, string? sourceUrl, int? page, int? pageSize, CancellationToken ct) =>
         {
             try
             {
-                var cfg = await Store.GetConfigAsync();
-                var sourceUrls = new List<string>();
-                if (!string.IsNullOrWhiteSpace(sourceUrl))
+                var safePageSize = Math.Clamp(pageSize ?? 20, 10, 60);
+                var requestedPage = Math.Max(1, page ?? 1);
+                var cacheKey = $"{(string.IsNullOrWhiteSpace(letter) ? "ALL" : letter.Trim().ToUpperInvariant())}|{q?.Trim().ToLowerInvariant() ?? string.Empty}|{sourceUrl?.Trim() ?? string.Empty}";
+
+                List<CatalogItem> deduped;
+                int sourcesCount;
+
+                if (_azCatalogCache.TryGetValue(cacheKey, out var cached) &&
+                    cached.Items.Count > 0 &&
+                    (DateTimeOffset.UtcNow - cached.CachedAt) < TimeSpan.FromMinutes(5))
                 {
-                    sourceUrls.Add(sourceUrl.Trim());
+                    deduped = cached.Items;
+                    sourcesCount = cached.SourcesCount;
                 }
                 else
                 {
-                    foreach (var s in cfg.SavedSources)
+                    var cfg = await Store.GetConfigAsync();
+                    var sourceUrls = new List<string>();
+                    if (!string.IsNullOrWhiteSpace(sourceUrl))
                     {
-                        if (!string.IsNullOrWhiteSpace(s.Url) &&
-                            !s.Url.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
-                            !sourceUrls.Contains(s.Url.Trim(), StringComparer.OrdinalIgnoreCase))
+                        sourceUrls.Add(sourceUrl.Trim());
+                    }
+                    else
+                    {
+                        foreach (var s in cfg.SavedSources)
                         {
-                            sourceUrls.Add(s.Url.Trim());
+                            if (!string.IsNullOrWhiteSpace(s.Url) &&
+                                !s.Url.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
+                                !sourceUrls.Contains(s.Url.Trim(), StringComparer.OrdinalIgnoreCase))
+                            {
+                                sourceUrls.Add(s.Url.Trim());
+                            }
+                        }
+                        if (!string.IsNullOrWhiteSpace(cfg.LastSourceUrl) &&
+                            !cfg.LastSourceUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
+                            !sourceUrls.Contains(cfg.LastSourceUrl.Trim(), StringComparer.OrdinalIgnoreCase))
+                        {
+                            sourceUrls.Add(cfg.LastSourceUrl.Trim());
                         }
                     }
-                    if (!string.IsNullOrWhiteSpace(cfg.LastSourceUrl) &&
-                        !cfg.LastSourceUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
-                        !sourceUrls.Contains(cfg.LastSourceUrl.Trim(), StringComparer.OrdinalIgnoreCase))
-                    {
-                        sourceUrls.Add(cfg.LastSourceUrl.Trim());
-                    }
-                }
 
-                var fetchTasks = new List<Task<CatalogResponse?>>();
-                foreach (var src in sourceUrls)
-                {
-                    var pages = string.IsNullOrWhiteSpace(q) ? new[] { 1, 2 } : new[] { 1 };
-                    foreach (var p in pages)
+                    var fetchTasks = new List<Task<CatalogResponse?>>();
+                    var directItemTasks = new List<Task<List<CatalogItem>>>();
+                    foreach (var src in sourceUrls)
                     {
-                        fetchTasks.Add(Task.Run(async () =>
+                        if (Uri.TryCreate(src, UriKind.Absolute, out var srcUri) && AnimeAv1Service.IsAnimeAv1Uri(srcUri))
                         {
-                            try
+                            directItemTasks.Add(Task.Run(async () =>
                             {
-                                return await Discovery.FetchCatalogAsync(src, q, false, "title", null, p, ct);
-                            }
-                            catch
+                                try
+                                {
+                                    return await Discovery.AnimeAv1.FetchAlphabeticalAsync(srcUri, letter, q, ct);
+                                }
+                                catch
+                                {
+                                    return new List<CatalogItem>();
+                                }
+                            }, ct));
+                            continue;
+                        }
+
+                        directItemTasks.Add(Task.Run(async () =>
+                        {
+                            var collected = new List<CatalogItem>();
+                            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                            var maxPages = string.IsNullOrWhiteSpace(q) ? 200 : 10;
+                            const int batchSize = 5;
+
+                            for (var startPage = 1; startPage <= maxPages; startPage += batchSize)
                             {
-                                return null;
+                                var batchPages = Enumerable.Range(startPage, Math.Min(batchSize, maxPages - startPage + 1)).ToArray();
+                                var batchResults = await Task.WhenAll(batchPages.Select(async p =>
+                                {
+                                    try
+                                    {
+                                        return await Discovery.FetchCatalogAsync(src, q, false, "title", null, p, ct);
+                                    }
+                                    catch
+                                    {
+                                        return null;
+                                    }
+                                }));
+
+                                var addedInBatch = 0;
+                                foreach (var resp in batchResults)
+                                {
+                                    if (resp?.Items is not { Count: > 0 }) continue;
+                                    foreach (var item in resp.Items)
+                                    {
+                                        var key = NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(item.AnimeTitle) ? item.Title : item.AnimeTitle);
+                                        if (string.IsNullOrWhiteSpace(key) || seenKeys.Add(key))
+                                        {
+                                            collected.Add(item);
+                                            addedInBatch++;
+                                        }
+                                    }
+                                }
+
+                                if (addedInBatch == 0)
+                                    break;
                             }
+
+                            return collected;
                         }, ct));
                     }
-                }
 
-                var responses = await Task.WhenAll(fetchTasks);
-                var items = new List<CatalogItem>();
-                foreach (var resp in responses)
-                {
-                    if (resp?.Items is { Count: > 0 })
+                    var responses = await Task.WhenAll(fetchTasks);
+                    var directLists = await Task.WhenAll(directItemTasks);
+                    var items = new List<CatalogItem>();
+                    foreach (var list in directLists)
                     {
-                        items.AddRange(resp.Items);
+                        if (list.Count > 0) items.AddRange(list);
                     }
-                }
-
-                // Merge with library items so saved anime are always browsable alphabetically too
-                foreach (var lib in cfg.Library)
-                {
-                    if (!items.Any(i => string.Equals(i.AnimeTitle, lib.AnimeTitle, StringComparison.OrdinalIgnoreCase)))
+                    foreach (var resp in responses)
                     {
-                        items.Add(new CatalogItem
+                        if (resp?.Items is { Count: > 0 })
                         {
-                            Title = lib.AnimeTitle,
-                            AnimeTitle = lib.AnimeTitle,
-                            CoverImageUrl = lib.CoverImageUrl,
-                            BannerImageUrl = lib.BannerImageUrl,
-                            AccentColor = lib.AccentColor,
-                            AverageScore = lib.AverageScore,
-                            Year = lib.Year,
-                            Genres = lib.Genres,
-                            Synopsis = lib.Synopsis,
-                            ReleaseGroup = "Biblioteca"
-                        });
+                            items.AddRange(resp.Items);
+                        }
+                    }
+
+                    // Merge with library items so saved anime are always browsable alphabetically too
+                    foreach (var lib in cfg.Library)
+                    {
+                        if (!items.Any(i => string.Equals(i.AnimeTitle, lib.AnimeTitle, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            items.Add(new CatalogItem
+                            {
+                                Title = lib.AnimeTitle,
+                                AnimeTitle = lib.AnimeTitle,
+                                CoverImageUrl = lib.CoverImageUrl,
+                                BannerImageUrl = lib.BannerImageUrl,
+                                AccentColor = lib.AccentColor,
+                                AverageScore = lib.AverageScore,
+                                Year = lib.Year,
+                                Genres = lib.Genres,
+                                Synopsis = lib.Synopsis,
+                                ReleaseGroup = "Biblioteca"
+                            });
+                        }
+                    }
+
+                    deduped = items
+                        .Where(i => !string.IsNullOrWhiteSpace(NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle)))
+                        .GroupBy(i => NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle), StringComparer.Ordinal)
+                        .Select(g => g.OrderByDescending(IsAnimeAv1Item)
+                                      .ThenByDescending(x => !string.Equals(x.ReleaseGroup, "Biblioteca", StringComparison.OrdinalIgnoreCase))
+                                      .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.Synopsis))
+                                      .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
+                                      .First())
+                        .Where(i =>
+                        {
+                            var name = (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim();
+                            if (!string.IsNullOrWhiteSpace(q) && !name.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                                return false;
+                            if (string.IsNullOrWhiteSpace(letter) || string.Equals(letter, "ALL", StringComparison.OrdinalIgnoreCase))
+                                return true;
+                            var first = char.ToUpperInvariant(name.FirstOrDefault());
+                            if (string.Equals(letter, "#", StringComparison.OrdinalIgnoreCase))
+                                return !char.IsLetter(first);
+                            return first == char.ToUpperInvariant(letter.Trim()[0]);
+                        })
+                        .OrderBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    sourcesCount = sourceUrls.Count;
+                    if (deduped.Count > 0)
+                    {
+                        _azCatalogCache[cacheKey] = (DateTimeOffset.UtcNow, deduped, sourcesCount);
                     }
                 }
 
-                var deduped = items
-                    .GroupBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
-                    .Select(g => g.OrderByDescending(x => !string.IsNullOrWhiteSpace(x.Synopsis))
-                                  .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
-                                  .First())
-                    .Where(i =>
-                    {
-                        var name = (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim();
-                        if (!string.IsNullOrWhiteSpace(q) && !name.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
-                            return false;
-                        if (string.IsNullOrWhiteSpace(letter) || string.Equals(letter, "ALL", StringComparison.OrdinalIgnoreCase))
-                            return true;
-                        var first = char.ToUpperInvariant(name.FirstOrDefault());
-                        if (string.Equals(letter, "#", StringComparison.OrdinalIgnoreCase))
-                            return !char.IsLetter(first);
-                        return first == char.ToUpperInvariant(letter.Trim()[0]);
-                    })
-                    .OrderBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                var total = deduped.Count;
+                var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)safePageSize));
+                var safePage = Math.Min(requestedPage, totalPages);
+                var pageItems = deduped.Skip((safePage - 1) * safePageSize).Take(safePageSize).ToList();
 
                 try
                 {
                     using var artCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     artCts.CancelAfter(TimeSpan.FromSeconds(6));
-                    await Artwork.EnrichCatalogItemsAsync(deduped.Take(60).ToList(), artCts.Token);
+                    await Artwork.EnrichCatalogItemsAsync(pageItems, artCts.Token);
                 }
                 catch
                 {
                 }
 
-                return Results.Json(new { items = deduped, total = deduped.Count, sourcesCount = sourceUrls.Count });
+                return Results.Json(new
+                {
+                    items = pageItems,
+                    total,
+                    page = safePage,
+                    pageSize = safePageSize,
+                    totalPages,
+                    sourcesCount
+                });
             }
             catch (Exception ex)
             {
@@ -420,8 +529,33 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             return Results.Json(cfg);
         });
 
-        // Watch Party WebSocket
-        app.Map("/ws/watchparty", async (HttpContext ctx, CancellationToken ct) =>
+        // Mando a distancia desde móvil (AnimeW.Android)
+        app.MapGet("/api/remote/info", () => Results.Json(new
+        {
+            supported = true,
+            machineName = Environment.MachineName,
+            port = Port,
+            pin = RemoteControl.Pin,
+            ips = RemoteControlHub.GetLocalIPv4Addresses(),
+            connectedCount = RemoteControl.ConnectedCount
+        }));
+
+        app.MapPost("/api/remote/regenerate-pin", () => Results.Json(new
+        {
+            pin = RemoteControl.RegeneratePin()
+        }));
+
+        app.MapGet("/api/remote/ping", () => Results.Json(new
+        {
+            ok = true,
+            app = "AnimeW",
+            name = Environment.MachineName,
+            port = Port,
+            version = AutoUpdateService.CurrentVersion,
+            requiresPin = true
+        }));
+
+        app.Map("/ws/remote", async (HttpContext ctx, CancellationToken ct) =>
         {
             if (!ctx.WebSockets.IsWebSocketRequest)
             {
@@ -429,10 +563,71 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 return;
             }
 
-            var room = ctx.Request.Query["room"].FirstOrDefault();
-            var name = ctx.Request.Query["name"].FirstOrDefault();
+            var pin = ctx.Request.Query["pin"].FirstOrDefault();
+            var device = ctx.Request.Query["device"].FirstOrDefault();
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-            await WatchParty.HandleSocketAsync(ws, room, name, ct);
+            await RemoteControl.HandleSocketAsync(ws, pin, device, ct);
+        });
+
+        app.MapGet("/api/remote/search", async (string? pin, string? q, CancellationToken ct) =>
+        {
+            if (!string.Equals(pin?.Trim(), RemoteControl.Pin, StringComparison.Ordinal))
+                return Results.Unauthorized();
+
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var sourceUrl = !string.IsNullOrWhiteSpace(cfg.LastSourceUrl)
+                    ? cfg.LastSourceUrl
+                    : cfg.SavedSources.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.Url))?.Url;
+
+                if (string.IsNullOrWhiteSpace(sourceUrl))
+                    return Results.BadRequest(new { error = "No hay ninguna fuente configurada en el PC." });
+
+                List<CatalogItem> items;
+                if (string.Equals(sourceUrl, "all", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sources = cfg.SavedSources.Where(s => !string.IsNullOrWhiteSpace(s.Url)).ToList();
+                    if (sources.Count == 0)
+                        return Results.BadRequest(new { error = "No hay fuentes guardadas en el PC." });
+
+                    var tasks = sources.Select(async s =>
+                    {
+                        try { return await Discovery.FetchCatalogAsync(s.Url, q, false, null, null, 1, ct); }
+                        catch { return null; }
+                    }).ToArray();
+                    var responses = (await Task.WhenAll(tasks)).Where(r => r is not null).ToList()!;
+                    items = responses.SelectMany(r => r!.Items).Take(60).ToList();
+                }
+                else
+                {
+                    var resp = await Discovery.FetchCatalogAsync(sourceUrl, q, false, null, null, 1, ct);
+                    items = resp.Items.Take(60).ToList();
+                }
+
+                await EnrichAndProxyCoversAsync(items, ct);
+                return Results.Json(new { items });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/remote/play", async (string? pin, StartStreamRequest req, CancellationToken ct) =>
+        {
+            if (!string.Equals(pin?.Trim(), RemoteControl.Pin, StringComparison.Ordinal))
+                return Results.Unauthorized();
+
+            try
+            {
+                var status = await Streamer.StartSessionAsync(req, ct);
+                return Results.Json(new { ok = true, status });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
         });
 
         app.MapPost("/api/config/sources", async (AddSourceRequest req) =>
@@ -757,6 +952,15 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         {
             try
             {
+                var cacheKey = $"{req.Url?.Trim()}|{req.Query?.Trim()}|{req.Genre?.Trim()}|{req.Page}|{req.ForceLightweight}|{req.SortMode}";
+                if (_catalogCache.TryGetValue(cacheKey, out var cached) &&
+                    (DateTimeOffset.UtcNow - cached.CachedAt).TotalSeconds < 45)
+                {
+                    Artwork.ApplyCachedArtwork(cached.Data.Items);
+                    await Store.SaveLastSourceAsync(req.Url);
+                    return Results.Json(cached.Data);
+                }
+
                 CatalogResponse result;
                 if (string.Equals(req.Url, "all", StringComparison.OrdinalIgnoreCase))
                 {
@@ -781,16 +985,29 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                     }).ToArray();
 
                     var responses = (await Task.WhenAll(tasks)).Where(r => r is not null).ToList()!;
-                    var merged = new List<CatalogItem>();
+                    var rawMerged = new List<CatalogItem>();
                     var maxLen = responses.Count > 0 ? responses.Max(r => r!.Items.Count) : 0;
                     for (var i = 0; i < maxLen; i++)
                     {
                         foreach (var r in responses)
                         {
                             if (i < r!.Items.Count)
-                                merged.Add(r.Items[i]);
+                                rawMerged.Add(r.Items[i]);
                         }
                     }
+
+                    // Sin duplicados entre webs: priorizar AnimeAV1 y conservar el orden del resto
+                    var merged = rawMerged
+                        .GroupBy(item =>
+                        {
+                            var baseKey = NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(item.AnimeTitle) ? item.Title : item.AnimeTitle);
+                            var epKey = (item.EpisodeTag ?? string.Empty).Trim().ToLowerInvariant();
+                            return $"{baseKey}|{epKey}";
+                        }, StringComparer.Ordinal)
+                        .Select(g => g.OrderByDescending(IsAnimeAv1Item)
+                                      .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
+                                      .First())
+                        .ToList();
 
                     var names = string.Join(" + ", sources.Select(s => string.IsNullOrWhiteSpace(s.Name) ? s.Url : s.Name));
                     var label = !string.IsNullOrWhiteSpace(req.Genre)
@@ -819,6 +1036,10 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 }
 
                 await EnrichAndProxyCoversAsync(result.Items, ct);
+                if (result.Items.Count > 0)
+                {
+                    _catalogCache[cacheKey] = (DateTimeOffset.UtcNow, result);
+                }
                 await Store.SaveLastSourceAsync(req.Url);
                 return Results.Json(result);
             }
@@ -962,36 +1183,34 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 return;
             }
 
-            var method = HttpMethods.IsHead(ctx.Request.Method) ? HttpMethod.Head : HttpMethod.Get;
-            using var reqMsg = new HttpRequestMessage(method, targetUrl);
-            reqMsg.Headers.UserAgent.ParseAdd(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            if (!string.IsNullOrWhiteSpace(referer))
+            ctx.Response.Headers.AccessControlAllowOrigin = "*";
+
+            if (File.Exists(targetUrl))
             {
-                reqMsg.Headers.TryAddWithoutValidation("Referer", referer);
-            }
-            if (ctx.Request.Headers.TryGetValue("Range", out var rangeVal) && !string.IsNullOrWhiteSpace(rangeVal))
-            {
-                reqMsg.Headers.TryAddWithoutValidation("Range", rangeVal.ToString());
+                var ext = Path.GetExtension(targetUrl).ToLowerInvariant();
+                var mime = ext switch
+                {
+                    ".mp4" => "video/mp4",
+                    ".webm" => "video/webm",
+                    ".mkv" => "video/x-matroska",
+                    _ => "application/octet-stream"
+                };
+                await Results.File(targetUrl, contentType: mime, enableRangeProcessing: true).ExecuteAsync(ctx);
+                return;
             }
 
-            using var resp = await _http.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ctx.RequestAborted);
-            ctx.Response.StatusCode = (int)resp.StatusCode;
+            await ProxyStreamWithHlsRewriteAsync(targetUrl, referer, ctx);
+        });
 
-            var contentType = resp.Content.Headers.ContentType?.ToString();
-            if (!string.IsNullOrWhiteSpace(contentType))
-                ctx.Response.ContentType = contentType;
-            if (resp.Content.Headers.ContentLength.HasValue)
-                ctx.Response.ContentLength = resp.Content.Headers.ContentLength.Value;
-            if (resp.Content.Headers.ContentRange is not null)
-                ctx.Response.Headers.ContentRange = resp.Content.Headers.ContentRange.ToString();
-            if (resp.Headers.AcceptRanges.Count > 0)
-                ctx.Response.Headers.AcceptRanges = string.Join(", ", resp.Headers.AcceptRanges);
-
-            if (!HttpMethods.IsHead(ctx.Request.Method))
+        app.MapMethods("/api/proxy-hls", ["GET", "HEAD"], async (string url, string? refUrl, HttpContext ctx) =>
+        {
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
             {
-                await resp.Content.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
+                ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
             }
+
+            await ProxyStreamWithHlsRewriteAsync(url, refUrl, ctx);
         });
 
         app.MapMethods("/api/stream/{sessionId}/{fileIndex:int}/{fileName}", ["GET", "HEAD"],
@@ -1104,12 +1323,27 @@ public sealed partial class LocalApiServer : IAsyncDisposable
     {
         if (items.Count == 0) return;
 
-        using (var artCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        // 1. Paso instantáneo (0 ms) desde caché en memoria
+        Artwork.ApplyCachedArtwork(items);
+
+        // 2. Solo buscar carátulas faltantes en paralelo con tope estricto de 1.8s
+        var needsCover = items.Any(i => string.IsNullOrWhiteSpace(i.CoverImageUrl));
+        var needsFlvFill = items.Any(i => !string.IsNullOrWhiteSpace(i.WebStreamPageUrl) &&
+            i.WebStreamPageUrl.Contains("animeflv", StringComparison.OrdinalIgnoreCase) &&
+            (string.IsNullOrWhiteSpace(i.CoverImageUrl) || i.CoverImageUrl.Contains("logo", StringComparison.OrdinalIgnoreCase)));
+
+        if (needsCover || needsFlvFill)
         {
-            artCts.CancelAfter(TimeSpan.FromSeconds(4.0));
+            using var fastCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            fastCts.CancelAfter(TimeSpan.FromMilliseconds(1800));
             try
             {
-                await Artwork.EnrichCatalogItemsAsync(items, artCts.Token);
+                var tasks = new List<Task>(2);
+                if (needsCover)
+                    tasks.Add(Artwork.EnrichCatalogItemsAsync(items, fastCts.Token, onlyMissingCovers: true));
+                if (needsFlvFill)
+                    tasks.Add(Discovery.FillMissingCoversAsync(items, fastCts.Token));
+                await Task.WhenAll(tasks);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -1119,20 +1353,18 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             }
         }
 
-        using (var fillCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        // 3. Enriquecimiento completo (banners, sinopsis, géneros) en segundo plano sin bloquear el catálogo
+        var bgSnapshot = items.ToList();
+        _ = Task.Run(async () =>
         {
-            fillCts.CancelAfter(TimeSpan.FromSeconds(4.5));
             try
             {
-                await Discovery.FillMissingCoversAsync(items, fillCts.Token);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
+                await Artwork.EnrichCatalogItemsAsync(bgSnapshot, CancellationToken.None, onlyMissingCovers: false);
             }
             catch
             {
             }
-        }
+        });
 
         foreach (var item in items)
         {
@@ -1251,11 +1483,157 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         return deployed;
     }
 
+#if !ANDROID
+    private async Task ProxyStreamWithHlsRewriteAsync(string targetUrl, string? referer, HttpContext ctx)
+    {
+        ctx.Response.Headers.AccessControlAllowOrigin = "*";
+        var method = HttpMethods.IsHead(ctx.Request.Method) ? HttpMethod.Head : HttpMethod.Get;
+        using var reqMsg = new HttpRequestMessage(method, targetUrl);
+        reqMsg.Headers.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if (!string.IsNullOrWhiteSpace(referer))
+        {
+            reqMsg.Headers.TryAddWithoutValidation("Referer", referer);
+        }
+        if (ctx.Request.Headers.TryGetValue("Range", out var rangeVal) && !string.IsNullOrWhiteSpace(rangeVal))
+        {
+            reqMsg.Headers.TryAddWithoutValidation("Range", rangeVal.ToString());
+        }
+
+        using var resp = await _http.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ctx.RequestAborted);
+        var contentType = resp.Content.Headers.ContentType?.ToString() ?? string.Empty;
+        var finalUri = resp.RequestMessage?.RequestUri ?? new Uri(targetUrl);
+        var isM3u8 = finalUri.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                     contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase);
+
+        if (isM3u8 && resp.IsSuccessStatusCode)
+        {
+            ctx.Response.ContentType = "application/vnd.apple.mpegurl";
+            if (HttpMethods.IsHead(ctx.Request.Method))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
+                return;
+            }
+            var rawPlaylist = await resp.Content.ReadAsStringAsync(ctx.RequestAborted);
+            var rewritten = RewriteM3u8Playlist(rawPlaylist, finalUri, referer);
+            var bytes = Encoding.UTF8.GetBytes(rewritten);
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.ContentLength = bytes.Length;
+            await ctx.Response.Body.WriteAsync(bytes, ctx.RequestAborted);
+            return;
+        }
+
+        ctx.Response.StatusCode = (int)resp.StatusCode;
+        if (!string.IsNullOrWhiteSpace(contentType))
+            ctx.Response.ContentType = contentType;
+        if (resp.Content.Headers.ContentLength.HasValue)
+            ctx.Response.ContentLength = resp.Content.Headers.ContentLength.Value;
+        if (resp.Content.Headers.ContentRange is not null)
+            ctx.Response.Headers.ContentRange = resp.Content.Headers.ContentRange.ToString();
+        if (resp.Headers.AcceptRanges.Count > 0)
+            ctx.Response.Headers.AcceptRanges = string.Join(", ", resp.Headers.AcceptRanges);
+
+        if (!HttpMethods.IsHead(ctx.Request.Method))
+        {
+            try
+            {
+                await resp.Content.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
+            }
+            catch (Exception) when (ctx.RequestAborted.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
+    private static string RewriteM3u8Playlist(string playlist, Uri baseUri, string? referer)
+    {
+        var sb = new StringBuilder(playlist.Length + 512);
+        var lines = playlist.Replace("\r\n", "\n").Split('\n');
+        var refParam = string.IsNullOrWhiteSpace(referer) ? string.Empty : $"&refUrl={Uri.EscapeDataString(referer)}";
+
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+            if (string.IsNullOrEmpty(line))
+            {
+                sb.AppendLine();
+                continue;
+            }
+
+            if (line.StartsWith('#'))
+            {
+                if (line.Contains("URI=\"", StringComparison.OrdinalIgnoreCase))
+                {
+                    line = System.Text.RegularExpressions.Regex.Replace(
+                        line,
+                        @"URI=""([^""]+)""",
+                        m =>
+                        {
+                            var abs = Uri.TryCreate(baseUri, m.Groups[1].Value, out var u) ? u.ToString() : m.Groups[1].Value;
+                            return $"URI=\"/api/proxy-hls?url={Uri.EscapeDataString(abs)}{refParam}\"";
+                        },
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                }
+                sb.AppendLine(line);
+                continue;
+            }
+
+            var resolved = Uri.TryCreate(baseUri, line, out var absUri) ? absUri.ToString() : line;
+            sb.AppendLine($"/api/proxy-hls?url={Uri.EscapeDataString(resolved)}{refParam}");
+        }
+
+        return sb.ToString();
+    }
+#endif
+
+    private static bool IsAnimeAv1Item(CatalogItem item)
+    {
+        if (string.Equals(item.Category, "AnimeAV1", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrWhiteSpace(item.ReleaseGroup) &&
+            item.ReleaseGroup.Contains("AnimeAV1", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrWhiteSpace(item.WebStreamPageUrl) &&
+            item.WebStreamPageUrl.Contains("animeav1", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrWhiteSpace(item.DirectStreamUrl) &&
+            item.DirectStreamUrl.Contains("animeav1", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static string NormalizeAnimeDedupeKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var text = raw.Trim().ToLowerInvariant();
+        text = System.Text.RegularExpressions.Regex.Replace(
+            text,
+            @"\s*\((?:latino|castellano|sub\s*espa[ñn]ol|sub|dub|tv|ona|ova)\)\s*",
+            " ");
+        var sb = new System.Text.StringBuilder(text.Length);
+        var lastWasSpace = true;
+        foreach (var ch in text)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(ch);
+                lastWasSpace = false;
+            }
+            else if (!lastWasSpace)
+            {
+                sb.Append(' ');
+                lastWasSpace = true;
+            }
+        }
+        return sb.ToString().Trim();
+    }
+
     public async ValueTask DisposeAsync()
     {
         await Telegram.DisposeAsync();
         await Streamer.DisposeAsync();
 #if !ANDROID
+        await RemoteControl.DisposeAsync();
         if (_app is not null)
         {
             await _app.StopAsync();

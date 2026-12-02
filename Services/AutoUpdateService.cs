@@ -10,7 +10,11 @@ namespace AnimeW.Services;
 
 public sealed partial class AutoUpdateService
 {
-    public const string CurrentVersion = "1.9.1";
+#if ANDROID
+    public const string CurrentVersion = "1.0";
+#else
+    public const string CurrentVersion = "2.4";
+#endif
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
@@ -19,7 +23,11 @@ public sealed partial class AutoUpdateService
     private UpdateCandidate? _pendingCandidate;
     public UpdateCheckResult? PendingUpdateResult { get; private set; }
 
+#if ANDROID
+    public event Action<string>? AndroidApkReadyToInstall;
+#else
     public event Action? UpdateReadyToRestart;
+#endif
 
     public AutoUpdateService(SourceStoreService store, HttpClient http)
     {
@@ -113,6 +121,63 @@ public sealed partial class AutoUpdateService
 
     private async Task<UpdateCandidate?> FindLatestGitHubUpdateAsync(string owner, string repo, CancellationToken ct)
     {
+#if ANDROID
+        var apiUrl = $"https://api.github.com/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases?per_page=15";
+        using var apiReq = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+        apiReq.Headers.UserAgent.ParseAdd("AnimeW-Android-Updater/1.0");
+        apiReq.Headers.Accept.ParseAdd("application/vnd.github+json");
+
+        using var apiResp = await _http.SendAsync(apiReq, HttpCompletionOption.ResponseContentRead, ct);
+        if (apiResp.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        apiResp.EnsureSuccessStatusCode();
+
+        var json = await apiResp.Content.ReadAsStringAsync(ct);
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var currentParsed = ParseSemVer(CurrentVersion);
+        string? bestName = null;
+        string? bestUrl = null;
+        var bestVer = new Version(0, 0);
+
+        foreach (var rel in doc.RootElement.EnumerateArray())
+        {
+            if (rel.TryGetProperty("draft", out var draftEl) && draftEl.GetBoolean()) continue;
+            var tagName = rel.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
+            var tagVer = ParseSemVer(tagName);
+
+            if (!rel.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array) continue;
+            foreach (var asset in assetsEl.EnumerateArray())
+            {
+                var fileName = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                var dlUrl = asset.TryGetProperty("browser_download_url", out var uEl) ? uEl.GetString() ?? "" : "";
+                if (string.IsNullOrWhiteSpace(fileName) || string.IsNullOrWhiteSpace(dlUrl)) continue;
+                if (!fileName.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) continue;
+
+                var fileVer = ParseSemVer(fileName);
+                var effectiveVer = fileVer > new Version(0, 0) ? fileVer : tagVer;
+                if (effectiveVer > bestVer)
+                {
+                    bestVer = effectiveVer;
+                    bestName = fileName;
+                    bestUrl = dlUrl;
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(bestName) || string.IsNullOrWhiteSpace(bestUrl) || bestVer <= currentParsed)
+        {
+            return null;
+        }
+
+        return new UpdateCandidate(bestName, bestVer.ToString(), bestVer, bestUrl);
+#else
         var latestPageUrl = $"https://github.com/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/releases/latest";
         using var req = new HttpRequestMessage(HttpMethod.Get, latestPageUrl);
         req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
@@ -190,6 +255,7 @@ public sealed partial class AutoUpdateService
         }
 
         return new UpdateCandidate(bestName, bestVer.ToString(), bestVer, bestUrl);
+#endif
     }
 
     private async Task DownloadAndApplyUpdateAsync(UpdateCandidate candidate, CancellationToken ct)
@@ -214,6 +280,10 @@ public sealed partial class AutoUpdateService
             await resp.Content.CopyToAsync(fs, ct);
         }
 
+#if ANDROID
+        AndroidApkReadyToInstall?.Invoke(downloadPath);
+        return;
+#else
         var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var exePath = Environment.ProcessPath ?? Path.Combine(appDir, "AnimeW.exe");
         var pid = Environment.ProcessId;
@@ -270,6 +340,7 @@ public sealed partial class AutoUpdateService
         });
 
         UpdateReadyToRestart?.Invoke();
+#endif
     }
 
     private static bool TryExtractGitHubRepo(string url, out string owner, out string repo)

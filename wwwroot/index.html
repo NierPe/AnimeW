@@ -75,20 +75,19 @@
           </span>
           <span class="rail-label">A-Z</span>
         </button>
-        <button type="button" class="rail-btn" data-nav="watchparty" title="Watch Party (Reproducción Sincronizada)">
-          <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24">
-              <circle cx="9" cy="8.5" r="3" stroke="currentColor" stroke-width="1.9" fill="none"/>
-              <path d="M3.5 18.5c0-2.8 2.4-4.5 5.5-4.5s5.5 1.7 5.5 4.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" fill="none"/>
-              <circle cx="17" cy="9.5" r="2.2" stroke="currentColor" stroke-width="1.8" fill="none"/>
-              <path d="M15.8 14.5c2.2.3 4.2 1.7 4.2 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/>
-            </svg>
-          </span>
-          <span class="rail-label">Party</span>
-        </button>
       </nav>
 
       <div class="rail-bottom">
+        <button type="button" id="openRemoteModalBtn" class="rail-btn hidden" title="Mando a Distancia desde Móvil (Android)">
+          <span class="rail-icon">
+            <svg class="glow-icon" viewBox="0 0 24 24">
+              <rect x="7" y="2.5" width="10" height="19" rx="2.5" stroke="currentColor" stroke-width="1.8" fill="none"/>
+              <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none"/>
+              <path d="M10 6h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="rail-label">Mando</span>
+        </button>
         <button type="button" id="openSettingsBtn" class="rail-btn" title="Opciones, Fuente Web y Motor">
           <span class="rail-icon">
             <!-- Minimalist 3-slider equalizer (replaces clunky gear) -->
@@ -101,7 +100,7 @@
           </span>
           <span class="rail-label">Ajustes</span>
         </button>
-        <div id="appVersionBadge" class="rail-version">Version 1.9.1</div>
+        <div id="appVersionBadge" class="rail-version">Version 2.2</div>
       </div>
     </aside>
 
@@ -121,6 +120,7 @@
         <div class="topbar-left">
           <button type="button" class="brand-stack" id="recentHomeBtn" title="AnimeW · Inicio y Actualizar">
             <img src="/assets/animew-logo.png" alt="AnimeW" class="brand-logo-img" />
+            <span class="brand-signature">developed by @Nier93</span>
           </button>
         </div>
 
@@ -245,7 +245,9 @@
             </div>
           </div>
           <div id="azLetterBar" class="az-letter-bar"></div>
+          <div id="azPaginationBarTop" class="az-pagination-bar az-pagination-top"></div>
           <div id="azGrid" class="poster-wall-grid"></div>
+          <div id="azPaginationBar" class="az-pagination-bar"></div>
         </section>
 
         <!-- Vista Listas Personalizadas (Playlists) -->
@@ -262,31 +264,6 @@
           </div>
           <div id="playlistTabsBar" class="theme-presets-row" style="margin-bottom: 14px;"></div>
           <div id="playlistsGrid" class="poster-wall-grid"></div>
-        </section>
-
-        <!-- Vista Watch Party -->
-        <section id="watchpartySection" class="catalog-section hidden">
-          <div class="catalog-toolbar">
-            <div class="toolbar-left">
-              <h2>👥 Watch Party · Reproducción Sincronizada</h2>
-              <span id="wpStatusBadge" class="count-badge">Desconectado</span>
-            </div>
-          </div>
-          <div class="settings-card" style="max-width: 680px; margin: 12px auto;">
-            <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
-              Crea o únete a una sala por WebSocket en tu red local (o túnel) para ver episodios sincronizados con chat en vivo en el Modo Cine Web.
-            </p>
-            <div class="settings-row" style="margin-bottom: 10px;">
-              <input id="wpUserNameInput" type="text" class="settings-input" placeholder="Tu apodo (ej. Nier)" />
-              <input id="wpRoomCodeInput" type="text" class="settings-input" placeholder="Código de sala (ej. AW-1234)" />
-            </div>
-            <div class="settings-row">
-              <button type="button" id="wpCreateRoomBtn" class="btn btn-primary">Crear Sala Nueva</button>
-              <button type="button" id="wpJoinRoomBtn" class="btn btn-secondary">Unirse a Sala</button>
-              <button type="button" id="wpOpenCinemaBtn" class="btn btn-cr-play">🎬 Abrir Modo Cine Web</button>
-            </div>
-            <div id="wpPeersInfo" style="margin-top: 12px; font-size: 12.5px; color: var(--text-muted);"></div>
-          </div>
         </section>
 
         <!-- Vista Principal Catálogo / Board -->
@@ -574,19 +551,7 @@
         <div class="enhancements-grid">
           <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
             <input id="enhAnime4kToggle" type="checkbox" />
-            <span>Anime4K WebGL (Upscaling en Modo Cine Web)</span>
-          </label>
-          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-            <input id="enhNormalizerToggle" type="checkbox" />
-            <span>Normalizador de Audio (Web Audio)</span>
-          </label>
-          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-            <input id="enhNightModeToggle" type="checkbox" />
-            <span>Modo Noche (Suavizar explosiones)</span>
-          </label>
-          <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-            <input id="enhAmbilightToggle" type="checkbox" checked />
-            <span>Modo Ambilight (Resplandor dinámico)</span>
+            <span>Anime4K WebGL (Upscaling y nitidez HD en reproducción normal)</span>
           </label>
           <label class="field-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
             <input id="enhPreloadNextToggle" type="checkbox" checked />
@@ -598,6 +563,24 @@
           <input id="autoCleanDaysInput" type="number" min="0" max="365" value="0" class="settings-input" style="width: 80px;" />
           <button type="button" id="saveAutoCleanBtn" class="btn btn-secondary btn-sm">Guardar</button>
           <button type="button" id="runAutoCleanNowBtn" class="btn btn-ghost btn-sm">Limpiar ahora</button>
+        </div>
+      </div>
+
+      <div class="settings-section magnet-box">
+        <div class="section-subtitle">💛 Apoya el proyecto (Donaciones)</div>
+        <p style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 8px;">
+          Si te gusta AnimeW y quieres apoyar su desarrollo, puedes enviar una donación por red <strong>BEP 20 (BNB Smart Chain)</strong>:
+        </p>
+        <div class="settings-row" style="align-items: center;">
+          <input
+            id="settingsSupportWalletInput"
+            type="text"
+            class="settings-input"
+            value="BEP 20 · 0x132809aE259f5Ae49cE57B0A9F2cefdAfb667a4d"
+            readonly
+            style="font-size: 11.5px; font-family: monospace;"
+          />
+          <button type="button" id="settingsCopyWalletBtn" class="btn btn-secondary btn-sm" style="flex: 0 0 auto;">Copiar</button>
         </div>
       </div>
     </div>
@@ -698,43 +681,47 @@
     </div>
   </div>
 
-  <!-- Modo Cine Web (Anime4K WebGL + Web Audio + Ambilight + Seek Preview + Watch Party Chat) -->
-  <div id="webCinemaModal" class="web-cinema-backdrop hidden">
-    <canvas id="ambilightCanvas" class="ambilight-canvas"></canvas>
-    <div class="web-cinema-stage">
-      <div class="web-cinema-topbar">
-        <div id="webCinemaTitle" class="web-cinema-title">AnimeW · Modo Cine</div>
-        <div class="web-cinema-toggles">
-          <button type="button" id="cinemaAnime4kBtn" class="btn btn-ghost btn-sm">✨ Anime4K</button>
-          <button type="button" id="cinemaNormalizerBtn" class="btn btn-ghost btn-sm">🔊 Normalizar</button>
-          <button type="button" id="cinemaNightBtn" class="btn btn-ghost btn-sm">🌙 Noche</button>
-          <button type="button" id="cinemaAmbilightBtn" class="btn btn-ghost btn-sm">🌈 Ambilight</button>
-          <button type="button" id="cinemaPartyToggleBtn" class="btn btn-ghost btn-sm">💬 Party</button>
-          <button type="button" id="closeWebCinemaBtn" class="btn btn-secondary btn-sm">✕ Salir</button>
+  <!-- Modal de Mando a Distancia (AnimeW.Android) -->
+  <div id="remoteControlModal" class="modal-backdrop hidden">
+    <div class="settings-card" style="max-width: 480px;">
+      <div class="settings-header">
+        <div>
+          <h2>📱 Mando a Distancia (Móvil)</h2>
+          <p>Controla la reproducción de este PC desde <strong>AnimeW</strong> en tu móvil Android.</p>
         </div>
+        <button type="button" id="closeRemoteModalBtn" class="btn btn-ghost btn-sm">✕</button>
       </div>
-      <div class="web-cinema-video-wrap">
-        <video id="webCinemaVideo" crossorigin="anonymous" playsinline></video>
-        <canvas id="anime4kCanvas" class="anime4k-canvas hidden"></canvas>
-        <div id="webCinemaPartyOverlay" class="wp-chat-overlay hidden">
-          <div id="wpChatMessages" class="wp-chat-messages"></div>
-          <form id="wpChatForm" class="wp-chat-form">
-            <input id="wpChatInput" type="text" placeholder="Mensaje a la sala..." autocomplete="off" />
-            <button type="submit" class="btn btn-primary btn-sm">Enviar</button>
-          </form>
-        </div>
-      </div>
-      <div class="web-cinema-controls">
-        <button type="button" id="cinemaPlayPauseBtn" class="btn btn-primary btn-sm">▶</button>
-        <span id="cinemaTimeLabel" class="cinema-time">00:00 / 00:00</span>
-        <div id="cinemaSeekWrap" class="cinema-seek-wrap">
-          <div id="cinemaSeekPreview" class="cinema-seek-preview hidden">
-            <div id="cinemaPreviewThumb" class="cinema-preview-thumb"></div>
-            <span id="cinemaPreviewTime">00:00</span>
+
+      <div class="settings-section" style="display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px 14px;">
+          <div>
+            <div style="font-size:12px;color:#9ca3af;">Estado de conexión</div>
+            <div id="remoteStatusText" style="font-size:14px;font-weight:700;color:#e5e7eb;margin-top:2px;">Esperando dispositivo...</div>
           </div>
-          <input id="cinemaSeekBar" type="range" min="0" max="1000" value="0" class="cinema-seek-bar" />
+          <span id="remoteConnectedBadge" style="padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(244,117,33,0.16);color:#f47521;">0 conectados</span>
         </div>
-        <button type="button" id="cinemaFullscreenBtn" class="btn btn-ghost btn-sm">⛶</button>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:12px 14px;">
+            <div style="font-size:12px;color:#9ca3af;">IP y Puerto (Wi-Fi)</div>
+            <div id="remoteAddressText" style="font-size:14px;font-weight:700;color:#fff;margin-top:4px;font-family:monospace;word-break:break-all;">Cargando...</div>
+          </div>
+          <div style="background:rgba(244,117,33,0.08);border:1px solid rgba(244,117,33,0.35);border-radius:12px;padding:12px 14px;">
+            <div style="font-size:12px;color:#fdba74;">PIN de emparejamiento</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
+              <span id="remotePinText" style="font-size:22px;font-weight:800;letter-spacing:4px;color:#f47521;font-family:monospace;">----</span>
+              <button type="button" id="remoteRegenPinBtn" class="btn btn-ghost btn-sm" title="Generar nuevo PIN">↻</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="font-size:12.5px;color:#9ca3af;line-height:1.5;background:rgba(0,0,0,0.25);padding:12px 14px;border-radius:10px;">
+          <strong style="color:#e5e7eb;">Cómo conectar:</strong><br/>
+          1. Conecta tu móvil y este PC al mismo Wi-Fi.<br/>
+          2. Abre <strong>AnimeW</strong> en Android y pulsa <strong>"📱 Mando PC"</strong>.<br/>
+          3. Pulsa <strong>"Buscar PC en Wi-Fi"</strong> (o escribe la IP:Puerto) e introduce el PIN.<br/>
+          <span style="color:#6b7280;font-size:11.5px;">Si Windows Firewall pregunta la primera vez, permite el acceso en red privada.</span>
+        </div>
       </div>
     </div>
   </div>

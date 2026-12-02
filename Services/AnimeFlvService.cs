@@ -208,7 +208,7 @@ public sealed partial class AnimeFlvService
         }
 
         var episodeItems = new List<CatalogItem>();
-        var topAnimes = animeEntries.Take(2).ToList();
+        var topAnimes = animeEntries.Take(12).ToList();
         var animeTasks = topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, ct)).ToArray();
         var episodeLists = await Task.WhenAll(animeTasks);
 
@@ -274,7 +274,7 @@ public sealed partial class AnimeFlvService
             throw new InvalidOperationException("El episodio no tiene servidores de reproducción disponibles.");
         }
 
-        var preferredOrder = new[] { "mp4upload", "voe", "byse", "yourupload", "sw", "streamwish", "filemoon", "stape", "streamtape", "hls", "okru", "zilla" };
+        var preferredOrder = new[] { "hls", "mp4upload", "voe", "yourupload", "sw", "streamwish", "filemoon", "stape", "streamtape", "okru", "zilla", "byse" };
         var ordered = candidates
             .OrderBy(c =>
             {
@@ -758,6 +758,11 @@ public sealed partial class AnimeFlvService
         var embedUrl = candidate.CodeUrl.StartsWith("//", StringComparison.Ordinal)
             ? "https:" + candidate.CodeUrl
             : candidate.CodeUrl;
+
+        if (embedUrl.Contains("embed-undef", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
 
         // Si ya es un enlace directo .mp4 / .m3u8 o un endpoint HLS como player.zilla-networks.com/m3u8/...
         if (DirectMediaUrlRegex().IsMatch(embedUrl) ||
@@ -1298,7 +1303,7 @@ public sealed partial class AnimeFlvService
     [GeneratedRegex(@"\b[0-9a-zA-Z]+\b")]
     private static partial Regex WordTokenRegex();
 
-    [GeneratedRegex(@"(https?://[^\s""'<>]+\.(?:m3u8|mp4)(?:\?[^\s""'<>]*)?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(https?://[^/\s""'<>]+/[^\s""'<>]+\.(?:m3u8|mp4)(?:\?[^\s""'<>]*)?(?=[""'\s<>]|$))", RegexOptions.IgnoreCase)]
     private static partial Regex GenericStreamSourceRegex();
 
     [GeneratedRegex(@"player\.src\(\s*\{[^}]*?src\s*:\s*['""](https?://[^'""]+)['""]", RegexOptions.Singleline | RegexOptions.IgnoreCase)]

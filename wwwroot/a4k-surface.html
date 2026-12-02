@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      user-select: none;
+    }
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      background: #000;
+      overflow: hidden;
+    }
+    #vid {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+      z-index: 1;
+      pointer-events: none;
+    }
+    #glCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      z-index: 2;
+      pointer-events: none;
+    }
+    #glCanvas.off {
+      visibility: hidden;
+    }
+  </style>
+  <script src="/hls.min.js"></script>
+</head>
+<body>
+  <div id="stage">
+    <video id="vid" crossorigin="anonymous" playsinline></video>
+    <canvas id="glCanvas"></canvas>
+  </div>
+  <script>
+    (() => {
+      const stage = document.getElementById("stage");
+      const vid = document.getElementById("vid");
+      const canvas = document.getElementById("glCanvas");
+
+      let gl = null;
+      let program = null;
+      let tex = null;
+      let stepLoc = null;
+      let shaderEnabled = true;
+      let activeSessionId = 0;
+      let firstFrameSent = false;
+      let rafId = null;
+      let rvfcId = null;
+      let hlsInstance = null;
+      let triedHlsFallbackForSid = -1;
+      let currentLoadParams = null;
+
+      function post(msg) {
+        try { window.chrome?.webview?.postMessage(JSON.stringify(msg)); } catch { }
+      }
+
+      function destroyHls() {
+        if (hlsInstance) {
+          try { hlsInstance.destroy(); } catch { }
+          hlsInstance = null;
+        }
+      }
+
+      function initGl() {
+        if (!gl) {
+          gl = canvas.getContext("webgl", {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            preserveDrawingBuffer: true,
+            powerPreference: "high-performance"
+          });
+        }
+        if (!gl) return null;
+        if (!program) {
+          const vs = `
+            attribute vec2 aPos;
+            varying vec2 vUv;
+            void main() {
+              vUv = aPos * 0.5 + 0.5;
+              vUv.y = 1.0 - vUv.y;
+              gl_Position = vec4(aPos, 0.0, 1.0);
+            }`;
+          // Shader Anime4K WebGL: Upscaling + De-blocking (compresión 720p/1080p) + Realce adaptativo de líneas sin ringing
+          const fs = `
+            precision highp float;
+            uniform sampler2D uTex;
+            uniform vec2 uStep;
+            varying vec2 vUv;
+
+            float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+            void main() {
+              vec3 c  = texture2D(uTex, vUv).rgb;
+              vec3 n  = texture2D(uTex, vUv + vec2(0.0, -uStep.y)).rgb;
+              vec3 s  = texture2D(uTex, vUv + vec2(0.0,  uStep.y)).rgb;
+              vec3 e  = texture2D(uTex, vUv + vec2( uStep.x, 0.0)).rgb;
+              vec3 w  = texture2D(uTex, vUv + vec2(-uStep.x, 0.0)).rgb;
+              vec3 nw = texture2D(uTex, vUv + vec2(-uStep.x, -uStep.y)).rgb;
+              vec3 ne = texture2D(uTex, vUv + vec2( uStep.x, -uStep.y)).rgb;
+              vec3 sw = texture2D(uTex, vUv + vec2(-uStep.x,  uStep.y)).rgb;
+              vec3 se = texture2D(uTex, vUv + vec2( uStep.x,  uStep.y)).rgb;
+
+              float lc = luma(c);
+              float ln = luma(n); float ls = luma(s); float le = luma(e); float lw = luma(w);
+              float lnw = luma(nw); float lne = luma(ne); float lsw = luma(sw); float lse = luma(se);
+
+              float minL = min(lc, min(min(ln, ls), min(le, lw)));
+              float maxL = max(lc, max(max(ln, ls), max(le, lw)));
+              float contrast = maxL - minL;
+
+              // 1. De-blocking adaptativo en zonas planas (elimina macrobloques y ruido mosquito 720p/1080p)
+              vec3 smoothCross = (n + s + e + w) * 0.25;
+              vec3 smoothDiag  = (nw + ne + sw + se) * 0.25;
+              vec3 deblocked   = mix(c, smoothCross * 0.65 + smoothDiag * 0.35, smoothstep(0.055, 0.008, contrast) * 0.42);
+
+              // 2. Empuje de gradiente y nitidez tipo Anime4K con anti-ringing estricto
+              float avg8 = (ln + ls + le + lw + lnw + lne + lsw + lse) * 0.125;
+              float detail = (lc - avg8) * 1.85 * smoothstep(0.025, 0.11, contrast);
+              detail = clamp(detail, -0.22, 0.22);
+
+              vec3 minRgb = min(c, min(min(n, s), min(e, w)));
+              vec3 maxRgb = max(c, max(max(n, s), max(e, w)));
+              vec3 sharpened = deblocked + detail;
+              vec3 clamped = clamp(sharpened, minRgb - 0.035, maxRgb + 0.035);
+              gl_FragColor = vec4(clamp(mix(sharpened, clamped, 0.65), 0.0, 1.0), 1.0);
+            }`;
+
+          const compile = (type, src) => {
+            const sh = gl.createShader(type);
+            gl.shaderSource(sh, src);
+            gl.compileShader(sh);
+            return sh;
+          };
+          program = gl.createProgram();
+          gl.attachShader(program, compile(gl.VERTEX_SHADER, vs));
+          gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fs));
+          gl.linkProgram(program);
+          gl.useProgram(program);
+
+          const buf = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(program, "aPos");
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+          tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          stepLoc = gl.getUniformLocation(program, "uStep");
+        }
+        return gl;
+      }
+
+      function computeUpscaleSize(vw, vh) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const sw = Math.max(1, (stage.clientWidth || window.innerWidth || vw) * dpr);
+        const sh = Math.max(1, (stage.clientHeight || window.innerHeight || vh) * dpr);
+        const ar = vw / vh;
+        let outW, outH;
+        if (sw / sh > ar) {
+          outH = sh;
+          outW = sh * ar;
+        } else {
+          outW = sw;
+          outH = sw / ar;
+        }
+        const targetW = Math.min(3840, Math.round(Math.max(vw, outW)));
+        const targetH = Math.min(2160, Math.round(Math.max(vh, outH)));
+        return { w: targetW, h: targetH };
+      }
+
+      function drawFrame() {
+        if (vid.readyState < 2 || vid.videoWidth <= 0 || vid.videoHeight <= 0) {
+          return false;
+        }
+        const ctx = initGl();
+        if (!ctx) return false;
+
+        const vw = vid.videoWidth;
+        const vh = vid.videoHeight;
+        const target = computeUpscaleSize(vw, vh);
+
+        if (Math.abs(canvas.width - target.w) > 2 || Math.abs(canvas.height - target.h) > 2) {
+          canvas.width = target.w;
+          canvas.height = target.h;
+        }
+
+        try {
+          ctx.viewport(0, 0, canvas.width, canvas.height);
+          ctx.bindTexture(ctx.TEXTURE_2D, tex);
+          ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, vid);
+          ctx.uniform2f(stepLoc, 1.0 / vw, 1.0 / vh);
+          ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function cancelLoops() {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (rvfcId !== null && "cancelVideoFrameCallback" in vid) {
+          try { vid.cancelVideoFrameCallback(rvfcId); } catch { }
+          rvfcId = null;
+        }
+      }
+
+      function notifyFirstFrameIfNeeded(sid) {
+        if (!firstFrameSent && sid === activeSessionId) {
+          firstFrameSent = true;
+          post({
+            type: "first_frame",
+            currentTime: vid.currentTime || 0,
+            duration: isFinite(vid.duration) ? vid.duration : 0
+          });
+        }
+      }
+
+      function scheduleNextFrame(sid) {
+        if (sid !== activeSessionId) return;
+
+        if ("requestVideoFrameCallback" in vid) {
+          rvfcId = vid.requestVideoFrameCallback(() => {
+            rvfcId = null;
+            if (sid !== activeSessionId) return;
+            if (shaderEnabled) {
+              if (drawFrame()) notifyFirstFrameIfNeeded(sid);
+            } else if (vid.readyState >= 2) {
+              notifyFirstFrameIfNeeded(sid);
+            }
+            scheduleNextFrame(sid);
+          });
+        } else {
+          rafId = requestAnimationFrame(() => {
+            rafId = null;
+            if (sid !== activeSessionId) return;
+            if (shaderEnabled) {
+              if (drawFrame()) notifyFirstFrameIfNeeded(sid);
+            } else if (vid.readyState >= 2) {
+              notifyFirstFrameIfNeeded(sid);
+            }
+            scheduleNextFrame(sid);
+          });
+        }
+      }
+
+      window.addEventListener("resize", () => {
+        if (shaderEnabled && vid.readyState >= 2) {
+          drawFrame();
+        }
+      });
+
+      vid.addEventListener("seeked", () => {
+        if (shaderEnabled && vid.readyState >= 2) {
+          drawFrame();
+        }
+      });
+
+      vid.addEventListener("loadeddata", () => {
+        const sid = activeSessionId;
+        if (shaderEnabled) drawFrame();
+        if (!vid.seeking) notifyFirstFrameIfNeeded(sid);
+      });
+
+      let lastTickAt = 0;
+      vid.addEventListener("timeupdate", () => {
+        const now = performance.now();
+        if (now - lastTickAt < 200) return;
+        lastTickAt = now;
+        post({
+          type: "timeupdate",
+          currentTime: vid.currentTime || 0,
+          duration: isFinite(vid.duration) ? vid.duration : 0,
+          paused: vid.paused
+        });
+      });
+
+      vid.addEventListener("play", () => post({ type: "state", paused: false }));
+      vid.addEventListener("pause", () => post({ type: "state", paused: true }));
+      vid.addEventListener("ended", () => post({ type: "ended" }));
+      vid.addEventListener("loadedmetadata", () => {
+        post({
+          type: "ready",
+          duration: isFinite(vid.duration) ? vid.duration : 0,
+          width: vid.videoWidth || 0,
+          height: vid.videoHeight || 0
+        });
+      });
+
+      function startWithHls(sid, url, startSec, rate) {
+        if (sid !== activeSessionId || !window.Hls || !window.Hls.isSupported()) {
+          post({ type: "error", currentTime: startSec || 0 });
+          return;
+        }
+        destroyHls();
+        triedHlsFallbackForSid = sid;
+        const hls = new window.Hls({
+          startPosition: startSec > 0.3 ? startSec : -1,
+          enableWorker: true,
+          maxBufferLength: 30
+        });
+        hlsInstance = hls;
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+          if (sid !== activeSessionId) return;
+          vid.playbackRate = rate > 0 ? rate : 1.0;
+          vid.play().catch(() => { });
+        });
+        hls.on(window.Hls.Events.ERROR, (_ev, data) => {
+          if (sid !== activeSessionId) return;
+          if (data && data.fatal) {
+            if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+              hls.startLoad();
+            } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+              hls.recoverMediaError();
+            } else {
+              destroyHls();
+              post({ type: "error", currentTime: vid.currentTime || startSec || 0 });
+            }
+          }
+        });
+        hls.loadSource(url);
+        hls.attachMedia(vid);
+        scheduleNextFrame(sid);
+      }
+
+      vid.addEventListener("error", () => {
+        const sid = activeSessionId;
+        if (!currentLoadParams || sid !== currentLoadParams.sid) return;
+        if (triedHlsFallbackForSid !== sid && window.Hls && window.Hls.isSupported()) {
+          startWithHls(sid, currentLoadParams.url, currentLoadParams.startSec, currentLoadParams.rate);
+          return;
+        }
+        post({ type: "error", currentTime: vid.currentTime || currentLoadParams.startSec || 0 });
+      });
+
+      // Pre-compilar programa WebGL en reposo para 0ms de arranque
+      initGl();
+
+      window.a4kLoad = async (url, startSec = 0, rate = 1.0, vol = 100, startMuted = false, enableShader = true) => {
+        activeSessionId++;
+        const sid = activeSessionId;
+        firstFrameSent = false;
+        cancelLoops();
+        destroyHls();
+        currentLoadParams = { sid, url, startSec, rate };
+
+        shaderEnabled = !!enableShader;
+        canvas.classList.toggle("off", !shaderEnabled);
+
+        vid.volume = Math.max(0, Math.min(1, vol / 100));
+        vid.muted = !!startMuted;
+        vid.preload = "auto";
+
+        let isHls = /\.m3u8(\?|$)/i.test(url) || url.includes("/api/proxy-hls");
+        if (!isHls && url.includes("/api/proxy-stream/")) {
+          try {
+            const headResp = await fetch(url, { method: "HEAD" });
+            if (sid !== activeSessionId) return;
+            const ct = (headResp.headers.get("content-type") || "").toLowerCase();
+            if (ct.includes("mpegurl") || ct.includes("m3u")) {
+              isHls = true;
+            }
+          } catch { }
+        }
+        if (sid !== activeSessionId) return;
+
+        if (isHls && window.Hls && window.Hls.isSupported()) {
+          startWithHls(sid, url, startSec, rate);
+          return;
+        }
+
+        vid.src = url;
+        vid.playbackRate = rate > 0 ? rate : 1.0;
+
+        if (startSec > 0.3) {
+          const seekOnReady = () => {
+            if (sid !== activeSessionId) return;
+            try { vid.currentTime = startSec; } catch { }
+            vid.addEventListener("seeked", () => {
+              if (sid !== activeSessionId) return;
+              if (shaderEnabled) drawFrame();
+              notifyFirstFrameIfNeeded(sid);
+            }, { once: true });
+          };
+          if (vid.readyState >= 1) seekOnReady();
+          else vid.addEventListener("loadedmetadata", seekOnReady, { once: true });
+        }
+
+        vid.play().catch(() => { });
+        scheduleNextFrame(sid);
+      };
+
+      window.a4kSetShader = (enabled) => {
+        shaderEnabled = !!enabled;
+        if (shaderEnabled) {
+          drawFrame();
+          canvas.classList.remove("off");
+        } else {
+          canvas.classList.add("off");
+        }
+      };
+
+      window.a4kUnmute = (vol = 100) => {
+        vid.volume = Math.max(0, Math.min(1, vol / 100));
+        vid.muted = false;
+      };
+
+      window.a4kStop = () => {
+        activeSessionId++;
+        currentLoadParams = null;
+        firstFrameSent = false;
+        cancelLoops();
+        destroyHls();
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+      };
+
+      window.a4kTogglePlay = () => {
+        if (!vid.src && !hlsInstance) return;
+        if (vid.paused) vid.play().catch(() => { });
+        else vid.pause();
+      };
+
+      window.a4kSeek = (sec) => {
+        if ((!vid.src && !hlsInstance) || !isFinite(sec)) return;
+        try { vid.currentTime = Math.max(0, sec); } catch { }
+      };
+
+      window.a4kSetVolume = (vol) => {
+        vid.volume = Math.max(0, Math.min(1, vol / 100));
+        if (vol > 0 && vid.muted) vid.muted = false;
+      };
+
+      window.a4kSetRate = (rate) => {
+        if (rate > 0) vid.playbackRate = rate;
+      };
+    })();
+  </script>
+</body>
+</html>

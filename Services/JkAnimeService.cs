@@ -66,7 +66,7 @@ public sealed partial class JkAnimeService
         var animeEntries = ParseSearchAnimes(searchHtml, origin);
 
         var episodeItems = new List<CatalogItem>();
-        var topAnimes = animeEntries.Take(2).ToList();
+        var topAnimes = animeEntries.Take(12).ToList();
         var episodeLists = await Task.WhenAll(topAnimes.Select(a => SafeFetchAnimeEpisodesAsync(a, origin, ct)));
 
         foreach (var list in episodeLists)
@@ -140,6 +140,7 @@ public sealed partial class JkAnimeService
             }
 
             if (!Uri.TryCreate(decodedUrl, UriKind.Absolute, out _)) continue;
+            if (AdBlockService.IsAdUrl(decodedUrl)) continue;
 
             // Omitir servidores de descarga directa no reproducibles como Mediafire/Mega
             if (serverName.Contains("mediafire", StringComparison.OrdinalIgnoreCase) ||
@@ -152,16 +153,22 @@ public sealed partial class JkAnimeService
         }
 
         var errors = new List<string>();
-        foreach (var (serverName, embedUrl) in candidates.OrderBy(c => ServerPriority(c.ServerName)))
+        foreach (var (serverName, embedUrl) in candidates.OrderBy(c => ServerPriority(c.ServerName, c.EmbedUrl)).Take(6))
         {
             try
             {
-                var resolved = await _extractor.TryExtractFromEmbedAsync(serverName, embedUrl, pageUrl, ct);
+                using var serverCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                serverCts.CancelAfter(TimeSpan.FromSeconds(8));
+                var resolved = await _extractor.TryExtractFromEmbedAsync(serverName, embedUrl, pageUrl, serverCts.Token);
                 if (resolved is not null)
                 {
                     return resolved;
                 }
                 errors.Add($"{serverName}: sin stream");
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                errors.Add($"{serverName}: timeout");
             }
             catch (Exception ex)
             {
@@ -175,17 +182,20 @@ public sealed partial class JkAnimeService
                 : "No se pudo extraer ningún stream compatible de JKAnime.");
     }
 
-    private static int ServerPriority(string serverName)
+    private static int ServerPriority(string serverName, string embedUrl)
     {
-        var s = serverName.ToLowerInvariant();
-        if (s.Contains("streamwish")) return 1;
-        if (s.Contains("vidhide")) return 2;
+        var s = $"{serverName} {embedUrl}".ToLowerInvariant();
+        if (s.Contains("hls")) return 1;
+        if (s.Contains("mp4upload")) return 2;
         if (s.Contains("voe")) return 3;
-        if (s.Contains("filemoon")) return 4;
-        if (s.Contains("streamtape")) return 5;
-        if (s.Contains("mixdrop")) return 6;
-        if (s.Contains("dood")) return 7;
-        return 20;
+        if (s.Contains("streamtape")) return 4;
+        if (s.Contains("filemoon")) return 5;
+        if (s.Contains("streamwish")) return 6;
+        if (s.Contains("vidhide")) return 7;
+        if (s.Contains("mixdrop")) return 8;
+        if (s.Contains("dood")) return 9;
+        if (s.Contains("byse")) return 18;
+        return 15;
     }
 
     private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(

@@ -145,5 +145,67 @@ Assert(byseRes is not null && byseRes.StreamUrl.StartsWith("http"), $"Byse extra
 var voeRes = await flv.TryExtractFromEmbedAsync("voe", "https://voe.sx/e/ancshkxpaaor", "https://animeflv.or.at/", CancellationToken.None);
 Assert(voeRes is not null && voeRes.StreamUrl.StartsWith("http"), $"VOE extracted stream: {voeRes?.StreamUrl?[..Math.Min(60, voeRes.StreamUrl.Length)]}");
 
+// 6. Live End-to-End AnimeAV1, JKAnime & MonosChinos + FFprobe packet decode verification
+using var extHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+var extFlv = new AnimeFlvService(extHttp);
+var av1 = new AnimeAv1Service(extHttp, extFlv);
+var jk = new JkAnimeService(extHttp, extFlv);
+var mc = new MonosChinosService(extHttp, extFlv);
+
+var av1Cat = await av1.FetchCatalogAsync(new Uri("https://animeav1.com/"), null);
+Assert(av1Cat.Items.Count > 0, $"AnimeAV1 Home catalog fetched ({av1Cat.Items.Count} episodes)");
+
+if (av1Cat.Items.Count > 0 && !string.IsNullOrWhiteSpace(av1Cat.Items[0].WebStreamPageUrl))
+{
+    var av1Stream = await av1.ResolveEpisodeStreamAsync(av1Cat.Items[0].WebStreamPageUrl!, CancellationToken.None);
+    Assert(!string.IsNullOrWhiteSpace(av1Stream.StreamUrl), $"AnimeAV1 resolved stream ({av1Stream.ServerName}): {av1Stream.StreamUrl[..Math.Min(65, av1Stream.StreamUrl.Length)]}");
+
+    var av1Playable = await ProbeRemoteStreamAsync(av1Stream.StreamUrl, av1Stream.Referer);
+    Assert(av1Playable, $"AnimeAV1 stream verified playable (video packets decoded via ffprobe)");
+}
+
+var jkStream = await jk.ResolveEpisodeStreamAsync("https://jkanime.net/dark-summoner-to-dekiteiru/1/", CancellationToken.None);
+Assert(!string.IsNullOrWhiteSpace(jkStream.StreamUrl), $"JKAnime resolved stream ({jkStream.ServerName}): {jkStream.StreamUrl[..Math.Min(65, jkStream.StreamUrl.Length)]}");
+var jkPlayable = await ProbeRemoteStreamAsync(jkStream.StreamUrl, jkStream.Referer);
+Assert(jkPlayable, $"JKAnime stream verified playable (video packets decoded via ffprobe)");
+
+var mcCat = await mc.FetchCatalogAsync(new Uri("https://monoschinos.net/"), null);
+if (mcCat.Items.Count > 0 && !string.IsNullOrWhiteSpace(mcCat.Items[0].WebStreamPageUrl))
+{
+    var mcStream = await mc.ResolveEpisodeStreamAsync(mcCat.Items[0].WebStreamPageUrl!, CancellationToken.None);
+    Assert(!string.IsNullOrWhiteSpace(mcStream.StreamUrl), $"MonosChinos resolved stream ({mcStream.ServerName}): {mcStream.StreamUrl[..Math.Min(65, mcStream.StreamUrl.Length)]}");
+    var mcPlayable = await ProbeRemoteStreamAsync(mcStream.StreamUrl, mcStream.Referer);
+    Assert(mcPlayable, $"MonosChinos stream verified playable (video packets decoded via ffprobe)");
+}
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed > 0 ? 1 : 0;
+
+static async Task<bool> ProbeRemoteStreamAsync(string streamUrl, string? referer)
+{
+    var ffprobe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "tools", "ffprobe.exe"));
+    if (!File.Exists(ffprobe)) return false;
+
+    var headers = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n";
+    if (!string.IsNullOrWhiteSpace(referer))
+    {
+        headers += $"Referer: {referer}\r\n";
+    }
+
+    var psi = new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = ffprobe,
+        Arguments = $"-v error -headers \"{headers}\" -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 \"{streamUrl}\"",
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        CreateNoWindow = true
+    };
+    using var proc = System.Diagnostics.Process.Start(psi);
+    if (proc is null) return false;
+    var stdout = await proc.StandardOutput.ReadToEndAsync();
+    var stderr = await proc.StandardError.ReadToEndAsync();
+    await proc.WaitForExitAsync();
+    Console.WriteLine($"  [ffprobe] exit={proc.ExitCode} out='{stdout.Trim()}' err='{(stderr.Length > 120 ? stderr[..120] : stderr).Trim()}'");
+    return proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout);
+}
