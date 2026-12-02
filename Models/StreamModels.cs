@@ -231,6 +231,12 @@ public sealed record FetchCatalogRequest(
     string? Genre = null,
     int Page = 1);
 
+public sealed record FetchAnimeEpisodesRequest(
+    string? WebStreamPageUrl = null,
+    string? SourceUrl = null,
+    string? AnimeTitle = null,
+    string? CoverImageUrl = null);
+
 public sealed record AddSourceRequest(string Name, string Url);
 
 public sealed record SelectSourceRequest(string Url);

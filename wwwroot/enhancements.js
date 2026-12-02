@@ -3,6 +3,13 @@
 
   const app = () => window.__animewApp;
   const $ = (id) => document.getElementById(id);
+  const escapeHtml = (str) =>
+    String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
 
   // =========================================================================
   // 1. CATÁLOGO ALFABÉTICO (A-Z)
@@ -153,33 +160,43 @@
     card.className = "stremio-poster-card";
     card.tabIndex = 0;
 
+    const animeName = item.animeTitle || item.title || "Anime";
     const wrap = document.createElement("div");
     wrap.className = "stremio-poster-wrap";
+    if (app()?.gradientForTitle) {
+      wrap.style.background = app().gradientForTitle(animeName);
+    }
+
+    const fb = document.createElement("div");
+    fb.className = "poster-fallback";
+    fb.textContent = animeName.slice(0, 2).toUpperCase();
+    wrap.appendChild(fb);
+
     if (item.coverImageUrl) {
       const img = document.createElement("img");
       img.loading = "lazy";
-      img.src = `/api/proxy-image?url=${encodeURIComponent(item.coverImageUrl)}`;
-      img.alt = item.animeTitle || item.title;
+      img.decoding = "async";
+      img.src = item.coverImageUrl.startsWith("/api/proxy-image")
+        ? item.coverImageUrl
+        : `/api/proxy-image?url=${encodeURIComponent(item.coverImageUrl)}`;
+      img.alt = animeName;
+      img.addEventListener("load", () => fb.remove());
+      img.addEventListener("error", () => img.remove());
       wrap.appendChild(img);
-    } else {
-      const fb = document.createElement("div");
-      fb.className = "poster-fallback";
-      fb.textContent = (item.animeTitle || item.title || "AW").slice(0, 2).toUpperCase();
-      wrap.appendChild(fb);
     }
 
     if (item.averageScore) {
       const score = document.createElement("div");
       score.className = "poster-score-pill";
-      score.textContent = `★ ${(item.averageScore / 10).toFixed(1)}`;
+      score.textContent = `★ ${item.averageScore}%`;
       wrap.appendChild(score);
     }
 
     const foot = document.createElement("div");
     foot.className = "stremio-poster-footer";
     const nm = document.createElement("div");
-    nm.className = `stremio-poster-name ${app().fontClassForTitle(item.animeTitle || item.title)}`;
-    nm.textContent = item.animeTitle || item.title;
+    nm.className = `stremio-poster-name ${app().fontClassForTitle(animeName)}`;
+    nm.textContent = animeName;
 
     const metaParts = [item.releaseGroup || "Anime"];
     if (item.episodeTag) metaParts.push(item.episodeTag);
@@ -202,7 +219,7 @@
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className = "btn btn-cr-play btn-xs";
-    openBtn.textContent = "▶ Ver / Capítulos";
+    openBtn.textContent = "▶ Capítulos";
     actions.appendChild(openBtn);
     if (extraBtn) actions.appendChild(extraBtn);
     foot.appendChild(actions);
@@ -210,7 +227,11 @@
     card.append(wrap, foot);
     card.addEventListener("click", () => {
       app().setItemsIfMissing(item);
-      app().openMetaDetailsForAnime(item.animeTitle || item.title);
+      if (app().openAllEpisodesForAnime) {
+        app().openAllEpisodesForAnime(item);
+      } else {
+        app().openMetaDetailsForAnime(animeName);
+      }
     });
     return card;
   }
@@ -598,7 +619,11 @@
     $("rndOpenPickedBtn")?.addEventListener("click", () => {
       $("randomPickerModal")?.classList.add("hidden");
       app().setItemsIfMissing(pick);
-      app().openMetaDetailsForAnime(title);
+      if (app().openAllEpisodesForAnime) {
+        app().openAllEpisodesForAnime(pick);
+      } else {
+        app().openMetaDetailsForAnime(title);
+      }
     });
   });
 

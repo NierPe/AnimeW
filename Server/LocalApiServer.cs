@@ -246,202 +246,8 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         {
             try
             {
-                var safePageSize = Math.Clamp(pageSize ?? 20, 10, 60);
-                var requestedPage = Math.Max(1, page ?? 1);
-                var cacheKey = $"{(string.IsNullOrWhiteSpace(letter) ? "ALL" : letter.Trim().ToUpperInvariant())}|{q?.Trim().ToLowerInvariant() ?? string.Empty}|{sourceUrl?.Trim() ?? string.Empty}";
-
-                List<CatalogItem> deduped;
-                int sourcesCount;
-
-                if (_azCatalogCache.TryGetValue(cacheKey, out var cached) &&
-                    cached.Items.Count > 0 &&
-                    (DateTimeOffset.UtcNow - cached.CachedAt) < TimeSpan.FromMinutes(5))
-                {
-                    deduped = cached.Items;
-                    sourcesCount = cached.SourcesCount;
-                }
-                else
-                {
-                    var cfg = await Store.GetConfigAsync();
-                    var sourceUrls = new List<string>();
-                    if (!string.IsNullOrWhiteSpace(sourceUrl))
-                    {
-                        sourceUrls.Add(sourceUrl.Trim());
-                    }
-                    else
-                    {
-                        foreach (var s in cfg.SavedSources)
-                        {
-                            if (!string.IsNullOrWhiteSpace(s.Url) &&
-                                !s.Url.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
-                                !sourceUrls.Contains(s.Url.Trim(), StringComparer.OrdinalIgnoreCase))
-                            {
-                                sourceUrls.Add(s.Url.Trim());
-                            }
-                        }
-                        if (!string.IsNullOrWhiteSpace(cfg.LastSourceUrl) &&
-                            !cfg.LastSourceUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
-                            !sourceUrls.Contains(cfg.LastSourceUrl.Trim(), StringComparer.OrdinalIgnoreCase))
-                        {
-                            sourceUrls.Add(cfg.LastSourceUrl.Trim());
-                        }
-                    }
-
-                    var fetchTasks = new List<Task<CatalogResponse?>>();
-                    var directItemTasks = new List<Task<List<CatalogItem>>>();
-                    foreach (var src in sourceUrls)
-                    {
-                        if (Uri.TryCreate(src, UriKind.Absolute, out var srcUri) && AnimeAv1Service.IsAnimeAv1Uri(srcUri))
-                        {
-                            directItemTasks.Add(Task.Run(async () =>
-                            {
-                                try
-                                {
-                                    return await Discovery.AnimeAv1.FetchAlphabeticalAsync(srcUri, letter, q, ct);
-                                }
-                                catch
-                                {
-                                    return new List<CatalogItem>();
-                                }
-                            }, ct));
-                            continue;
-                        }
-
-                        directItemTasks.Add(Task.Run(async () =>
-                        {
-                            var collected = new List<CatalogItem>();
-                            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
-                            var maxPages = string.IsNullOrWhiteSpace(q) ? 200 : 10;
-                            const int batchSize = 5;
-
-                            for (var startPage = 1; startPage <= maxPages; startPage += batchSize)
-                            {
-                                var batchPages = Enumerable.Range(startPage, Math.Min(batchSize, maxPages - startPage + 1)).ToArray();
-                                var batchResults = await Task.WhenAll(batchPages.Select(async p =>
-                                {
-                                    try
-                                    {
-                                        return await Discovery.FetchCatalogAsync(src, q, false, "title", null, p, ct);
-                                    }
-                                    catch
-                                    {
-                                        return null;
-                                    }
-                                }));
-
-                                var addedInBatch = 0;
-                                foreach (var resp in batchResults)
-                                {
-                                    if (resp?.Items is not { Count: > 0 }) continue;
-                                    foreach (var item in resp.Items)
-                                    {
-                                        var key = NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(item.AnimeTitle) ? item.Title : item.AnimeTitle);
-                                        if (string.IsNullOrWhiteSpace(key) || seenKeys.Add(key))
-                                        {
-                                            collected.Add(item);
-                                            addedInBatch++;
-                                        }
-                                    }
-                                }
-
-                                if (addedInBatch == 0)
-                                    break;
-                            }
-
-                            return collected;
-                        }, ct));
-                    }
-
-                    var responses = await Task.WhenAll(fetchTasks);
-                    var directLists = await Task.WhenAll(directItemTasks);
-                    var items = new List<CatalogItem>();
-                    foreach (var list in directLists)
-                    {
-                        if (list.Count > 0) items.AddRange(list);
-                    }
-                    foreach (var resp in responses)
-                    {
-                        if (resp?.Items is { Count: > 0 })
-                        {
-                            items.AddRange(resp.Items);
-                        }
-                    }
-
-                    // Merge with library items so saved anime are always browsable alphabetically too
-                    foreach (var lib in cfg.Library)
-                    {
-                        if (!items.Any(i => string.Equals(i.AnimeTitle, lib.AnimeTitle, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            items.Add(new CatalogItem
-                            {
-                                Title = lib.AnimeTitle,
-                                AnimeTitle = lib.AnimeTitle,
-                                CoverImageUrl = lib.CoverImageUrl,
-                                BannerImageUrl = lib.BannerImageUrl,
-                                AccentColor = lib.AccentColor,
-                                AverageScore = lib.AverageScore,
-                                Year = lib.Year,
-                                Genres = lib.Genres,
-                                Synopsis = lib.Synopsis,
-                                ReleaseGroup = "Biblioteca"
-                            });
-                        }
-                    }
-
-                    deduped = items
-                        .Where(i => !string.IsNullOrWhiteSpace(NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle)))
-                        .GroupBy(i => NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle), StringComparer.Ordinal)
-                        .Select(g => g.OrderByDescending(IsAnimeAv1Item)
-                                      .ThenByDescending(x => !string.Equals(x.ReleaseGroup, "Biblioteca", StringComparison.OrdinalIgnoreCase))
-                                      .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.Synopsis))
-                                      .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
-                                      .First())
-                        .Where(i =>
-                        {
-                            var name = (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim();
-                            if (!string.IsNullOrWhiteSpace(q) && !name.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
-                                return false;
-                            if (string.IsNullOrWhiteSpace(letter) || string.Equals(letter, "ALL", StringComparison.OrdinalIgnoreCase))
-                                return true;
-                            var first = char.ToUpperInvariant(name.FirstOrDefault());
-                            if (string.Equals(letter, "#", StringComparison.OrdinalIgnoreCase))
-                                return !char.IsLetter(first);
-                            return first == char.ToUpperInvariant(letter.Trim()[0]);
-                        })
-                        .OrderBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-
-                    sourcesCount = sourceUrls.Count;
-                    if (deduped.Count > 0)
-                    {
-                        _azCatalogCache[cacheKey] = (DateTimeOffset.UtcNow, deduped, sourcesCount);
-                    }
-                }
-
-                var total = deduped.Count;
-                var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)safePageSize));
-                var safePage = Math.Min(requestedPage, totalPages);
-                var pageItems = deduped.Skip((safePage - 1) * safePageSize).Take(safePageSize).ToList();
-
-                try
-                {
-                    using var artCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    artCts.CancelAfter(TimeSpan.FromSeconds(6));
-                    await Artwork.EnrichCatalogItemsAsync(pageItems, artCts.Token);
-                }
-                catch
-                {
-                }
-
-                return Results.Json(new
-                {
-                    items = pageItems,
-                    total,
-                    page = safePage,
-                    pageSize = safePageSize,
-                    totalPages,
-                    sourcesCount
-                });
+                var payload = await BuildAlphabeticalCatalogResponseAsync(letter, q, sourceUrl, page, pageSize, ct);
+                return Results.Json(payload);
             }
             catch (Exception ex)
             {
@@ -948,6 +754,45 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             return Results.Json(cfg);
         });
 
+        app.MapPost("/api/anime/episodes", async (FetchAnimeEpisodesRequest req, CancellationToken ct) =>
+        {
+            try
+            {
+                var cacheKey = $"ep|{req.WebStreamPageUrl?.Trim()}|{req.SourceUrl?.Trim()}|{req.AnimeTitle?.Trim()}";
+                if (_catalogCache.TryGetValue(cacheKey, out var cached) &&
+                    (DateTimeOffset.UtcNow - cached.CachedAt).TotalMinutes < 5)
+                {
+                    Artwork.ApplyCachedArtwork(cached.Data.Items);
+                    return Results.Json(new { items = cached.Data.Items });
+                }
+
+                var items = await Discovery.FetchAnimeEpisodesFastAsync(
+                    req.WebStreamPageUrl,
+                    req.SourceUrl,
+                    req.AnimeTitle,
+                    req.CoverImageUrl,
+                    ct);
+
+                Artwork.ApplyCachedArtwork(items);
+                if (items.Count > 0)
+                {
+                    _catalogCache[cacheKey] = (DateTimeOffset.UtcNow, new CatalogResponse
+                    {
+                        SourceUrl = req.WebStreamPageUrl ?? req.SourceUrl ?? string.Empty,
+                        SourceType = "episodes",
+                        FeedTitle = req.AnimeTitle ?? string.Empty,
+                        Items = items
+                    });
+                }
+
+                return Results.Json(new { items });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         app.MapPost("/api/catalog/fetch", async (FetchCatalogRequest req, CancellationToken ct) =>
         {
             try
@@ -1383,7 +1228,15 @@ public sealed partial class LocalApiServer : IAsyncDisposable
 
     private async Task<(byte[] Bytes, string ContentType)?> GetOrFetchProxyImageAsync(string? rawUrl, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(rawUrl) || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var imgUri))
+        if (string.IsNullOrWhiteSpace(rawUrl))
+            return null;
+
+        if (rawUrl.StartsWith("/api/proxy-image?url=", StringComparison.OrdinalIgnoreCase))
+        {
+            rawUrl = Uri.UnescapeDataString(rawUrl["/api/proxy-image?url=".Length..]);
+        }
+
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var imgUri))
             return null;
 
         var key = imgUri.ToString();
@@ -1544,6 +1397,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             }
         }
     }
+#endif
 
     private static string RewriteM3u8Playlist(string playlist, Uri baseUri, string? referer)
     {
@@ -1584,7 +1438,221 @@ public sealed partial class LocalApiServer : IAsyncDisposable
 
         return sb.ToString();
     }
-#endif
+
+    private async Task<object> BuildAlphabeticalCatalogResponseAsync(
+        string? letter,
+        string? q,
+        string? sourceUrl,
+        int? page,
+        int? pageSize,
+        CancellationToken ct)
+    {
+        var safePageSize = Math.Clamp(pageSize ?? 20, 10, 60);
+        var requestedPage = Math.Max(1, page ?? 1);
+        var cacheKey = $"{(string.IsNullOrWhiteSpace(letter) ? "ALL" : letter.Trim().ToUpperInvariant())}|{q?.Trim().ToLowerInvariant() ?? string.Empty}|{sourceUrl?.Trim() ?? string.Empty}";
+
+        List<CatalogItem> deduped;
+        int sourcesCount;
+
+        if (_azCatalogCache.TryGetValue(cacheKey, out var cached) &&
+            cached.Items.Count > 0 &&
+            (DateTimeOffset.UtcNow - cached.CachedAt) < TimeSpan.FromMinutes(5))
+        {
+            deduped = cached.Items;
+            sourcesCount = cached.SourcesCount;
+        }
+        else
+        {
+            var cfg = await Store.GetConfigAsync();
+            var sourceUrls = new List<string>();
+            if (!string.IsNullOrWhiteSpace(sourceUrl))
+            {
+                sourceUrls.Add(sourceUrl.Trim());
+            }
+            else
+            {
+                foreach (var s in cfg.SavedSources)
+                {
+                    if (!string.IsNullOrWhiteSpace(s.Url) &&
+                        !s.Url.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(s.Url.Trim(), "all", StringComparison.OrdinalIgnoreCase) &&
+                        !sourceUrls.Contains(s.Url.Trim(), StringComparer.OrdinalIgnoreCase))
+                    {
+                        sourceUrls.Add(s.Url.Trim());
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(cfg.LastSourceUrl) &&
+                    !cfg.LastSourceUrl.Contains("tiohentai", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(cfg.LastSourceUrl.Trim(), "all", StringComparison.OrdinalIgnoreCase) &&
+                    !sourceUrls.Contains(cfg.LastSourceUrl.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    sourceUrls.Add(cfg.LastSourceUrl.Trim());
+                }
+            }
+
+            var hasAnimeAv1 = sourceUrls.Any(s => Uri.TryCreate(s, UriKind.Absolute, out var u) && AnimeAv1Service.IsAnimeAv1Uri(u));
+            var directItemTasks = new List<Task<List<CatalogItem>>>();
+
+            foreach (var src in sourceUrls)
+            {
+                if (Uri.TryCreate(src, UriKind.Absolute, out var srcUri) && AnimeAv1Service.IsAnimeAv1Uri(srcUri))
+                {
+                    directItemTasks.Add(Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using var av1Cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            av1Cts.CancelAfter(TimeSpan.FromSeconds(14));
+                            return await Discovery.AnimeAv1.FetchAlphabeticalAsync(srcUri, letter, q, av1Cts.Token);
+                        }
+                        catch
+                        {
+                            return new List<CatalogItem>();
+                        }
+                    }, ct));
+                    continue;
+                }
+
+                directItemTasks.Add(Task.Run(async () =>
+                {
+                    var collected = new List<CatalogItem>();
+                    var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                    // Si ya hay AnimeAV1 (que tiene directorio alfabético nativo), limitamos otras fuentes a páginas rápidas
+                    var maxPages = !string.IsNullOrWhiteSpace(q) ? 6 : (hasAnimeAv1 ? 5 : 15);
+                    const int batchSize = 5;
+
+                    using var srcCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    srcCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+                    for (var startPage = 1; startPage <= maxPages && !srcCts.IsCancellationRequested; startPage += batchSize)
+                    {
+                        var batchPages = Enumerable.Range(startPage, Math.Min(batchSize, maxPages - startPage + 1)).ToArray();
+                        var batchResults = await Task.WhenAll(batchPages.Select(async p =>
+                        {
+                            try
+                            {
+                                return await Discovery.FetchCatalogAsync(src, q, false, "title", null, p, srcCts.Token);
+                            }
+                            catch
+                            {
+                                return null;
+                            }
+                        }));
+
+                        var addedInBatch = 0;
+                        foreach (var resp in batchResults)
+                        {
+                            if (resp?.Items is not { Count: > 0 }) continue;
+                            foreach (var item in resp.Items)
+                            {
+                                var key = NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(item.AnimeTitle) ? item.Title : item.AnimeTitle);
+                                if (string.IsNullOrWhiteSpace(key) || seenKeys.Add(key))
+                                {
+                                    collected.Add(item);
+                                    addedInBatch++;
+                                }
+                            }
+                        }
+
+                        if (addedInBatch == 0)
+                            break;
+                    }
+
+                    return collected;
+                }, ct));
+            }
+
+            var directLists = await Task.WhenAll(directItemTasks);
+            var items = new List<CatalogItem>();
+            foreach (var list in directLists)
+            {
+                if (list.Count > 0) items.AddRange(list);
+            }
+
+            foreach (var lib in cfg.Library)
+            {
+                if (!items.Any(i => string.Equals(i.AnimeTitle, lib.AnimeTitle, StringComparison.OrdinalIgnoreCase)))
+                {
+                    items.Add(new CatalogItem
+                    {
+                        Title = lib.AnimeTitle,
+                        AnimeTitle = lib.AnimeTitle,
+                        CoverImageUrl = lib.CoverImageUrl,
+                        BannerImageUrl = lib.BannerImageUrl,
+                        AccentColor = lib.AccentColor,
+                        AverageScore = lib.AverageScore,
+                        Year = lib.Year,
+                        Genres = lib.Genres,
+                        Synopsis = lib.Synopsis,
+                        ReleaseGroup = "Biblioteca"
+                    });
+                }
+            }
+
+            deduped = items
+                .Where(i => !string.IsNullOrWhiteSpace(NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle)))
+                .GroupBy(i => NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle), StringComparer.Ordinal)
+                .Select(g => g.OrderByDescending(IsAnimeAv1Item)
+                              .ThenByDescending(x => !string.Equals(x.ReleaseGroup, "Biblioteca", StringComparison.OrdinalIgnoreCase))
+                              .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.Synopsis))
+                              .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
+                              .First())
+                .Where(i =>
+                {
+                    var name = (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim();
+                    if (!string.IsNullOrWhiteSpace(q) && !name.Contains(q.Trim(), StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    if (string.IsNullOrWhiteSpace(letter) || string.Equals(letter, "ALL", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                    var first = char.ToUpperInvariant(name.FirstOrDefault());
+                    if (string.Equals(letter, "#", StringComparison.OrdinalIgnoreCase))
+                        return !char.IsLetter(first);
+                    return first == char.ToUpperInvariant(letter.Trim()[0]);
+                })
+                .OrderBy(i => (string.IsNullOrWhiteSpace(i.AnimeTitle) ? i.Title : i.AnimeTitle).Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            sourcesCount = sourceUrls.Count;
+            if (deduped.Count > 0)
+            {
+                _azCatalogCache[cacheKey] = (DateTimeOffset.UtcNow, deduped, sourcesCount);
+            }
+        }
+
+        var total = deduped.Count;
+        var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)safePageSize));
+        var safePage = Math.Min(requestedPage, totalPages);
+        var pageItems = deduped.Skip((safePage - 1) * safePageSize).Take(safePageSize).ToList();
+
+        try
+        {
+            Artwork.ApplyCachedArtwork(pageItems);
+            if (pageItems.Any(i => string.IsNullOrWhiteSpace(i.CoverImageUrl)))
+            {
+                using var artCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                artCts.CancelAfter(TimeSpan.FromSeconds(2.5));
+                await Artwork.EnrichCatalogItemsAsync(pageItems, artCts.Token, onlyMissingCovers: true);
+            }
+            var bgCopy = pageItems.ToList();
+            _ = Task.Run(async () =>
+            {
+                try { await Artwork.EnrichCatalogItemsAsync(bgCopy, CancellationToken.None, onlyMissingCovers: false); } catch { }
+            });
+        }
+        catch
+        {
+        }
+
+        return new
+        {
+            items = pageItems,
+            total,
+            page = safePage,
+            pageSize = safePageSize,
+            totalPages,
+            sourcesCount
+        };
+    }
 
     private static bool IsAnimeAv1Item(CatalogItem item)
     {

@@ -75,6 +75,28 @@ public sealed partial class FeedDiscoveryService
     public Task FillMissingCoversAsync(IEnumerable<CatalogItem> items, CancellationToken ct = default)
         => _animeFlv.FillMissingCoversAsync(items, ct);
 
+    public async Task<List<CatalogItem>> FetchAnimeEpisodesFastAsync(
+        string? webStreamPageUrl,
+        string? sourceUrl,
+        string? animeTitle,
+        string? coverUrl,
+        CancellationToken ct = default)
+    {
+        if (!string.IsNullOrWhiteSpace(webStreamPageUrl) &&
+            Uri.TryCreate(webStreamPageUrl, UriKind.Absolute, out var pageUri) &&
+            pageUri.Host.Contains("animeav1", StringComparison.OrdinalIgnoreCase))
+        {
+            var direct = await _animeAv1.FetchEpisodesFromUrlAsync(webStreamPageUrl!, animeTitle, coverUrl, ct);
+            if (direct.Count > 0) return direct;
+        }
+
+        if (string.IsNullOrWhiteSpace(sourceUrl) || string.IsNullOrWhiteSpace(animeTitle))
+            return [];
+
+        var resp = await FetchCatalogAsync(sourceUrl, animeTitle, forceLightweight: true, sortMode: "recent", genre: null, page: 1, ct: ct);
+        return resp.Items;
+    }
+
     public async Task<CatalogResponse> FetchCatalogAsync(
         string rawSourceUrl,
         string? rawSearchQuery = null,

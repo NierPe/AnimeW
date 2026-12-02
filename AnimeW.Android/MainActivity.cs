@@ -61,9 +61,14 @@ public class MainActivity : Activity
     private TextView? _osdEpisodeSub;
     private TextView? _playerTimeCurrent;
     private TextView? _playerTimeTotal;
-    private Button? _centerPlayPauseBtn;
+    private Button? _bottomPlayPauseBtn;
     private Button? _nextEpisodeBtn;
     private SeekBar? _seekBar;
+    private TextView? _gestureHudText;
+    private TextView? _tapCenterAnimView;
+    private TextView? _tapLeftAnimView;
+    private TextView? _tapRightAnimView;
+    private Java.Lang.Runnable? _hideHudRunnable;
 
     private SessionVisualMetadata? _currentMeta;
     private string? _activePlaybackUrl;
@@ -131,7 +136,7 @@ public class MainActivity : Activity
 
             _webView.LoadDataWithBaseURL(
                 null,
-                "<html><body style='margin:0;background:#0b0b0d;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;'><div style='text-align:center'><div style='font-size:26px;font-weight:800;letter-spacing:2px;color:#fff;margin-bottom:8px;'>ANIME<span style='color:#f47521'>W</span></div><div style='font-size:13px;color:#a0a0a8;'>Cargando interfaz...</div></div></body></html>",
+                "<html><body style='margin:0;background:#0b0b0d;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;'><div style='text-align:center'><div style='font-size:26px;font-weight:800;letter-spacing:2px;color:#fff;margin-bottom:2px;'>ANIME<span style='color:#f47521'>W</span></div><div style='font-size:10px;color:rgba(255,255,255,0.42);margin-bottom:10px;'>developed by @Nier93</div><div style='font-size:13px;color:#a0a0a8;'>Cargando interfaz...</div></div></body></html>",
                 "text/html",
                 "utf-8",
                 null);
@@ -180,8 +185,8 @@ public class MainActivity : Activity
             {
                 Window.AddFlags(WindowManagerFlags.DrawsSystemBarBackgrounds);
 #pragma warning disable CA1422
-                Window.SetStatusBarColor(Color.ParseColor("#0B0B0D"));
-                Window.SetNavigationBarColor(Color.ParseColor("#0B0B0D"));
+                Window.SetStatusBarColor(Color.ParseColor("#000000"));
+                Window.SetNavigationBarColor(Color.ParseColor("#141519"));
 #pragma warning restore CA1422
 
                 if (OperatingSystem.IsAndroidVersionAtLeast(30))
@@ -275,7 +280,8 @@ public class MainActivity : Activity
         settings.DomStorageEnabled = true;
         settings.MediaPlaybackRequiresUserGesture = false;
         settings.UseWideViewPort = true;
-        settings.LoadWithOverviewMode = true;
+        settings.LoadWithOverviewMode = false;
+        settings.TextZoom = 100;
         settings.BuiltInZoomControls = false;
         settings.DisplayZoomControls = false;
         settings.MixedContentMode = MixedContentHandling.AlwaysAllow;
@@ -318,7 +324,7 @@ public class MainActivity : Activity
             }
 
             _videoView.Start();
-            if (_centerPlayPauseBtn is not null) _centerPlayPauseBtn.Text = "⏸";
+            if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "⏸";
         };
 
         _videoView.Completion += (_, _) =>
@@ -329,7 +335,7 @@ public class MainActivity : Activity
             }
             else
             {
-                if (_centerPlayPauseBtn is not null) _centerPlayPauseBtn.Text = "▶";
+                if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "▶";
                 if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Visible;
             }
         };
@@ -349,25 +355,33 @@ public class MainActivity : Activity
         // 2) Controles OSD durante la reproducción
         _osdContainer = new FrameLayout(this);
 
-        // Barra superior OSD
+        // Barra superior OSD minimalista
         var topBar = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         topBar.SetGravity(GravityFlags.CenterVertical);
-        topBar.SetBackgroundColor(Color.Argb(185, 7, 9, 14));
-        topBar.SetPadding(Dp(14), Dp(10), Dp(14), Dp(10));
+        topBar.SetBackgroundColor(Color.Argb(165, 7, 9, 14));
+        topBar.SetPadding(Dp(12), Dp(7), Dp(12), Dp(7));
 
-        var backBtn = MakePillButton("← Volver", "#22FFFFFF", "#33FFFFFF", density);
+        var backBtn = MakeVectorIconButton((canvas, paint, s) =>
+        {
+            var path = new global::Android.Graphics.Path();
+            path.MoveTo(s * 0.58f, s * 0.28f);
+            path.LineTo(s * 0.36f, s * 0.50f);
+            path.LineTo(s * 0.58f, s * 0.72f);
+            canvas.DrawPath(path, paint);
+        }, 34f, "#1EFFFFFF", density);
+        backBtn.ContentDescription = "Volver";
         backBtn.Click += async (_, _) => await ClosePlayerAsync();
 
         var titleStack = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        titleStack.SetPadding(Dp(12), 0, Dp(10), 0);
+        titleStack.SetPadding(Dp(10), 0, Dp(8), 0);
 
-        _osdAnimeTitle = new TextView(this) { Text = "ANIME", TextSize = 15 };
+        _osdAnimeTitle = new TextView(this) { Text = "ANIME", TextSize = 13.5f };
         _osdAnimeTitle.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
         _osdAnimeTitle.SetTextColor(Color.White);
         _osdAnimeTitle.SetSingleLine(true);
         _osdAnimeTitle.Ellipsize = TextUtils.TruncateAt.End;
 
-        _osdEpisodeSub = new TextView(this) { Text = "", TextSize = 11.5f };
+        _osdEpisodeSub = new TextView(this) { Text = "", TextSize = 11f };
         _osdEpisodeSub.SetTextColor(Color.ParseColor("#FFB066"));
         _osdEpisodeSub.SetSingleLine(true);
         _osdEpisodeSub.Ellipsize = TextUtils.TruncateAt.End;
@@ -375,92 +389,42 @@ public class MainActivity : Activity
         titleStack.AddView(_osdAnimeTitle);
         titleStack.AddView(_osdEpisodeSub);
 
-        var extBtn = MakePillButton("↗ Externo", "#22FFFFFF", "#33FFFFFF", density);
-        extBtn.Click += (_, _) => OpenInExternalAndroidPlayer();
-
-        var rotateBtn = MakePillButton("⛶ Girar", "#22FFFFFF", "#33FFFFFF", density);
+        var rotateBtn = MakeVectorIconButton((canvas, paint, s) =>
+        {
+            var m = s * 0.28f;
+            var len = s * 0.14f;
+            var r = s - m;
+            // Esquinas minimalistas de rotación / pantalla completa
+            canvas.DrawLine(m, m, m + len, m, paint);
+            canvas.DrawLine(m, m, m, m + len, paint);
+            canvas.DrawLine(r, m, r - len, m, paint);
+            canvas.DrawLine(r, m, r, m + len, paint);
+            canvas.DrawLine(m, r, m + len, r, paint);
+            canvas.DrawLine(m, r, m, r - len, paint);
+            canvas.DrawLine(r, r, r - len, r, paint);
+            canvas.DrawLine(r, r, r, r - len, paint);
+        }, 34f, "#1EFFFFFF", density);
+        rotateBtn.ContentDescription = "Girar pantalla";
         rotateBtn.Click += (_, _) => ToggleOrientation();
 
-        topBar.AddView(backBtn);
+        topBar.AddView(backBtn, new LinearLayout.LayoutParams(Dp(34), Dp(34)));
         topBar.AddView(titleStack, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
-        topBar.AddView(extBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(8) });
-        topBar.AddView(rotateBtn);
+        topBar.AddView(rotateBtn, new LinearLayout.LayoutParams(Dp(34), Dp(34)));
 
         _osdContainer.AddView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
             Gravity = GravityFlags.Top
         });
 
-        // Controles centrales (-10s | Play/Pause | +10s)
-        var centerRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        centerRow.SetGravity(GravityFlags.Center);
-
-        var rewBtn = MakeCircleButton("⏪ 10s", 46, "#880B0B0D", "#55FFFFFF", density, 12f);
-        rewBtn.Click += (_, _) =>
-        {
-            _lastUserInteraction = DateTimeOffset.UtcNow;
-            if (_videoView is { Duration: > 0 } vv)
-                vv.SeekTo(Math.Max(0, vv.CurrentPosition - 10000));
-        };
-
-        _centerPlayPauseBtn = MakeCircleButton("⏸", 62, "#E6F47521", "#FFFF9F43", density, 20f);
-        var centerBtnLp = new LinearLayout.LayoutParams(Dp(62), Dp(62))
-        {
-            LeftMargin = Dp(24),
-            RightMargin = Dp(24)
-        };
-        _centerPlayPauseBtn.Click += (_, _) =>
-        {
-            _lastUserInteraction = DateTimeOffset.UtcNow;
-            if (_videoView is null) return;
-            if (_videoView.IsPlaying)
-            {
-                _videoView.Pause();
-                _centerPlayPauseBtn.Text = "▶";
-            }
-            else
-            {
-                _videoView.Start();
-                _centerPlayPauseBtn.Text = "⏸";
-            }
-        };
-
-        var fwdBtn = MakeCircleButton("10s ⏩", 46, "#880B0B0D", "#55FFFFFF", density, 12f);
-        fwdBtn.Click += (_, _) =>
-        {
-            _lastUserInteraction = DateTimeOffset.UtcNow;
-            if (_videoView is { Duration: > 0 } vv)
-                vv.SeekTo(Math.Min(vv.Duration, vv.CurrentPosition + 10000));
-        };
-
-        centerRow.AddView(rewBtn, new LinearLayout.LayoutParams(Dp(58), Dp(46)));
-        centerRow.AddView(_centerPlayPauseBtn, centerBtnLp);
-        centerRow.AddView(fwdBtn, new LinearLayout.LayoutParams(Dp(58), Dp(46)));
-
-        _osdContainer.AddView(centerRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
-        {
-            Gravity = GravityFlags.Center
-        });
-
-        // Barra inferior (Tiempo + SeekBar + Siguiente Episodio)
+        // Barra inferior minimalista (Tiempo + SeekBar + Comandos + Siguiente Episodio)
         var bottomStack = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        bottomStack.SetBackgroundColor(Color.Argb(190, 7, 9, 14));
-        bottomStack.SetPadding(Dp(14), Dp(8), Dp(14), Dp(12));
-
-        _nextEpisodeBtn = MakePillButton("⏭ Siguiente Episodio", "#F47521", "#FF9F43", density);
-        _nextEpisodeBtn.Visibility = ViewStates.Gone;
-        _nextEpisodeBtn.Click += async (_, _) => await PlayNextEpisodeAsync();
-        var nextLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
-        {
-            Gravity = GravityFlags.Right,
-            BottomMargin = Dp(6)
-        };
-        bottomStack.AddView(_nextEpisodeBtn, nextLp);
+        bottomStack.SetBackgroundColor(Color.Argb(180, 7, 9, 14));
+        bottomStack.SetPadding(Dp(12), Dp(6), Dp(12), Dp(8));
 
         var seekRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         seekRow.SetGravity(GravityFlags.CenterVertical);
 
-        _playerTimeCurrent = new TextView(this) { Text = "00:00", TextSize = 12 };
+        _playerTimeCurrent = new TextView(this) { Text = "00:00", TextSize = 11.5f };
         _playerTimeCurrent.SetTextColor(Color.White);
 
         _seekBar = new SeekBar(this) { Max = 1000 };
@@ -481,7 +445,7 @@ public class MainActivity : Activity
             }
         };
 
-        _playerTimeTotal = new TextView(this) { Text = "00:00", TextSize = 12 };
+        _playerTimeTotal = new TextView(this) { Text = "00:00", TextSize = 11.5f };
         _playerTimeTotal.SetTextColor(Color.ParseColor("#A0A0A8"));
 
         seekRow.AddView(_playerTimeCurrent);
@@ -491,8 +455,44 @@ public class MainActivity : Activity
             RightMargin = Dp(8)
         });
         seekRow.AddView(_playerTimeTotal);
-
         bottomStack.AddView(seekRow);
+
+        // Fila inferior de comandos minimalistas cuando se abre la barra de tiempo
+        var cmdRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        cmdRow.SetGravity(GravityFlags.CenterVertical);
+        cmdRow.SetPadding(0, Dp(2), 0, 0);
+
+        var cmdLeft = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        cmdLeft.SetGravity(GravityFlags.CenterVertical);
+
+        var bottomRewBtn = MakeMinimalOsdButton("−10s", "#14FFFFFF", null, density);
+        bottomRewBtn.Click += (_, _) => SeekRelativeMs(-10000);
+
+        _bottomPlayPauseBtn = MakeMinimalOsdButton("⏸", "#14FFFFFF", null, density, 13f);
+        _bottomPlayPauseBtn.Click += (_, _) => TogglePlayPause();
+
+        var bottomFwdBtn = MakeMinimalOsdButton("+10s", "#14FFFFFF", null, density);
+        bottomFwdBtn.Click += (_, _) => SeekRelativeMs(10000);
+
+        var bottomRotateBtn = MakeMinimalOsdButton("⛶", "#14FFFFFF", null, density, 13f);
+        bottomRotateBtn.Click += (_, _) =>
+        {
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            ToggleOrientation();
+        };
+
+        cmdLeft.AddView(bottomRewBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
+        cmdLeft.AddView(_bottomPlayPauseBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
+        cmdLeft.AddView(bottomFwdBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
+        cmdLeft.AddView(bottomRotateBtn);
+
+        _nextEpisodeBtn = MakeMinimalOsdButton("⏭ Siguiente", "#E6F47521", "#FF9F43", density);
+        _nextEpisodeBtn.Visibility = ViewStates.Gone;
+        _nextEpisodeBtn.Click += async (_, _) => await PlayNextEpisodeAsync();
+
+        cmdRow.AddView(cmdLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        cmdRow.AddView(_nextEpisodeBtn);
+        bottomStack.AddView(cmdRow);
 
         _osdContainer.AddView(bottomStack, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
@@ -501,14 +501,148 @@ public class MainActivity : Activity
 
         _playerOverlay.AddView(_osdContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
 
-        // Toque en video alterna visibilidad del OSD
-        videoContainer.Click += (_, _) =>
+        // HUD flotante minimalista para Brillo / Volumen / Doble toque
+        _gestureHudText = new TextView(this)
         {
-            if (!_isVideoPlayingReady || _osdContainer is null) return;
-            _lastUserInteraction = DateTimeOffset.UtcNow;
-            _osdContainer.Visibility = _osdContainer.Visibility == ViewStates.Visible
-                ? ViewStates.Gone
-                : ViewStates.Visible;
+            Text = "",
+            TextSize = 15f,
+            Visibility = ViewStates.Gone
+        };
+        _gestureHudText.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        _gestureHudText.SetTextColor(Color.White);
+        _gestureHudText.Background = MakeRoundedBg("#CC141519", 999f, density, "#44FFFFFF", 1f);
+        _gestureHudText.SetPadding(Dp(18), Dp(9), Dp(18), Dp(9));
+        _playerOverlay.AddView(_gestureHudText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.CenterHorizontal | GravityFlags.Top,
+            TopMargin = Dp(58)
+        });
+
+        // Animaciones rápidas y translúcidas de toque (Play/Pause centro, -10s izq, +10s der)
+        _tapCenterAnimView = MakeTapAnimBubble(78, 26f, density);
+        _playerOverlay.AddView(_tapCenterAnimView, new FrameLayout.LayoutParams(Dp(78), Dp(78))
+        {
+            Gravity = GravityFlags.Center
+        });
+
+        _tapLeftAnimView = MakeTapAnimBubble(74, 14f, density);
+        _playerOverlay.AddView(_tapLeftAnimView, new FrameLayout.LayoutParams(Dp(74), Dp(74))
+        {
+            Gravity = GravityFlags.Left | GravityFlags.CenterVertical,
+            LeftMargin = Dp(56)
+        });
+
+        _tapRightAnimView = MakeTapAnimBubble(74, 14f, density);
+        _playerOverlay.AddView(_tapRightAnimView, new FrameLayout.LayoutParams(Dp(74), Dp(74))
+        {
+            Gravity = GravityFlags.Right | GravityFlags.CenterVertical,
+            RightMargin = Dp(56)
+        });
+
+        // Gestos táctiles en el reproductor:
+        // - 1 toque en zona media: Play / Pause con animación translúcida
+        // - 1 toque fuera de zona media: Mostrar / Ocultar controles (pantalla limpia)
+        // - Doble toque izq/der: -10s / +10s con animación translúcida
+        // - Deslizar vertical izq: Brillo | der: Volumen
+        var gestureDetector = new GestureDetector(this, new PlayerGestureListener(
+            onSingleTap: (x, y) =>
+            {
+                if (!_isVideoPlayingReady) return;
+                var w = Math.Max(1f, videoContainer.Width);
+                var h = Math.Max(1f, videoContainer.Height);
+                var inCenterZone = x >= w * 0.28f && x <= w * 0.72f && y >= h * 0.20f && y <= h * 0.80f;
+                if (inCenterZone)
+                {
+                    TogglePlayPause();
+                }
+                else if (_osdContainer is not null)
+                {
+                    _lastUserInteraction = DateTimeOffset.UtcNow;
+                    _osdContainer.Visibility = _osdContainer.Visibility == ViewStates.Visible
+                        ? ViewStates.Gone
+                        : ViewStates.Visible;
+                }
+            },
+            onDoubleTap: (x) =>
+            {
+                if (!_isVideoPlayingReady) return;
+                var half = Math.Max(1f, videoContainer.Width / 2f);
+                SeekRelativeMs(x >= half ? 10000 : -10000);
+            }));
+
+        float dragStartX = 0f;
+        float dragStartY = 0f;
+        bool isVerticalGesture = false;
+        int startVolume = 0;
+        float startBrightness = 0.5f;
+
+        videoContainer.Touch += (_, e) =>
+        {
+            var ev = e.Event;
+            if (ev is null)
+            {
+                e.Handled = false;
+                return;
+            }
+
+            gestureDetector.OnTouchEvent(ev);
+
+            switch (ev.ActionMasked)
+            {
+                case MotionEventActions.Down:
+                    dragStartX = ev.GetX();
+                    dragStartY = ev.GetY();
+                    isVerticalGesture = false;
+                    if (GetSystemService(AudioService) is global::Android.Media.AudioManager amDown)
+                    {
+                        startVolume = amDown.GetStreamVolume(global::Android.Media.Stream.Music);
+                    }
+                    var attr = Window?.Attributes;
+                    startBrightness = attr is { ScreenBrightness: >= 0f } ? attr.ScreenBrightness : 0.5f;
+                    break;
+
+                case MotionEventActions.Move:
+                    if (!_isVideoPlayingReady) break;
+                    var dx = ev.GetX() - dragStartX;
+                    var dy = dragStartY - ev.GetY();
+                    if (!isVerticalGesture && Math.Abs(dy) > Dp(18) && Math.Abs(dy) > Math.Abs(dx) * 1.3f)
+                    {
+                        isVerticalGesture = true;
+                    }
+                    if (isVerticalGesture)
+                    {
+                        var containerH = Math.Max(200f, videoContainer.Height * 0.72f);
+                        var deltaRatio = dy / containerH;
+                        var half = Math.Max(1f, videoContainer.Width / 2f);
+
+                        if (dragStartX >= half)
+                        {
+                            if (GetSystemService(AudioService) is global::Android.Media.AudioManager amMove)
+                            {
+                                var maxVol = Math.Max(1, amMove.GetStreamMaxVolume(global::Android.Media.Stream.Music));
+                                var targetVol = Math.Clamp((int)Math.Round(startVolume + deltaRatio * maxVol), 0, maxVol);
+                                amMove.SetStreamVolume(global::Android.Media.Stream.Music, targetVol, 0);
+                                var pct = (int)Math.Round(targetVol * 100.0 / maxVol);
+                                ShowGestureHud($"🔊 {pct}%");
+                            }
+                        }
+                        else if (Window is not null)
+                        {
+                            var lp = Window.Attributes;
+                            if (lp is not null)
+                            {
+                                var targetBright = Math.Clamp(startBrightness + deltaRatio, 0.02f, 1.0f);
+                                lp.ScreenBrightness = targetBright;
+                                Window.Attributes = lp;
+                                var pct = (int)Math.Round(targetBright * 100.0);
+                                ShowGestureHud($"☀ {pct}%");
+                            }
+                        }
+                    }
+                    break;
+            }
+
+            e.Handled = true;
         };
 
         // 3) BufferingCard Cinematográfica (idéntica a la pantalla de carga de PC)
@@ -524,21 +658,22 @@ public class MainActivity : Activity
         scrimView.SetBackgroundColor(Color.Argb(175, 7, 9, 15));
         _bufferingCard.AddView(scrimView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
 
-        // Barra superior en BufferingCard (Cancelar + App Externa)
+        // Barra superior en BufferingCard (botón cerrar minimalista X)
         var loadingTopRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
         loadingTopRow.SetPadding(Dp(16), Dp(14), Dp(16), Dp(10));
-        loadingTopRow.SetGravity(GravityFlags.CenterVertical);
+        loadingTopRow.SetGravity(GravityFlags.CenterVertical | GravityFlags.Right);
 
-        var cancelLoadBtn = MakePillButton("← Cancelar", "#26FFFFFF", "#44FFFFFF", density);
+        var cancelLoadBtn = MakeVectorIconButton((canvas, paint, s) =>
+        {
+            var m = s * 0.34f;
+            var r = s - m;
+            canvas.DrawLine(m, m, r, r, paint);
+            canvas.DrawLine(r, m, m, r, paint);
+        }, 36f, "#22FFFFFF", density);
+        cancelLoadBtn.ContentDescription = "Cancelar";
         cancelLoadBtn.Click += async (_, _) => await ClosePlayerAsync();
 
-        var spacer = new View(this);
-        var loadingExtBtn = MakePillButton("↗ App Externa", "#26FFFFFF", "#44FFFFFF", density);
-        loadingExtBtn.Click += (_, _) => OpenInExternalAndroidPlayer();
-
-        loadingTopRow.AddView(cancelLoadBtn);
-        loadingTopRow.AddView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        loadingTopRow.AddView(loadingExtBtn);
+        loadingTopRow.AddView(cancelLoadBtn, new LinearLayout.LayoutParams(Dp(36), Dp(36)));
 
         _bufferingCard.AddView(loadingTopRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
         {
@@ -626,6 +761,47 @@ public class MainActivity : Activity
 
         _playerOverlay.Visibility = ViewStates.Gone;
         _rootLayout.AddView(_playerOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+    }
+
+    private ImageButton MakeVectorIconButton(Action<Canvas, Paint, float> drawIcon, float sizeDp, string bgHex, float density)
+    {
+        var px = (int)Math.Round(sizeDp * density);
+        var bmp = Bitmap.CreateBitmap(px, px, Bitmap.Config.Argb8888!);
+        using (var canvas = new Canvas(bmp))
+        using (var paint = new Paint(PaintFlags.AntiAlias))
+        {
+            paint.Color = Color.White;
+            paint.SetStyle(Paint.Style.Stroke);
+            paint.StrokeWidth = Math.Max(2f, 1.9f * density);
+            paint.StrokeCap = Paint.Cap.Round;
+            paint.StrokeJoin = Paint.Join.Round;
+            drawIcon(canvas, paint, px);
+        }
+
+        var btn = new ImageButton(this);
+        btn.SetImageBitmap(bmp);
+        btn.SetScaleType(ImageView.ScaleType.CenterInside);
+        btn.SetPadding(0, 0, 0, 0);
+        btn.Background = MakeRoundedBg(bgHex, sizeDp / 2f, density);
+        return btn;
+    }
+
+    private Button MakeMinimalOsdButton(string text, string bgHex, string? strokeHex, float density, float textSizeSp = 11.5f)
+    {
+        var b = new Button(this)
+        {
+            Text = text,
+            TextSize = textSizeSp
+        };
+        b.SetAllCaps(false);
+        b.SetTextColor(Color.White);
+        b.Background = MakeRoundedBg(bgHex, 999f, density, strokeHex, 0.8f);
+        b.SetPadding(Dp(10), Dp(3), Dp(10), Dp(3));
+        b.SetMinHeight(0);
+        b.SetMinimumHeight(Dp(28));
+        b.SetMinWidth(0);
+        b.SetMinimumWidth(0);
+        return b;
     }
 
     private Button MakePillButton(string text, string bgHex, string strokeHex, float density)
@@ -1018,6 +1194,11 @@ public class MainActivity : Activity
 
         SetImmersiveFullscreen(false);
         RequestedOrientation = ScreenOrientation.Unspecified;
+        if (Window?.Attributes is { } winAttr)
+        {
+            winAttr.ScreenBrightness = -1f;
+            Window.Attributes = winAttr;
+        }
 
         if (_server is not null)
         {
@@ -1050,9 +1231,9 @@ public class MainActivity : Activity
             }
             if (_webView is not null)
             {
-                // Si el drawer de episodios o el modal de opciones está abierto en JS, cerrarlo primero con botón Atrás!
+                // Si algún modal/drawer o barra de búsqueda expandida está abierto en JS, cerrarlo primero con botón Atrás!
                 _webView.EvaluateJavascript(
-                    "(function(){var d=document.getElementById('metaDetailsDrawer');if(d&&!d.classList.contains('hidden')){d.classList.add('hidden');return 'closed';}var s=document.getElementById('settingsModal');if(s&&!s.classList.contains('hidden')){s.classList.add('hidden');return 'closed';}return 'none';})()",
+                    "(function(){var ids=['metaDetailsDrawer','settingsModal','randomPickerModal','welcomeModal','updatePromptModal','remoteControlModal'];for(var i=0;i<ids.length;i++){var m=document.getElementById(ids[i]);if(m&&!m.classList.contains('hidden')){m.classList.add('hidden');return 'closed';}}var sf=document.getElementById('searchForm');if(sf&&sf.classList.contains('expanded')){sf.classList.remove('expanded');document.querySelector('.topbar')?.classList.remove('search-open');return 'closed';}return 'none';})()",
                     new BackJsCallback(this));
                 return true;
             }
@@ -1169,6 +1350,125 @@ public class MainActivity : Activity
         catch (Exception ex)
         {
             Toast.MakeText(this, $"No se pudo abrir el instalador: {ex.Message}", ToastLength.Long)?.Show();
+        }
+    }
+
+    private TextView MakeTapAnimBubble(float sizeDp, float textSizeSp, float density)
+    {
+        var tv = new TextView(this)
+        {
+            Text = "",
+            TextSize = textSizeSp,
+            Gravity = GravityFlags.Center,
+            Visibility = ViewStates.Gone
+        };
+        tv.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        tv.SetTextColor(Color.Argb(235, 255, 255, 255));
+        tv.Background = MakeRoundedBg("#4D000000", sizeDp / 2f, density, "#33FFFFFF", 1f);
+        return tv;
+    }
+
+    private void PlayTapBurstAnimation(TextView? view, string label)
+    {
+        if (view is null) return;
+        view.Animate()?.Cancel();
+        view.Text = label;
+        view.Visibility = ViewStates.Visible;
+        view.Alpha = 0.85f;
+        view.ScaleX = 0.72f;
+        view.ScaleY = 0.72f;
+        view.Animate()
+            ?.ScaleX(1.06f)
+            .ScaleY(1.06f)
+            .Alpha(0.92f)
+            .SetDuration(120)
+            .WithEndAction(new Java.Lang.Runnable(() =>
+            {
+                view.Animate()
+                    ?.ScaleX(1.18f)
+                    .ScaleY(1.18f)
+                    .Alpha(0f)
+                    .SetDuration(280)
+                    .WithEndAction(new Java.Lang.Runnable(() =>
+                    {
+                        view.Visibility = ViewStates.Gone;
+                    }))
+                    .Start();
+            }))
+            .Start();
+    }
+
+    private void TogglePlayPause()
+    {
+        if (_videoView is null) return;
+        _lastUserInteraction = DateTimeOffset.UtcNow;
+        if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Visible;
+        if (_videoView.IsPlaying)
+        {
+            _videoView.Pause();
+            if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "▶";
+            PlayTapBurstAnimation(_tapCenterAnimView, "⏸");
+        }
+        else
+        {
+            _videoView.Start();
+            if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "⏸";
+            PlayTapBurstAnimation(_tapCenterAnimView, "▶");
+        }
+    }
+
+    private void SeekRelativeMs(int deltaMs)
+    {
+        _lastUserInteraction = DateTimeOffset.UtcNow;
+        if (_videoView is { Duration: > 0 } vv)
+        {
+            var target = Math.Clamp(vv.CurrentPosition + deltaMs, 0, vv.Duration);
+            vv.SeekTo(target);
+            if (_seekBar is not null)
+            {
+                _seekBar.Progress = (int)Math.Clamp(target * 1000.0 / vv.Duration, 0, 1000);
+            }
+            if (_playerTimeCurrent is not null) _playerTimeCurrent.Text = FormatMs(target);
+            if (deltaMs >= 0)
+            {
+                PlayTapBurstAnimation(_tapRightAnimView, "+10s\n⏩");
+            }
+            else
+            {
+                PlayTapBurstAnimation(_tapLeftAnimView, "-10s\n⏪");
+            }
+        }
+    }
+
+    private void ShowGestureHud(string text)
+    {
+        if (_gestureHudText is null) return;
+        _gestureHudText.Text = text;
+        _gestureHudText.Visibility = ViewStates.Visible;
+        if (_uiHandler is not null)
+        {
+            if (_hideHudRunnable is not null) _uiHandler.RemoveCallbacks(_hideHudRunnable);
+            _hideHudRunnable = new Java.Lang.Runnable(() =>
+            {
+                if (_gestureHudText is not null) _gestureHudText.Visibility = ViewStates.Gone;
+            });
+            _uiHandler.PostDelayed(_hideHudRunnable, 900);
+        }
+    }
+
+    private sealed class PlayerGestureListener(Action<float, float> onSingleTap, Action<float> onDoubleTap)
+        : GestureDetector.SimpleOnGestureListener
+    {
+        public override bool OnSingleTapConfirmed(MotionEvent e)
+        {
+            onSingleTap(e.GetX(), e.GetY());
+            return true;
+        }
+
+        public override bool OnDoubleTap(MotionEvent e)
+        {
+            onDoubleTap(e.GetX());
+            return true;
         }
     }
 

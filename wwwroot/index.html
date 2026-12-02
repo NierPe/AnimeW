@@ -41,16 +41,6 @@
           </span>
           <span class="rail-label">Biblioteca</span>
         </button>
-        <button type="button" class="rail-btn" data-nav="downloads" title="Capítulos Descargados (Offline)">
-          <span class="rail-icon">
-            <!-- Minimalist circle + arrow -->
-            <svg class="glow-icon" viewBox="0 0 24 24">
-              <circle cx="12" cy="12" r="9.2" fill="currentColor" opacity="0.16" stroke="none"/>
-              <path d="M12 7.2v6.6m0 0-2.8-2.8m2.8 2.8 2.8-2.8M8.2 16.8h7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-            </svg>
-          </span>
-          <span class="rail-label">Descargas</span>
-        </button>
         <button type="button" class="rail-btn" data-nav="schedule" title="Calendario de Estrenos Semanales">
           <span class="rail-icon">
             <!-- Minimalist airing clock/pulse -->
@@ -60,12 +50,6 @@
             </svg>
           </span>
           <span class="rail-label">Estrenos</span>
-        </button>
-        <button type="button" class="rail-btn" data-nav="nsfw" title="Contenido +18">
-          <span class="rail-icon">
-            <span class="nsfw-pill-glyph">18+</span>
-          </span>
-          <span class="rail-label">Adulto</span>
         </button>
         <button type="button" class="rail-btn" data-nav="az" title="Catálogo Alfabético Completo (A-Z)">
           <span class="rail-icon">
@@ -78,29 +62,72 @@
       </nav>
 
       <div class="rail-bottom">
-        <button type="button" id="openRemoteModalBtn" class="rail-btn hidden" title="Mando a Distancia desde Móvil (Android)">
-          <span class="rail-icon">
-            <svg class="glow-icon" viewBox="0 0 24 24">
-              <rect x="7" y="2.5" width="10" height="19" rx="2.5" stroke="currentColor" stroke-width="1.8" fill="none"/>
-              <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none"/>
-              <path d="M10 6h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <button type="button" id="openRemoteModalBtn" style="display:none !important;" aria-hidden="true"></button>
+        <button type="button" id="openSettingsBtn" style="display:none !important;" aria-hidden="true"></button>
+
+        <div id="railAwPopover" class="rail-aw-drawer" role="menu" aria-label="Menú AW">
+          <button type="button" class="rail-btn rail-aw-sub-btn" id="awPopRemoteBtn" title="Mando a Distancia desde Móvil (Android)">
+            <span class="rail-icon">
+              <svg class="glow-icon" viewBox="0 0 24 24">
+                <rect x="7" y="2.5" width="10" height="19" rx="2.5" stroke="currentColor" stroke-width="1.8" fill="none"/>
+                <circle cx="12" cy="17.5" r="1" fill="currentColor" stroke="none"/>
+                <path d="M10 6h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="rail-label">Mando</span>
+          </button>
+          <button type="button" class="rail-btn rail-aw-sub-btn" id="awPopNsfwBtn" title="Contenido +18">
+            <span class="rail-icon">
+              <span class="nsfw-pill-glyph">18+</span>
+            </span>
+            <span class="rail-label">Adulto</span>
+          </button>
+          <button type="button" class="rail-btn rail-aw-sub-btn" id="awPopDownloadsBtn" title="Capítulos Descargados (Offline)">
+            <span class="rail-icon">
+              <svg class="glow-icon" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9.2" fill="currentColor" opacity="0.16" stroke="none"/>
+                <path d="M12 7.2v6.6m0 0-2.8-2.8m2.8 2.8 2.8-2.8M8.2 16.8h7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+              </svg>
+            </span>
+            <span class="rail-label">Descargas</span>
+          </button>
+          <button type="button" class="rail-btn rail-aw-sub-btn" id="awPopSettingsBtn" title="Opciones, Fuente Web y Motor">
+            <span class="rail-icon">
+              <svg class="glow-icon" viewBox="0 0 24 24">
+                <path d="M4.5 7h15M4.5 12h15M4.5 17h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"/>
+                <circle cx="9" cy="7" r="2.2" fill="currentColor" stroke="none"/>
+                <circle cx="15.5" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+                <circle cx="10.5" cy="17" r="2.2" fill="currentColor" stroke="none"/>
+              </svg>
+            </span>
+            <span class="rail-label">Ajustes</span>
+          </button>
+        </div>
+
+        <button type="button" id="railAwMenuBtn" class="rail-btn" title="Más opciones (Ajustes, Descargas, +18 y Mando)">
+          <span class="rail-icon rail-plus-wrap">
+            <svg class="rail-plus-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <defs>
+                <linearGradient id="awPlusVert" gradientUnits="userSpaceOnUse" x1="12" y1="3.5" x2="12" y2="20.5">
+                  <stop offset="0%" stop-color="#ffc078"/>
+                  <stop offset="55%" stop-color="#f47521"/>
+                  <stop offset="100%" stop-color="#d9480f"/>
+                </linearGradient>
+                <linearGradient id="awPlusHoriz" gradientUnits="userSpaceOnUse" x1="3.5" y1="12" x2="20.5" y2="12">
+                  <stop offset="0%" stop-color="#f47521"/>
+                  <stop offset="100%" stop-color="#ff922b"/>
+                </linearGradient>
+              </defs>
+              <!-- Barra vertical continua gruesa -->
+              <rect class="plus-bar-v" x="10.2" y="3.5" width="3.6" height="17" rx="1.8" fill="url(#awPlusVert)"/>
+              <!-- Dos brazos horizontales divididos en el centro -->
+              <rect class="plus-arm-l" x="3.5" y="10.2" width="5" height="3.6" rx="1.8" fill="url(#awPlusHoriz)"/>
+              <rect class="plus-arm-r" x="15.5" y="10.2" width="5" height="3.6" rx="1.8" fill="url(#awPlusHoriz)"/>
             </svg>
           </span>
-          <span class="rail-label">Mando</span>
+          <span class="rail-label">Más</span>
         </button>
-        <button type="button" id="openSettingsBtn" class="rail-btn" title="Opciones, Fuente Web y Motor">
-          <span class="rail-icon">
-            <!-- Minimalist 3-slider equalizer (replaces clunky gear) -->
-            <svg class="glow-icon" viewBox="0 0 24 24">
-              <path d="M4.5 7h15M4.5 12h15M4.5 17h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.5"/>
-              <circle cx="9" cy="7" r="2.2" fill="currentColor" stroke="none"/>
-              <circle cx="15.5" cy="12" r="2.2" fill="currentColor" stroke="none"/>
-              <circle cx="10.5" cy="17" r="2.2" fill="currentColor" stroke="none"/>
-            </svg>
-          </span>
-          <span class="rail-label">Ajustes</span>
-        </button>
-        <div id="appVersionBadge" class="rail-version">Version 2.2</div>
+        <div id="appVersionBadge" class="rail-version">Version 2.5</div>
       </div>
     </aside>
 
@@ -143,7 +170,15 @@
             <button type="submit" class="capsule-submit-btn">
               Buscar
             </button>
+            <button type="button" id="closeSearchMobileBtn" class="capsule-close-btn" aria-label="Cerrar buscador" title="Cerrar buscador">✕</button>
           </form>
+
+          <button type="button" id="mobileCastBtn" class="mobile-topbar-icon-btn" aria-label="Mando PC / Conectar" title="Mando PC / Conectar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>
+              <line x1="2" y1="20" x2="2.01" y2="20"/>
+            </svg>
+          </button>
 
           <div id="searchSuggestMenu" class="suggest-dropdown hidden"></div>
         </div>
@@ -240,8 +275,8 @@
               <h2>🔤 Catálogo Alfabético</h2>
               <span id="azCountBadge" class="count-badge">0 animes</span>
             </div>
-            <div class="toolbar-right">
-              <input id="azFilterInput" type="text" class="settings-input" placeholder="Filtrar título..." style="width: 200px; padding: 6px 10px;" />
+            <div class="toolbar-right az-toolbar-right">
+              <input id="azFilterInput" type="text" class="settings-input az-filter-input" placeholder="Filtrar título..." />
             </div>
           </div>
           <div id="azLetterBar" class="az-letter-bar"></div>
@@ -268,6 +303,12 @@
 
         <!-- Vista Principal Catálogo / Board -->
         <section id="catalogSection" class="catalog-section hidden">
+          <!-- Hero Carrusel Desktop Full-Bleed estilo Crunchyroll -->
+          <div id="desktopHeroCarousel" class="desktop-hero-carousel hidden"></div>
+
+          <!-- Hero Carrusel Móvil Full-Bleed estilo Crunchyroll -->
+          <div id="mobileHeroCarousel" class="mobile-hero-carousel hidden"></div>
+
           <!-- Fila "Continuar Viendo" estilo Stremio Board -->
           <div id="continueWatchingSection" class="continue-section hidden">
             <div class="section-row-header">
@@ -277,7 +318,7 @@
             <div id="continueWatchingRow" class="continue-row"></div>
           </div>
 
-          <!-- Destacado #1 más reciente -->
+          <!-- Destacado #1 más reciente (Desktop) -->
           <div id="heroBanner" class="hero-banner hidden"></div>
 
           <!-- Barra de herramientas del catálogo -->
@@ -342,6 +383,12 @@
             </div>
           </div>
 
+          <!-- Filas horizontales estilo Crunchyroll (Desktop Home) -->
+          <div id="desktopHomeRows" class="desktop-home-rows hidden"></div>
+
+          <!-- Filas horizontales estilo Crunchyroll (Móvil Home) -->
+          <div id="mobileHomeRows" class="mobile-home-rows hidden"></div>
+
           <!-- Cuadrícula de pósters -->
           <div id="catalogGrid" class="catalog-grid"></div>
 
@@ -359,7 +406,12 @@
       <div id="metaDrawerBg" class="meta-drawer-bg"></div>
       <div class="meta-drawer-scrim"></div>
 
-      <button type="button" id="closeMetaDrawerBtn" class="meta-close-btn">✕ Cerrar</button>
+      <button type="button" id="closeMetaDrawerBtn" class="meta-close-btn" aria-label="Cerrar" title="Cerrar">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18"/>
+          <line x1="18" y1="6" x2="6" y2="18"/>
+        </svg>
+      </button>
 
       <div class="meta-drawer-content">
         <!-- Columna izquierda: Póster, Sinopsis, Rating y Biblioteca -->
@@ -594,6 +646,7 @@
           <h2>Bienvenido a Anime<span style="color: var(--primary);">W</span></h2>
           <p>Webs recomendadas para ver y buscar anime al instante.</p>
         </div>
+        <button type="button" id="welcomeCloseXBtn" class="btn btn-ghost btn-sm" aria-label="Cerrar">✕</button>
       </div>
 
       <div class="settings-section">
@@ -722,6 +775,139 @@
           3. Pulsa <strong>"Buscar PC en Wi-Fi"</strong> (o escribe la IP:Puerto) e introduce el PIN.<br/>
           <span style="color:#6b7280;font-size:11.5px;">Si Windows Firewall pregunta la primera vez, permite el acceso en red privada.</span>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Barra de navegación inferior móvil estilo Crunchyroll -->
+  <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Navegación móvil">
+    <button type="button" class="mobile-nav-btn active" data-mobile-nav="board">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 10.5L12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H14.5v-6h-5v6H4.5A1.5 1.5 0 0 1 3 20v-9.5z" fill="currentColor" stroke="none"/>
+      </svg>
+      <span>Inicio</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-nav="library">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V21l-6-3.8L6 21V3.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+      <span>Mis listas</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-nav="az">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+        <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+      </svg>
+      <span>Explorar</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-nav="schedule">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+        <path d="M18.5 16l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" fill="currentColor" stroke="none"/>
+      </svg>
+      <span>Estrenos</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" id="mobileAccountNavBtn" data-mobile-nav="account">
+      <span class="mobile-nav-avatar">
+        <img src="/assets/animew-icon.png" alt="Cuenta" />
+        <span class="mobile-nav-dot"></span>
+      </span>
+      <span>Cuenta</span>
+    </button>
+  </nav>
+
+  <!-- Sheet de Cuenta / Más funciones (Móvil) -->
+  <div id="mobileAccountSheet" class="mobile-sheet-backdrop hidden">
+    <div class="mobile-sheet-panel">
+      <div class="mobile-sheet-handle"></div>
+      <div class="mobile-sheet-header">
+        <div class="mobile-account-profile">
+          <img src="/assets/animew-icon.png" alt="AnimeW" class="mobile-account-avatar" />
+          <div>
+            <div class="mobile-account-title">AnimeW Móvil</div>
+            <div class="mobile-account-sub">Todas las funciones de tu plataforma</div>
+          </div>
+        </div>
+        <button type="button" id="closeMobileAccountSheetBtn" class="mobile-sheet-close">✕</button>
+      </div>
+      <div class="mobile-sheet-list">
+        <button type="button" class="mobile-sheet-item" data-account-action="downloads">
+          <span class="mobile-sheet-icon">⬇</span>
+          <span class="mobile-sheet-label">
+            <strong>Descargas Offline</strong>
+            <small>Capítulos guardados en tu dispositivo</small>
+          </span>
+          <span class="mobile-sheet-chevron">›</span>
+        </button>
+        <button type="button" class="mobile-sheet-item" data-account-action="playlists">
+          <span class="mobile-sheet-icon">📂</span>
+          <span class="mobile-sheet-label">
+            <strong>Listas Personalizadas</strong>
+            <small>Organiza tus colecciones de anime</small>
+          </span>
+          <span class="mobile-sheet-chevron">›</span>
+        </button>
+        <button type="button" class="mobile-sheet-item" data-account-action="nsfw">
+          <span class="mobile-sheet-icon">🔞</span>
+          <span class="mobile-sheet-label">
+            <strong>Contenido +18</strong>
+            <small>Catálogo adulto separado</small>
+          </span>
+          <span class="mobile-sheet-chevron">›</span>
+        </button>
+        <button type="button" class="mobile-sheet-item" data-account-action="remote">
+          <span class="mobile-sheet-icon">📱</span>
+          <span class="mobile-sheet-label">
+            <strong>Mando PC / Conectar</strong>
+            <small>Controla la reproducción en tu ordenador</small>
+          </span>
+          <span class="mobile-sheet-chevron">›</span>
+        </button>
+        <button type="button" class="mobile-sheet-item" data-account-action="settings">
+          <span class="mobile-sheet-icon">⚙</span>
+          <span class="mobile-sheet-label">
+            <strong>Ajustes · Fuente y Motor</strong>
+            <small>Webs torrent, Telegram, rendimiento y caché</small>
+          </span>
+          <span class="mobile-sheet-chevron">›</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Action Sheet contextual para botón de 3 puntos (⋮) en tarjetas móviles -->
+  <div id="mobileCardMenuSheet" class="mobile-sheet-backdrop hidden">
+    <div class="mobile-sheet-panel">
+      <div class="mobile-sheet-handle"></div>
+      <div class="mobile-sheet-header">
+        <div class="mobile-card-menu-meta">
+          <img id="mobileCardMenuPoster" src="" alt="" class="mobile-card-menu-poster" />
+          <div>
+            <div id="mobileCardMenuTitle" class="mobile-account-title">Anime</div>
+            <div id="mobileCardMenuSub" class="mobile-account-sub">Episodio</div>
+          </div>
+        </div>
+        <button type="button" id="closeMobileCardMenuBtn" class="mobile-sheet-close">✕</button>
+      </div>
+      <div class="mobile-sheet-list">
+        <button type="button" class="mobile-sheet-item" id="mobileMenuPlayBtn">
+          <span class="mobile-sheet-icon">▶</span>
+          <span class="mobile-sheet-label"><strong>Reproducir ahora</strong><small>Iniciar streaming del capítulo</small></span>
+        </button>
+        <button type="button" class="mobile-sheet-item" id="mobileMenuDetailsBtn">
+          <span class="mobile-sheet-icon">📺</span>
+          <span class="mobile-sheet-label"><strong>Ver episodios y detalles</strong><small>Sinopsis, fuentes y lista completa</small></span>
+        </button>
+        <button type="button" class="mobile-sheet-item" id="mobileMenuLibraryBtn">
+          <span class="mobile-sheet-icon">🔖</span>
+          <span class="mobile-sheet-label"><strong id="mobileMenuLibraryText">Añadir a Mis listas</strong><small>Guardar o quitar de tu biblioteca</small></span>
+        </button>
+        <button type="button" class="mobile-sheet-item" id="mobileMenuDownloadBtn">
+          <span class="mobile-sheet-icon">⬇</span>
+          <span class="mobile-sheet-label"><strong>Descargar capítulo</strong><small>Guardar para ver sin conexión</small></span>
+        </button>
       </div>
     </div>
   </div>

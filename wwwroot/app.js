@@ -37,9 +37,11 @@
     sidebarCollapseBtn: document.getElementById("sidebarCollapseBtn"),
     sidebarExpandBtn: document.getElementById("sidebarExpandBtn"),
     appShell: document.querySelector(".app-shell"),
+    topbar: document.querySelector(".topbar"),
     recentHomeBtn: document.getElementById("recentHomeBtn"),
     searchForm: document.getElementById("searchForm"),
     searchToggleBtn: document.getElementById("searchToggleBtn"),
+    closeSearchMobileBtn: document.getElementById("closeSearchMobileBtn"),
     mainSearchInput: document.getElementById("mainSearchInput"),
     searchTypoMirror: document.getElementById("searchTypoMirror"),
     searchSuggestMenu: document.getElementById("searchSuggestMenu"),
@@ -221,6 +223,9 @@
     if (val.trim().length > 0) {
       el.searchForm.classList.add("expanded");
     }
+    if (el.topbar) {
+      el.topbar.classList.toggle("search-open", el.searchForm.classList.contains("expanded"));
+    }
 
     el.searchTypoMirror.textContent = "";
     el.mainSearchInput.classList.remove("typo-overlay-mode");
@@ -260,9 +265,15 @@
   function switchNavigation(navName, options = {}) {
     const prevNav = state.activeNav;
     state.activeNav = navName;
+    const awSubViews = new Set(["downloads", "nsfw"]);
     for (const b of el.railBtns) {
       b.classList.toggle("active", b.dataset.nav === navName);
     }
+    const awMenuBtn = document.getElementById("railAwMenuBtn");
+    if (awMenuBtn) {
+      awMenuBtn.classList.toggle("active", awSubViews.has(navName));
+    }
+    syncMobileChrome(navName);
 
     el.catalogSection.classList.add("hidden");
     el.librarySection.classList.add("hidden");
@@ -828,12 +839,27 @@
   // =========================================================
   // METADETAILS + STREAMSLIST DRAWER (Estilo Stremio)
   // =========================================================
+  const animeEpisodesCache = new Map();
+
   async function openAllEpisodesForAnime(lead) {
     const animeTitle = lead.animeTitle || lead.title;
     openMetaDetailsForAnime(animeTitle, lead.releaseGroup || null);
 
     const currentStreams = state.activeMetaSeries?.streams || [];
+    const cacheKey = `${animeTitle.trim().toLowerCase()}||${(lead.releaseGroup || "").trim().toLowerCase()}`;
+    const cached = animeEpisodesCache.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < 300000 && cached.items.length > currentStreams.length) {
+      if (state.activeMetaSeries && state.activeMetaSeries.animeTitle === animeTitle) {
+        state.activeMetaSeries.streams = cached.items;
+        renderMetaDetailsModal();
+      }
+      return;
+    }
+
     if (currentStreams.length <= 2 && lead.webStreamPageUrl && animeTitle) {
+      const subEl = document.getElementById("metaStreamsSubtitle");
+      const prevSub = subEl ? subEl.textContent : "";
+      if (subEl) subEl.textContent = "Cargando capítulos anteriores...";
       try {
         const saved = state.config.savedSources || [];
         const isNsfwMode = state.activeNav === "nsfw";
@@ -851,13 +877,13 @@
         }
         if (!effectiveUrl) return;
 
-        const data = await api("/api/catalog/fetch", {
+        const data = await api("/api/anime/episodes", {
           method: "POST",
           body: JSON.stringify({
-            url: effectiveUrl,
-            query: animeTitle,
-            forceLightweight: false,
-            sortMode: "recent"
+            webStreamPageUrl: lead.webStreamPageUrl || null,
+            sourceUrl: effectiveUrl,
+            animeTitle,
+            coverImageUrl: lead.coverImageUrl || null
           })
         });
 
@@ -867,11 +893,21 @@
                  cleanTarget.includes((i.animeTitle || i.title || "").trim().toLowerCase())
         );
 
-        if (matched.length > currentStreams.length && state.activeMetaSeries) {
+        if (matched.length > 0) {
+          animeEpisodesCache.set(cacheKey, { ts: Date.now(), items: matched });
+        }
+
+        if (matched.length > currentStreams.length &&
+            state.activeMetaSeries &&
+            state.activeMetaSeries.animeTitle === animeTitle) {
           state.activeMetaSeries.streams = matched;
           renderMetaDetailsModal();
         }
       } catch {
+      } finally {
+        if (subEl && subEl.textContent === "Cargando capítulos anteriores...") {
+          subEl.textContent = prevSub;
+        }
       }
     }
   }
@@ -1506,9 +1542,9 @@
           el.activeModePill.classList.remove("light-pill");
         }
 
-        // Renderizar página 1 inmediatamente sin bloquear esperando página 2
-        renderCatalogView();
+        // Mostrar sección antes de medir columnas de la cuadrícula para evitar clientWidth = 0
         el.catalogSection.classList.remove("hidden");
+        renderCatalogView();
         if (!queryText && !genreSlug && state.activeNav === "board") {
           checkLibraryNewEpisodesNotification();
         }
@@ -1638,9 +1674,16 @@
     }
 
     const active = (state.config.lastSourceUrl || "").trim();
-    const match = Array.from(el.homeSourceSelect.options).find(
+    let match = Array.from(el.homeSourceSelect.options).find(
       (o) => o.value.toLowerCase() === active.toLowerCase()
     );
+    if (!match && active && active.toLowerCase() !== "all" && !isAdultSourceUrl(active)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = active;
+      customOpt.textContent = `🌐 ${formatSourceLabel(active)}`;
+      el.homeSourceSelect.insertBefore(customOpt, el.homeSourceSelect.firstChild);
+      match = customOpt;
+    }
     el.homeSourceSelect.value = match ? match.value : sfwSources[0].url;
   }
 
@@ -1680,9 +1723,25 @@
       }
     }
 
+    let savedDensity = "normal";
+    try { savedDensity = localStorage.getItem("animew.cardDensity") || "normal"; } catch { }
+    el.catalogGrid.className = "poster-wall-grid"
+      + (savedDensity === "compact" ? " density-compact" : savedDensity === "large" ? " density-large" : "");
+
     const allGroups = Array.from(groups.values());
-    const gridW = el.catalogGrid.clientWidth || Math.max(400, window.innerWidth - 150);
-    const cols = Math.max(2, Math.floor((gridW + 20) / (185 + 20)));
+    let cols = 2;
+    try {
+      const tpl = window.getComputedStyle(el.catalogGrid).gridTemplateColumns;
+      if (tpl && tpl !== "none" && el.catalogGrid.clientWidth > 0) {
+        const trackCount = tpl.trim().split(/\s+/).length;
+        if (trackCount >= 1) cols = trackCount;
+      } else {
+        const gridW = el.catalogGrid.clientWidth || Math.max(280, window.innerWidth - 90);
+        cols = window.innerWidth <= 520 ? 2 : Math.max(2, Math.floor((gridW + 16) / (170 + 16)));
+      }
+    } catch {
+      cols = window.innerWidth <= 520 ? 2 : 4;
+    }
     const symCount = allGroups.length >= cols
       ? Math.floor(allGroups.length / cols) * cols
       : allGroups.length;
@@ -1699,13 +1758,55 @@
     }
 
     el.itemCountBadge.textContent = `${visibleGroups.length} series`;
-    let savedDensity = "normal";
-    try { savedDensity = localStorage.getItem("animew.cardDensity") || "normal"; } catch { }
-    el.catalogGrid.className = "poster-wall-grid"
-      + (savedDensity === "compact" ? " density-compact" : savedDensity === "large" ? " density-large" : "");
     el.catalogGrid.innerHTML = "";
 
-    for (const { lead, count } of visibleGroups) {
+    const mobileHomeMode = isMobileUi() && !isSearching && !state.activeGenre && allGroups.length > 0;
+    const desktopHomeMode = !isMobileUi() && !isSearching && !state.activeGenre && allGroups.length > 0;
+    const mobileHeroEl = document.getElementById("mobileHeroCarousel");
+    const mobileRowsEl = document.getElementById("mobileHomeRows");
+    const desktopHeroEl = document.getElementById("desktopHeroCarousel");
+    const desktopRowsEl = document.getElementById("desktopHomeRows");
+    const mainContainerEl = document.querySelector(".main-container");
+
+    if (mobileHomeMode && mobileHeroEl && mobileRowsEl) {
+      if (desktopHeroEl) { desktopHeroEl.classList.add("hidden"); desktopHeroEl.innerHTML = ""; }
+      if (desktopRowsEl) { desktopRowsEl.classList.add("hidden"); desktopRowsEl.innerHTML = ""; }
+      renderMobileHeroCarousel(allGroups.slice(0, 6));
+      renderMobileHomeRows(allGroups);
+      el.catalogGrid.classList.add("hidden");
+      if (mainContainerEl) mainContainerEl.classList.add("mobile-has-hero");
+      syncMobileChrome(state.activeNav);
+      if (el.loadMoreWrap) {
+        el.loadMoreWrap.classList.toggle("hidden", allGroups.length === 0);
+      }
+      return;
+    }
+
+    if (mobileHeroEl) {
+      mobileHeroEl.classList.add("hidden");
+      mobileHeroEl.innerHTML = "";
+    }
+    if (mobileRowsEl) {
+      mobileRowsEl.classList.add("hidden");
+      mobileRowsEl.innerHTML = "";
+    }
+    if (mainContainerEl) mainContainerEl.classList.remove("mobile-has-hero");
+
+    let gridGroups = visibleGroups;
+    if (desktopHomeMode && desktopHeroEl && desktopRowsEl) {
+      renderDesktopHeroCarousel(allGroups.slice(0, 6));
+      renderDesktopHomeRows(allGroups);
+      gridGroups = allGroups.slice(24);
+      el.catalogGrid.classList.toggle("hidden", gridGroups.length === 0);
+    } else {
+      if (desktopHeroEl) { desktopHeroEl.classList.add("hidden"); desktopHeroEl.innerHTML = ""; }
+      if (desktopRowsEl) { desktopRowsEl.classList.add("hidden"); desktopRowsEl.innerHTML = ""; }
+      el.catalogGrid.classList.remove("hidden");
+    }
+
+    syncMobileChrome(state.activeNav);
+
+    for (const { lead, firstEp, count } of gridGroups) {
       const seriesKey = (lead.animeTitle || lead.title || "").toLowerCase().trim();
       const card = document.createElement("div");
       card.className = "stremio-poster-card";
@@ -1795,7 +1896,7 @@
       quickPlayBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M7.5 5.2C7.5 4.2 8.6 3.6 9.5 4.2l10.2 6.8c.8.5.8 1.5 0 2L9.5 19.8c-.9.6-2 0-2-1V5.2z" fill="currentColor"/></svg>`;
       quickPlayBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        startStreamingItem(isSearching ? (group.firstEp || lead) : lead);
+        startStreamingItem(isSearching ? (firstEp || lead) : lead);
       });
 
       const quickInfoBtn = document.createElement("button");
@@ -2144,6 +2245,7 @@
   // Eventos buscador (lupa expandible animada)
   function openSearchBar(focusInput = true) {
     el.searchForm.classList.add("expanded");
+    if (el.topbar) el.topbar.classList.add("search-open");
     if (focusInput) {
       requestAnimationFrame(() => {
         setTimeout(() => {
@@ -2156,8 +2258,26 @@
   function closeSearchBarIfEmpty() {
     if (el.mainSearchInput.value.trim().length === 0 && !el.searchForm.classList.contains("searching-active")) {
       el.searchForm.classList.remove("expanded");
+      if (el.topbar) el.topbar.classList.remove("search-open");
       el.searchSuggestMenu.classList.add("hidden");
     }
+  }
+
+  if (el.closeSearchMobileBtn) {
+    el.closeSearchMobileBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const hadActiveSearch = Boolean(state.currentSearchText.trim());
+      el.mainSearchInput.value = "";
+      state.currentSearchText = "";
+      el.searchForm.classList.remove("expanded", "searching-active");
+      if (el.topbar) el.topbar.classList.remove("search-open");
+      el.searchSuggestMenu.classList.add("hidden");
+      el.mainSearchInput.blur();
+      if (hadActiveSearch && (state.activeNav === "board" || state.activeNav === "nsfw")) {
+        fetchAndRenderCatalog();
+      }
+    });
   }
 
   if (el.searchToggleBtn) {
@@ -2818,7 +2938,7 @@
           method: "POST",
           body: JSON.stringify(parsed)
         });
-        renderSourcesList();
+        renderSettingsSourcesList();
         renderLibraryView();
         await fetchAndRenderCatalog();
         showAlert("✅ Respaldo importado correctamente.");
@@ -2870,12 +2990,17 @@
   }
 
   if (el.welcomeCloseBtn && el.welcomeModal) {
-    el.welcomeCloseBtn.addEventListener("click", async () => {
+    const closeWelcome = async () => {
       el.welcomeModal.classList.add("hidden");
       try {
         state.config = await api("/api/config/welcome-seen", { method: "POST" });
       } catch {
       }
+    };
+    el.welcomeCloseBtn.addEventListener("click", closeWelcome);
+    document.getElementById("welcomeCloseXBtn")?.addEventListener("click", closeWelcome);
+    el.welcomeModal.addEventListener("click", (e) => {
+      if (e.target === el.welcomeModal) closeWelcome();
     });
   }
 
@@ -2976,6 +3101,9 @@
     },
     getActiveMetaSeries: () => state.activeMetaSeries,
     openMetaDetailsForAnime,
+    openAllEpisodesForAnime,
+    gradientForTitle,
+    resolveSafeCoverUrl,
     showAlert,
     switchNavigation,
     refreshDownloads,
@@ -3062,8 +3190,965 @@
     await refreshRemoteInfo();
   }
 
+  // =========================================================
+  // INTERFAZ MÓVIL ESTILO CRUNCHYROLL
+  // =========================================================
+  let mobileHeroIndex = 0;
+  let mobileHeroTimer = null;
+  let mobileHeroSlidesData = [];
+
+  function isMobileUi() {
+    return window.matchMedia && window.matchMedia("(max-width: 900px)").matches;
+  }
+
+  function syncMobileChrome(navName) {
+    const bottomNav = document.getElementById("mobileBottomNav");
+    if (bottomNav) {
+      const accountViews = new Set(["downloads", "playlists", "nsfw"]);
+      for (const btn of bottomNav.querySelectorAll(".mobile-nav-btn")) {
+        const target = btn.dataset.mobileNav;
+        const isActive = target === navName || (target === "account" && accountViews.has(navName));
+        btn.classList.toggle("active", isActive);
+      }
+    }
+
+    const mainContainerEl = document.querySelector(".main-container");
+    const heroEl = document.getElementById("mobileHeroCarousel");
+    const hasHero = Boolean(
+      isMobileUi() &&
+      (navName === "board" || navName === "nsfw") &&
+      heroEl &&
+      !heroEl.classList.contains("hidden")
+    );
+    if (mainContainerEl) {
+      mainContainerEl.classList.toggle("mobile-has-hero", hasHero);
+    }
+
+    if (el.topbar) {
+      const scrolled = window.scrollY > 36;
+      el.topbar.classList.toggle("mobile-solid", !hasHero || scrolled);
+    }
+  }
+
+  function setImgWithFallback(img, primaryUrl, fallbackUrl) {
+    const safePrimary = resolveSafeCoverUrl(primaryUrl);
+    const safeFallback = resolveSafeCoverUrl(fallbackUrl);
+    img.decoding = "async";
+    img.src = safePrimary || safeFallback || "";
+    img.addEventListener("error", () => {
+      if (!img.dataset.retriedProxy && primaryUrl && !img.src.includes("/api/proxy-image")) {
+        img.dataset.retriedProxy = "1";
+        img.src = `/api/proxy-image?url=${encodeURIComponent(primaryUrl)}`;
+        return;
+      }
+      if (!img.dataset.triedFallback && safeFallback && img.src !== safeFallback) {
+        img.dataset.triedFallback = "1";
+        img.src = safeFallback;
+        return;
+      }
+      img.style.display = "none";
+    });
+  }
+
+  async function toggleAnimeInLibrary(lead) {
+    const title = lead.animeTitle || lead.title;
+    state.config = await api("/api/library/toggle", {
+      method: "POST",
+      body: JSON.stringify({
+        animeTitle: title,
+        coverImageUrl: lead.coverImageUrl,
+        bannerImageUrl: lead.bannerImageUrl,
+        accentColor: lead.accentColor,
+        averageScore: lead.averageScore,
+        year: lead.year,
+        genres: lead.genres || [],
+        synopsis: lead.synopsis
+      })
+    });
+    return isAnimeInLibrary(title);
+  }
+
+  function renderMobileHeroCarousel(groups) {
+    const container = document.getElementById("mobileHeroCarousel");
+    if (!container) return;
+
+    if (mobileHeroTimer) {
+      clearInterval(mobileHeroTimer);
+      mobileHeroTimer = null;
+    }
+
+    if (!groups || groups.length === 0) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+
+    mobileHeroSlidesData = groups;
+    if (mobileHeroIndex >= groups.length) mobileHeroIndex = 0;
+
+    container.classList.remove("hidden");
+    container.innerHTML = "";
+
+    const slides = [];
+    const bars = [];
+
+    const goToSlide = (idx) => {
+      mobileHeroIndex = ((idx % groups.length) + groups.length) % groups.length;
+      slides.forEach((s, i) => s.classList.toggle("active", i === mobileHeroIndex));
+      bars.forEach((b, i) => {
+        b.classList.remove("active");
+        if (i === mobileHeroIndex) {
+          void b.offsetWidth;
+          b.classList.add("active");
+        }
+      });
+    };
+
+    const restartAutoAdvance = () => {
+      if (mobileHeroTimer) clearInterval(mobileHeroTimer);
+      if (groups.length > 1) {
+        mobileHeroTimer = setInterval(() => goToSlide(mobileHeroIndex + 1), 6000);
+      }
+    };
+
+    groups.forEach(({ lead, firstEp }, idx) => {
+      const slide = document.createElement("div");
+      slide.className = "mobile-hero-slide" + (idx === mobileHeroIndex ? " active" : "");
+
+      const bgImg = document.createElement("img");
+      bgImg.className = "mobile-hero-bg";
+      bgImg.alt = lead.animeTitle || lead.title || "Anime";
+      const coverSrc = lead.bannerImageUrl || lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title);
+      setImgWithFallback(bgImg, coverSrc, lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title));
+
+      const scrim = document.createElement("div");
+      scrim.className = "mobile-hero-scrim";
+
+      const content = document.createElement("div");
+      content.className = "mobile-hero-content";
+
+      const titleEl = document.createElement("h1");
+      titleEl.className = `mobile-hero-title ${fontClassForTitle(lead.animeTitle || lead.title)}`;
+      titleEl.textContent = lead.animeTitle || lead.title;
+      titleEl.addEventListener("click", () => openAllEpisodesForAnime(lead));
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "mobile-hero-meta";
+      const badgeEl = document.createElement("span");
+      badgeEl.className = "mobile-hero-age-badge";
+      badgeEl.textContent = lead.averageScore ? `★ ${lead.averageScore}%` : "HD";
+      metaEl.appendChild(badgeEl);
+
+      const genresText = Array.isArray(lead.genres) && lead.genres.length > 0
+        ? lead.genres.slice(0, 3).join(", ")
+        : (lead.releaseGroup || "Anime");
+      const epLabel = lead.episodeTag || (firstEp && firstEp.episodeTag) || "Serie";
+      const metaText = document.createElement("span");
+      metaText.textContent = `• Sub | ${epLabel} • ${genresText}`;
+      metaEl.appendChild(metaText);
+
+      const descEl = document.createElement("p");
+      descEl.className = "mobile-hero-desc";
+      descEl.textContent = (lead.synopsis || "").replace(/<[^>]+>/g, "").trim()
+        || `Disfruta de ${lead.animeTitle || lead.title} en streaming instantáneo y alta calidad en AnimeW.`;
+      descEl.addEventListener("click", () => openAllEpisodesForAnime(lead));
+
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "mobile-hero-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "mobile-hero-play-btn";
+      const targetEp = firstEp || lead;
+      const playLabel = targetEp.episodeTag ? `Comenzar a ver ${targetEp.episodeTag}` : "Comenzar a ver";
+      playBtn.innerHTML = `<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" fill="none"/></svg><span>${playLabel}</span>`;
+      playBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        startStreamingItem(targetEp);
+      });
+
+      const bmBtn = document.createElement("button");
+      bmBtn.type = "button";
+      const syncBm = (saved) => {
+        bmBtn.className = "mobile-hero-bookmark-btn" + (saved ? " saved" : "");
+        bmBtn.setAttribute("aria-label", saved ? "Quitar de Mis listas" : "Añadir a Mis listas");
+        bmBtn.innerHTML = saved
+          ? `<svg viewBox="0 0 24 24"><path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V21l-6-3.8L6 21V3.8z" fill="currentColor" stroke="none"/></svg>`
+          : `<svg viewBox="0 0 24 24"><path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V21l-6-3.8L6 21V3.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`;
+      };
+      syncBm(isAnimeInLibrary(lead.animeTitle || lead.title));
+      bmBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          const saved = await toggleAnimeInLibrary(lead);
+          syncBm(saved);
+          renderMobileHomeRows(mobileHeroSlidesData._allGroupsRef || groups);
+        } catch (err) {
+          showAlert("Error actualizando lista: " + err.message);
+        }
+      });
+
+      actionsEl.append(playBtn, bmBtn);
+      content.append(titleEl, metaEl, descEl, actionsEl);
+      slide.append(bgImg, scrim, content);
+      container.appendChild(slide);
+      slides.push(slide);
+    });
+
+    if (groups.length > 1) {
+      const indicators = document.createElement("div");
+      indicators.className = "mobile-hero-indicators";
+      groups.forEach((_, idx) => {
+        const bar = document.createElement("button");
+        bar.type = "button";
+        bar.className = "mobile-hero-bar" + (idx === mobileHeroIndex ? " active" : "");
+        bar.setAttribute("aria-label", `Slide ${idx + 1}`);
+        bar.innerHTML = `<span class="mobile-hero-bar-fill"></span>`;
+        bar.addEventListener("click", (e) => {
+          e.stopPropagation();
+          goToSlide(idx);
+          restartAutoAdvance();
+        });
+        indicators.appendChild(bar);
+        bars.push(bar);
+      });
+      container.appendChild(indicators);
+
+      let touchStartX = 0;
+      container.addEventListener("touchstart", (e) => {
+        touchStartX = e.changedTouches[0]?.clientX || 0;
+      }, { passive: true });
+      container.addEventListener("touchend", (e) => {
+        const dx = (e.changedTouches[0]?.clientX || 0) - touchStartX;
+        if (Math.abs(dx) > 40) {
+          goToSlide(dx < 0 ? mobileHeroIndex + 1 : mobileHeroIndex - 1);
+          restartAutoAdvance();
+        }
+      }, { passive: true });
+
+      restartAutoAdvance();
+    }
+  }
+
+  function createMobileCrCard(group) {
+    const { lead, firstEp, count } = group;
+    const seriesTitle = lead.animeTitle || lead.title;
+    const card = document.createElement("div");
+    card.className = "mobile-cr-card";
+
+    const posterWrap = document.createElement("div");
+    posterWrap.className = "mobile-cr-poster-wrap";
+    posterWrap.style.background = gradientForTitle(seriesTitle);
+
+    const coverSrc = resolveSafeCoverUrl(lead.coverImageUrl || lead.bannerImageUrl) || findCoverForTitle(seriesTitle);
+    if (coverSrc || lead.coverImageUrl) {
+      const img = document.createElement("img");
+      img.alt = seriesTitle;
+      setImgWithFallback(img, lead.coverImageUrl || lead.bannerImageUrl || coverSrc, coverSrc);
+      posterWrap.appendChild(img);
+    }
+
+    if (isAnimeInLibrary(seriesTitle)) {
+      const ribbon = document.createElement("div");
+      ribbon.className = "mobile-cr-saved-ribbon";
+      ribbon.title = "En Mis listas";
+      posterWrap.appendChild(ribbon);
+    }
+
+    if (lead.episodeTag || count > 1) {
+      const epBadge = document.createElement("span");
+      epBadge.className = "mobile-cr-ep-badge";
+      epBadge.textContent = lead.episodeTag
+        ? (count > 1 ? `${lead.episodeTag} · ${count}` : lead.episodeTag)
+        : `${count} eps`;
+      posterWrap.appendChild(epBadge);
+    }
+
+    const body = document.createElement("div");
+    body.className = "mobile-cr-card-body";
+
+    const textCol = document.createElement("div");
+    textCol.className = "mobile-cr-card-text";
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "mobile-cr-card-title";
+    titleEl.textContent = seriesTitle;
+
+    const subEl = document.createElement("div");
+    subEl.className = "mobile-cr-card-sub";
+    const subParts = [];
+    if (lead.episodeTag) subParts.push(lead.episodeTag);
+    if (lead.releaseGroup) subParts.push(lead.releaseGroup);
+    else if (lead.publishedDisplay) subParts.push(lead.publishedDisplay);
+    subEl.textContent = subParts.join(" · ") || "Sub | HD";
+
+    textCol.append(titleEl, subEl);
+
+    const dotsBtn = document.createElement("button");
+    dotsBtn.type = "button";
+    dotsBtn.className = "mobile-cr-dots-btn";
+    dotsBtn.setAttribute("aria-label", "Opciones de anime");
+    dotsBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+    dotsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openMobileCardMenu(lead, firstEp || lead);
+    });
+
+    body.append(textCol, dotsBtn);
+    card.append(posterWrap, body);
+    card.addEventListener("click", () => openAllEpisodesForAnime(lead));
+    return card;
+  }
+
+  function renderMobileHomeRows(allGroups) {
+    const container = document.getElementById("mobileHomeRows");
+    if (!container) return;
+
+    mobileHeroSlidesData._allGroupsRef = allGroups;
+    container.classList.remove("hidden");
+    container.innerHTML = "";
+
+    const rows = [];
+    if (allGroups.length > 0) {
+      rows.push({
+        title: "Nuestras recomendaciones",
+        items: allGroups.slice(0, 12)
+      });
+    }
+    if (allGroups.length > 6) {
+      rows.push({
+        title: state.activeNav === "nsfw" ? "Subidas recientes +18" : "¡Subidas recientes!",
+        items: allGroups.slice(6, 20)
+      });
+    }
+    if (allGroups.length > 20) {
+      rows.push({
+        title: "Más para explorar",
+        items: allGroups.slice(20, 38)
+      });
+    }
+
+    for (const row of rows) {
+      if (!row.items.length) continue;
+      const block = document.createElement("div");
+      block.className = "mobile-row-block";
+
+      const header = document.createElement("div");
+      header.className = "mobile-row-header";
+      const h3 = document.createElement("h3");
+      h3.className = "mobile-row-title";
+      h3.textContent = row.title;
+      header.appendChild(h3);
+
+      const scroll = document.createElement("div");
+      scroll.className = "mobile-row-scroll";
+      for (const grp of row.items) {
+        scroll.appendChild(createMobileCrCard(grp));
+      }
+
+      block.append(header, scroll);
+      container.appendChild(block);
+    }
+
+    if (allGroups.length > 38) {
+      const moreBlock = document.createElement("div");
+      moreBlock.className = "mobile-row-block";
+
+      const header = document.createElement("div");
+      header.className = "mobile-row-header";
+      const h3 = document.createElement("h3");
+      h3.className = "mobile-row-title";
+      h3.textContent = `Más en el catálogo (${allGroups.length - 38})`;
+      header.appendChild(h3);
+
+      const grid = document.createElement("div");
+      grid.className = "mobile-more-grid";
+      for (const grp of allGroups.slice(38)) {
+        grid.appendChild(createMobileCrCard(grp));
+      }
+
+      moreBlock.append(header, grid);
+      container.appendChild(moreBlock);
+    }
+  }
+
+  let activeMobileMenuTarget = null;
+
+  function openMobileCardMenu(lead, firstEp) {
+    const sheet = document.getElementById("mobileCardMenuSheet");
+    if (!sheet) return;
+    activeMobileMenuTarget = { lead, firstEp };
+
+    const titleEl = document.getElementById("mobileCardMenuTitle");
+    const subEl = document.getElementById("mobileCardMenuSub");
+    const posterEl = document.getElementById("mobileCardMenuPoster");
+    const libTextEl = document.getElementById("mobileMenuLibraryText");
+
+    const title = lead.animeTitle || lead.title;
+    if (titleEl) titleEl.textContent = title;
+    if (subEl) subEl.textContent = lead.episodeTag ? `${lead.episodeTag} · ${lead.releaseGroup || ""}` : (lead.releaseGroup || "Anime");
+    if (posterEl) {
+      const coverSrc = resolveSafeCoverUrl(lead.coverImageUrl || lead.bannerImageUrl) || findCoverForTitle(title);
+      posterEl.src = coverSrc || "";
+    }
+    if (libTextEl) {
+      libTextEl.textContent = isAnimeInLibrary(title) ? "Quitar de Mis listas" : "Añadir a Mis listas";
+    }
+    sheet.classList.remove("hidden");
+  }
+
+  // =========================================================
+  // INTERFAZ DESKTOP / PC ESTILO CRUNCHYROLL WIDESCREEN
+  // =========================================================
+  let desktopHeroIndex = 0;
+  let desktopHeroTimer = null;
+
+  function renderDesktopHeroCarousel(groups) {
+    const container = document.getElementById("desktopHeroCarousel");
+    if (!container) return;
+
+    if (desktopHeroTimer) {
+      clearInterval(desktopHeroTimer);
+      desktopHeroTimer = null;
+    }
+
+    if (!groups || groups.length === 0) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+
+    if (desktopHeroIndex >= groups.length) desktopHeroIndex = 0;
+    container.classList.remove("hidden");
+    container.innerHTML = "";
+
+    const slides = [];
+    const bars = [];
+
+    const goToSlide = (idx) => {
+      desktopHeroIndex = ((idx % groups.length) + groups.length) % groups.length;
+      slides.forEach((s, i) => s.classList.toggle("active", i === desktopHeroIndex));
+      bars.forEach((b, i) => {
+        b.classList.remove("active");
+        if (i === desktopHeroIndex) {
+          void b.offsetWidth;
+          b.classList.add("active");
+        }
+      });
+    };
+
+    const restartAutoAdvance = () => {
+      if (desktopHeroTimer) clearInterval(desktopHeroTimer);
+      if (groups.length > 1) {
+        desktopHeroTimer = setInterval(() => goToSlide(desktopHeroIndex + 1), 6000);
+      }
+    };
+
+    groups.forEach(({ lead, firstEp }, idx) => {
+      const slide = document.createElement("div");
+      slide.className = "desktop-hero-slide" + (idx === desktopHeroIndex ? " active" : "");
+
+      const bgImg = document.createElement("img");
+      bgImg.className = "desktop-hero-bg";
+      bgImg.alt = lead.animeTitle || lead.title || "Anime";
+      const coverSrc = lead.bannerImageUrl || lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title);
+      setImgWithFallback(bgImg, coverSrc, lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title));
+
+      const scrim = document.createElement("div");
+      scrim.className = "desktop-hero-scrim";
+
+      const content = document.createElement("div");
+      content.className = "desktop-hero-content";
+
+      const titleEl = document.createElement("h1");
+      titleEl.className = `desktop-hero-title ${fontClassForTitle(lead.animeTitle || lead.title)}`;
+      titleEl.textContent = lead.animeTitle || lead.title;
+      titleEl.addEventListener("click", () => openAllEpisodesForAnime(lead));
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "desktop-hero-meta";
+      const badgeEl = document.createElement("span");
+      badgeEl.className = "desktop-hero-badge";
+      badgeEl.textContent = lead.averageScore ? `★ ${lead.averageScore}%` : "HD";
+      metaEl.appendChild(badgeEl);
+
+      const genresText = Array.isArray(lead.genres) && lead.genres.length > 0
+        ? lead.genres.slice(0, 3).join(", ")
+        : (lead.releaseGroup || "Anime");
+      const epLabel = lead.episodeTag || (firstEp && firstEp.episodeTag) || "Serie";
+      const metaText = document.createElement("span");
+      metaText.textContent = `• Sub | ${epLabel} • ${genresText}`;
+      metaEl.appendChild(metaText);
+
+      const descEl = document.createElement("p");
+      descEl.className = "desktop-hero-desc";
+      descEl.textContent = (lead.synopsis || "").replace(/<[^>]+>/g, "").trim()
+        || `Disfruta de ${lead.animeTitle || lead.title} en streaming instantáneo y alta calidad en AnimeW.`;
+      descEl.addEventListener("click", () => openAllEpisodesForAnime(lead));
+
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "desktop-hero-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "desktop-hero-play-btn";
+      const targetEp = firstEp || lead;
+      const playLabel = targetEp.episodeTag ? `Comenzar a ver ${targetEp.episodeTag}` : "Comenzar a ver";
+      playBtn.innerHTML = `<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" fill="none"/></svg><span>${playLabel}</span>`;
+      playBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        startStreamingItem(targetEp);
+      });
+
+      const bmBtn = document.createElement("button");
+      bmBtn.type = "button";
+      const syncBm = (saved) => {
+        bmBtn.className = "desktop-hero-bookmark-btn" + (saved ? " saved" : "");
+        bmBtn.title = saved ? "Quitar de Mi Biblioteca" : "Añadir a Mi Biblioteca";
+        bmBtn.innerHTML = saved
+          ? `<svg viewBox="0 0 24 24"><path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V21l-6-3.8L6 21V3.8z" fill="currentColor" stroke="none"/></svg>`
+          : `<svg viewBox="0 0 24 24"><path d="M6 3.8A1.8 1.8 0 0 1 7.8 2h8.4A1.8 1.8 0 0 1 18 3.8V21l-6-3.8L6 21V3.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`;
+      };
+      syncBm(isAnimeInLibrary(lead.animeTitle || lead.title));
+      bmBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          const saved = await toggleAnimeInLibrary(lead);
+          syncBm(saved);
+          renderCatalogView();
+        } catch (err) {
+          showAlert("Error actualizando biblioteca: " + err.message);
+        }
+      });
+
+      actionsEl.append(playBtn, bmBtn);
+      content.append(titleEl, metaEl, descEl, actionsEl);
+      slide.append(bgImg, scrim, content);
+      container.appendChild(slide);
+      slides.push(slide);
+    });
+
+    if (groups.length > 1) {
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "desktop-hero-arrow prev";
+      prevBtn.setAttribute("aria-label", "Anterior");
+      prevBtn.textContent = "‹";
+      prevBtn.addEventListener("click", () => {
+        goToSlide(desktopHeroIndex - 1);
+        restartAutoAdvance();
+      });
+
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "desktop-hero-arrow next";
+      nextBtn.setAttribute("aria-label", "Siguiente");
+      nextBtn.textContent = "›";
+      nextBtn.addEventListener("click", () => {
+        goToSlide(desktopHeroIndex + 1);
+        restartAutoAdvance();
+      });
+
+      container.append(prevBtn, nextBtn);
+
+      const indicators = document.createElement("div");
+      indicators.className = "desktop-hero-indicators";
+      groups.forEach((_, idx) => {
+        const bar = document.createElement("button");
+        bar.type = "button";
+        bar.className = "desktop-hero-bar" + (idx === desktopHeroIndex ? " active" : "");
+        bar.setAttribute("aria-label", `Slide ${idx + 1}`);
+        bar.innerHTML = `<span class="desktop-hero-bar-fill"></span>`;
+        bar.addEventListener("click", () => {
+          goToSlide(idx);
+          restartAutoAdvance();
+        });
+        indicators.appendChild(bar);
+        bars.push(bar);
+      });
+      container.appendChild(indicators);
+      restartAutoAdvance();
+    }
+  }
+
+  function createDesktopCrCard(group) {
+    const { lead, firstEp, count } = group;
+    const seriesTitle = lead.animeTitle || lead.title;
+    const card = document.createElement("div");
+    card.className = "desktop-cr-card";
+
+    const posterWrap = document.createElement("div");
+    posterWrap.className = "desktop-cr-poster-wrap";
+    posterWrap.style.background = gradientForTitle(seriesTitle);
+
+    const coverSrc = resolveSafeCoverUrl(lead.coverImageUrl || lead.bannerImageUrl) || findCoverForTitle(seriesTitle);
+    if (coverSrc || lead.coverImageUrl) {
+      const img = document.createElement("img");
+      img.alt = seriesTitle;
+      setImgWithFallback(img, lead.coverImageUrl || lead.bannerImageUrl || coverSrc, coverSrc);
+      posterWrap.appendChild(img);
+    }
+
+    if (isAnimeInLibrary(seriesTitle)) {
+      const ribbon = document.createElement("div");
+      ribbon.className = "mobile-cr-saved-ribbon";
+      ribbon.style.display = "block";
+      ribbon.title = "En Mi Biblioteca";
+      posterWrap.appendChild(ribbon);
+    }
+
+    if (lead.episodeTag || count > 1) {
+      const epBadge = document.createElement("span");
+      epBadge.className = "mobile-cr-ep-badge";
+      epBadge.style.display = "inline-block";
+      epBadge.textContent = lead.episodeTag
+        ? (count > 1 ? `${lead.episodeTag} · ${count} eps` : lead.episodeTag)
+        : `${count} eps`;
+      posterWrap.appendChild(epBadge);
+    }
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "desktop-cr-card-title";
+    titleEl.textContent = seriesTitle;
+
+    const subEl = document.createElement("div");
+    subEl.className = "desktop-cr-card-sub";
+    const subParts = [];
+    if (lead.episodeTag) subParts.push(lead.episodeTag);
+    if (lead.releaseGroup) subParts.push(lead.releaseGroup);
+    else if (lead.publishedDisplay) subParts.push(lead.publishedDisplay);
+    subEl.textContent = subParts.join(" · ") || "Sub | HD";
+
+    const posterActions = document.createElement("div");
+    posterActions.className = "card-actions";
+
+    const quickPlayBtn = document.createElement("button");
+    quickPlayBtn.type = "button";
+    quickPlayBtn.className = "btn btn-cr-play-circle";
+    quickPlayBtn.title = "Reproducir ahora";
+    quickPlayBtn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M7.5 5.2C7.5 4.2 8.6 3.6 9.5 4.2l10.2 6.8c.8.5.8 1.5 0 2L9.5 19.8c-.9.6-2 0-2-1V5.2z" fill="currentColor"/></svg>`;
+    quickPlayBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      startStreamingItem(firstEp || lead);
+    });
+
+    const quickInfoBtn = document.createElement("button");
+    quickInfoBtn.type = "button";
+    quickInfoBtn.className = "btn btn-secondary btn-icon-circle";
+    quickInfoBtn.title = "Ver todos los episodios";
+    quickInfoBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" fill="none"/></svg>`;
+    quickInfoBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openAllEpisodesForAnime(lead);
+    });
+
+    const quickDlBtn = document.createElement("button");
+    quickDlBtn.type = "button";
+    quickDlBtn.className = "btn btn-secondary btn-icon-circle";
+    quickDlBtn.title = "Descargar este capítulo";
+    quickDlBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
+    quickDlBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      quickDlBtn.disabled = true;
+      quickDlBtn.style.color = "#ff9f43";
+      try {
+        await api("/api/downloads/start", {
+          method: "POST",
+          body: JSON.stringify({
+            title: lead.title,
+            torrentUrl: lead.torrentUrl || null,
+            magnetUri: lead.magnetUri || null,
+            webStreamPageUrl: lead.webStreamPageUrl || null,
+            directStreamUrl: lead.directStreamUrl || null,
+            animeTitle: lead.animeTitle || null,
+            episodeTag: lead.episodeTag || null
+          })
+        });
+        await refreshDownloads();
+        quickDlBtn.title = "Descarga iniciada";
+      } catch (err) {
+        showAlert("No se pudo descargar: " + err.message);
+        quickDlBtn.disabled = false;
+        quickDlBtn.style.color = "";
+      }
+    });
+
+    const libBtn = createQuickLibraryButton({
+      animeTitle: seriesTitle,
+      coverImageUrl: lead.coverImageUrl,
+      bannerImageUrl: lead.bannerImageUrl,
+      accentColor: lead.accentColor,
+      averageScore: lead.averageScore,
+      year: lead.year,
+      genres: lead.genres || [],
+      synopsis: lead.synopsis
+    });
+
+    posterActions.append(quickPlayBtn, quickInfoBtn, quickDlBtn, libBtn);
+    card.append(posterWrap, titleEl, subEl, posterActions);
+    card.addEventListener("click", () => openAllEpisodesForAnime(lead));
+    return card;
+  }
+
+  function renderDesktopHomeRows(allGroups) {
+    const container = document.getElementById("desktopHomeRows");
+    if (!container) return;
+
+    container.classList.remove("hidden");
+    container.innerHTML = "";
+
+    const rows = [
+      { title: "Nuestras recomendaciones", items: allGroups.slice(0, 14) },
+      { title: state.activeNav === "nsfw" ? "Subidas recientes +18" : "¡Subidas recientes!", items: allGroups.slice(8, 24) }
+    ];
+
+    for (const row of rows) {
+      if (!row.items.length) continue;
+      const block = document.createElement("div");
+      block.className = "desktop-row-block";
+
+      const header = document.createElement("div");
+      header.className = "desktop-row-header";
+      const h3 = document.createElement("h3");
+      h3.className = "desktop-row-title";
+      h3.textContent = row.title;
+
+      const nav = document.createElement("div");
+      nav.className = "desktop-row-nav";
+      const prev = document.createElement("button");
+      prev.type = "button";
+      prev.className = "desktop-row-nav-btn";
+      prev.textContent = "‹";
+      const next = document.createElement("button");
+      next.type = "button";
+      next.className = "desktop-row-nav-btn";
+      next.textContent = "›";
+      nav.append(prev, next);
+
+      header.append(h3, nav);
+
+      const scroll = document.createElement("div");
+      scroll.className = "desktop-row-scroll";
+      for (const grp of row.items) {
+        scroll.appendChild(createDesktopCrCard(grp));
+      }
+
+      prev.addEventListener("click", () => scroll.scrollBy({ left: -560, behavior: "smooth" }));
+      next.addEventListener("click", () => scroll.scrollBy({ left: 560, behavior: "smooth" }));
+
+      block.append(header, scroll);
+      container.appendChild(block);
+    }
+  }
+
+  function initMobileNavigation() {
+    const bottomNav = document.getElementById("mobileBottomNav");
+    const accountSheet = document.getElementById("mobileAccountSheet");
+    const closeAccountBtn = document.getElementById("closeMobileAccountSheetBtn");
+    const cardMenuSheet = document.getElementById("mobileCardMenuSheet");
+    const closeCardMenuBtn = document.getElementById("closeMobileCardMenuBtn");
+    const mobileCastBtn = document.getElementById("mobileCastBtn");
+
+    if (bottomNav) {
+      for (const btn of bottomNav.querySelectorAll(".mobile-nav-btn")) {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.mobileNav;
+          if (target === "account") {
+            if (accountSheet) accountSheet.classList.remove("hidden");
+            return;
+          }
+          if (accountSheet) accountSheet.classList.add("hidden");
+          switchNavigation(target);
+          window.scrollTo({ top: 0, behavior: "instant" });
+        });
+      }
+    }
+
+    if (accountSheet) {
+      closeAccountBtn?.addEventListener("click", () => accountSheet.classList.add("hidden"));
+      accountSheet.addEventListener("click", (e) => {
+        if (e.target === accountSheet) accountSheet.classList.add("hidden");
+      });
+
+      for (const item of accountSheet.querySelectorAll("[data-account-action]")) {
+        item.addEventListener("click", () => {
+          const action = item.dataset.accountAction;
+          accountSheet.classList.add("hidden");
+          if (action === "settings") {
+            el.openSettingsBtn?.click();
+          } else if (action === "remote") {
+            if (window.AnimeWAndroid && typeof window.AnimeWAndroid.openPcRemote === "function") {
+              window.AnimeWAndroid.openPcRemote();
+            } else {
+              document.getElementById("openRemoteModalBtn")?.click();
+            }
+          } else {
+            switchNavigation(action);
+            window.scrollTo({ top: 0, behavior: "instant" });
+          }
+        });
+      }
+    }
+
+    if (mobileCastBtn) {
+      mobileCastBtn.addEventListener("click", () => {
+        if (window.AnimeWAndroid && typeof window.AnimeWAndroid.openPcRemote === "function") {
+          window.AnimeWAndroid.openPcRemote();
+        } else {
+          const remoteBtn = document.getElementById("openRemoteModalBtn");
+          if (remoteBtn && !remoteBtn.classList.contains("hidden")) {
+            remoteBtn.click();
+          } else {
+            el.openSettingsBtn?.click();
+          }
+        }
+      });
+    }
+
+    if (cardMenuSheet) {
+      const closeMenu = () => cardMenuSheet.classList.add("hidden");
+      closeCardMenuBtn?.addEventListener("click", closeMenu);
+      cardMenuSheet.addEventListener("click", (e) => {
+        if (e.target === cardMenuSheet) closeMenu();
+      });
+
+      document.getElementById("mobileMenuPlayBtn")?.addEventListener("click", () => {
+        if (!activeMobileMenuTarget) return;
+        const { lead, firstEp } = activeMobileMenuTarget;
+        closeMenu();
+        startStreamingItem(firstEp || lead);
+      });
+
+      document.getElementById("mobileMenuDetailsBtn")?.addEventListener("click", () => {
+        if (!activeMobileMenuTarget) return;
+        const { lead } = activeMobileMenuTarget;
+        closeMenu();
+        openAllEpisodesForAnime(lead);
+      });
+
+      document.getElementById("mobileMenuLibraryBtn")?.addEventListener("click", async () => {
+        if (!activeMobileMenuTarget) return;
+        const { lead } = activeMobileMenuTarget;
+        closeMenu();
+        try {
+          await toggleAnimeInLibrary(lead);
+          renderCatalogView();
+        } catch (err) {
+          showAlert("No se pudo actualizar Mis listas: " + err.message);
+        }
+      });
+
+      document.getElementById("mobileMenuDownloadBtn")?.addEventListener("click", async () => {
+        if (!activeMobileMenuTarget) return;
+        const { lead } = activeMobileMenuTarget;
+        closeMenu();
+        try {
+          await api("/api/downloads/start", {
+            method: "POST",
+            body: JSON.stringify({
+              title: lead.title,
+              torrentUrl: lead.torrentUrl || null,
+              magnetUri: lead.magnetUri || null,
+              webStreamPageUrl: lead.webStreamPageUrl || null,
+              directStreamUrl: lead.directStreamUrl || null,
+              animeTitle: lead.animeTitle || null,
+              episodeTag: lead.episodeTag || null
+            })
+          });
+          await refreshDownloads();
+          showAlert("Descarga iniciada en segundo plano.");
+        } catch (err) {
+          showAlert("No se pudo descargar: " + err.message);
+        }
+      });
+    }
+
+    const awMenuBtn = document.getElementById("railAwMenuBtn");
+    const awPopover = document.getElementById("railAwPopover");
+    const railEl = document.querySelector(".stremio-rail");
+
+    const setAwMenuOpen = (open) => {
+      if (!awPopover) return;
+      awPopover.classList.toggle("is-open", open);
+      if (railEl) railEl.classList.toggle("aw-menu-open", open);
+    };
+
+    if (awMenuBtn && awPopover) {
+      for (const rb of document.querySelectorAll(".stremio-rail .rail-btn")) {
+        if (rb.id === "railAwMenuBtn") continue;
+        rb.addEventListener("click", () => {
+          rb.classList.remove("rail-tap-anim");
+          void rb.offsetWidth;
+          rb.classList.add("rail-tap-anim");
+          setTimeout(() => rb.classList.remove("rail-tap-anim"), 520);
+        });
+      }
+
+      awMenuBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setAwMenuOpen(!awPopover.classList.contains("is-open"));
+      });
+
+      document.addEventListener("click", (e) => {
+        if (awPopover.classList.contains("is-open") &&
+            !awPopover.contains(e.target) &&
+            !awMenuBtn.contains(e.target)) {
+          setAwMenuOpen(false);
+        }
+      });
+
+      document.getElementById("awPopSettingsBtn")?.addEventListener("click", () => {
+        setAwMenuOpen(false);
+        el.openSettingsBtn?.click();
+      });
+      document.getElementById("awPopDownloadsBtn")?.addEventListener("click", () => {
+        setAwMenuOpen(false);
+        switchNavigation("downloads");
+        window.scrollTo({ top: 0, behavior: "instant" });
+      });
+      document.getElementById("awPopNsfwBtn")?.addEventListener("click", () => {
+        setAwMenuOpen(false);
+        switchNavigation("nsfw");
+        window.scrollTo({ top: 0, behavior: "instant" });
+      });
+      document.getElementById("awPopRemoteBtn")?.addEventListener("click", () => {
+        setAwMenuOpen(false);
+        document.getElementById("openRemoteModalBtn")?.click();
+      });
+    }
+
+    const syncDesktopScrollFade = () => {
+      if (!el.topbar) return;
+      if (isMobileUi()) {
+        el.topbar.classList.remove("desktop-scrolled-fade");
+        return;
+      }
+      const isHome = state.activeNav === "board" || state.activeNav === "nsfw";
+      const searchOpen = el.topbar.classList.contains("search-open");
+      const shouldFade = isHome && !searchOpen && window.scrollY > 90;
+      el.topbar.classList.toggle("desktop-scrolled-fade", shouldFade);
+    };
+
+    window.addEventListener("scroll", () => {
+      if (isMobileUi()) syncMobileChrome(state.activeNav);
+      else syncDesktopScrollFade();
+    }, { passive: true });
+
+    if (window.matchMedia) {
+      const mq = window.matchMedia("(max-width: 900px)");
+      mq.addEventListener("change", () => {
+        if (state.activeNav === "board" || state.activeNav === "nsfw") {
+          renderCatalogView();
+        }
+        syncMobileChrome(state.activeNav);
+        syncDesktopScrollFade();
+      });
+    }
+  }
+
   (async function init() {
     try {
+      initMobileNavigation();
       state.config = await api("/api/config");
       await refreshDownloads();
       refreshLanQrInfo();

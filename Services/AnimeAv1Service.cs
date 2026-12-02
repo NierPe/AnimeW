@@ -219,6 +219,26 @@ public sealed partial class AnimeAv1Service
         return 10;
     }
 
+    public async Task<List<CatalogItem>> FetchEpisodesFromUrlAsync(
+        string pageUrl,
+        string? animeTitle,
+        string? coverUrl,
+        CancellationToken ct = default)
+    {
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri))
+            return [];
+
+        var origin = $"{pageUri.Scheme}://{pageUri.Authority}";
+        var segments = pageUri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 2 || !segments[0].Equals("media", StringComparison.OrdinalIgnoreCase))
+            return [];
+
+        var slug = segments[1];
+        var seriesUrl = $"{origin}/media/{slug}";
+        var html = await GetHtmlAsync(seriesUrl, origin, ct);
+        return ParseEpisodesFromAnimePage(html, origin, slug, animeTitle ?? string.Empty, coverUrl);
+    }
+
     private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(
         (string Title, string Url, string? CoverUrl) anime,
         string origin,
@@ -379,11 +399,37 @@ public sealed partial class AnimeAv1Service
 
                 if (isAll)
                 {
-                    var allItems = await FetchAllPagesForUrlAsync($"{origin}/catalogo", origin, maxCap: 500, concurrency: 10, ct);
+                    var allItems = await FetchAllPagesForUrlAsync($"{origin}/catalogo", origin, maxCap: 60, concurrency: 12, ct);
                     if (allItems.Count > 0)
                     {
                         _fullCatalogCache = allItems;
                         _fullCatalogCacheAt = DateTimeOffset.UtcNow;
+
+                        // Completar el resto del catálogo completo en segundo plano sin bloquear la primera carga
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                using var bgCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                                var fullItems = await FetchAllPagesForUrlAsync($"{origin}/catalogo", origin, maxCap: 500, concurrency: 8, bgCts.Token);
+                                if (fullItems.Count > allItems.Count)
+                                {
+                                    await _cacheLock.WaitAsync(CancellationToken.None);
+                                    try
+                                    {
+                                        _fullCatalogCache = fullItems;
+                                        _fullCatalogCacheAt = DateTimeOffset.UtcNow;
+                                    }
+                                    finally
+                                    {
+                                        _cacheLock.Release();
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        });
                     }
                     return allItems;
                 }

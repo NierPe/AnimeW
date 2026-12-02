@@ -248,6 +248,7 @@ public sealed partial class LocalApiServer
         var reason = statusCode switch
         {
             200 => "OK",
+            204 => "No Content",
             206 => "Partial Content",
             400 => "Bad Request",
             404 => "Not Found",
@@ -256,7 +257,7 @@ public sealed partial class LocalApiServer
             _ => "Server Error"
         };
 
-        var sb = new StringBuilder(256);
+        var sb = new StringBuilder(320);
         sb.Append($"HTTP/1.1 {statusCode} {reason}\r\n");
         if (!string.IsNullOrWhiteSpace(contentType))
             sb.Append($"Content-Type: {contentType}\r\n");
@@ -269,6 +270,9 @@ public sealed partial class LocalApiServer
         if (!string.IsNullOrWhiteSpace(cacheControl))
             sb.Append($"Cache-Control: {cacheControl}\r\n");
         sb.Append("Access-Control-Allow-Origin: *\r\n");
+        sb.Append("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, HEAD, OPTIONS\r\n");
+        sb.Append("Access-Control-Allow-Headers: Range, Content-Type, Authorization\r\n");
+        sb.Append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n");
         sb.Append("Connection: close\r\n\r\n");
 
         var bytes = Encoding.ASCII.GetBytes(sb.ToString());
@@ -296,6 +300,12 @@ public sealed partial class LocalApiServer
         var path = req.Path;
         var method = req.Method;
 
+        if (method == "OPTIONS")
+        {
+            await WriteHttpHeadersAsync(outStream, 204, string.Empty, 0, ct: ct).ConfigureAwait(false);
+            return;
+        }
+
         if (!path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
         {
             await ServeStaticAsync(path, method == "HEAD", outStream, ct).ConfigureAwait(false);
@@ -317,6 +327,202 @@ public sealed partial class LocalApiServer
                 return;
             }
             await WriteJsonAsync(outStream, await Store.ImportConfigAsync(imported), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/config/enhancements")
+        {
+            var body = ParseJson<UpdatePlayerEnhancementsRequest>(req);
+            if (body is null)
+            {
+                await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.UpdatePlayerEnhancementsAsync(body), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/cache/cleanup")
+        {
+            var body = ParseJson<UpdateCacheCleanupRequest>(req);
+            await WriteJsonAsync(outStream, await Store.UpdateCacheCleanupSettingsAsync(body?.AutoCleanWatchedDays ?? 0), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/cache/cleanup/run")
+        {
+            var deleted = await Store.RunAutoCleanWatchedOfflineAsync();
+            await WriteJsonAsync(outStream, new { deleted }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/protect")
+        {
+            var body = ParseJson<ToggleProtectOfflineRequest>(req);
+            await WriteJsonAsync(outStream, await Store.ToggleProtectOfflineFileAsync(body?.FileName ?? string.Empty), ct: ct);
+            return;
+        }
+
+        if (method == "GET" && path == "/api/scrapers")
+        {
+            await WriteJsonAsync(outStream, new
+            {
+                directory = ModularScrapers.ScrapersDirectory,
+                scrapers = ModularScrapers.ListScrapers()
+            }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/scrapers")
+        {
+            var def = ParseJson<ModularScraperDefinition>(req);
+            if (def is null || string.IsNullOrWhiteSpace(def.Name) || string.IsNullOrWhiteSpace(def.ItemRegex))
+            {
+                await WriteJsonAsync(outStream, new { error = "Nombre e ItemRegex son obligatorios." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await ModularScrapers.SaveScraperAsync(def), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/scrapers/reload")
+        {
+            var list = ModularScrapers.Reload();
+            await WriteJsonAsync(outStream, new { count = list.Count, scrapers = list }, ct: ct);
+            return;
+        }
+
+        if (method == "DELETE" && path.StartsWith("/api/scrapers/", StringComparison.Ordinal))
+        {
+            var id = path["/api/scrapers/".Length..];
+            var ok = ModularScrapers.DeleteScraper(id);
+            if (ok) await WriteJsonAsync(outStream, new { ok = true }, ct: ct);
+            else await WriteJsonAsync(outStream, new { error = "Scraper no encontrado." }, 404, ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/playlists")
+        {
+            var body = ParseJson<CreatePlaylistRequest>(req);
+            if (body is null || string.IsNullOrWhiteSpace(body.Name))
+            {
+                await WriteJsonAsync(outStream, new { error = "El nombre de la lista es obligatorio." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.CreatePlaylistAsync(body.Name, body.Description), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/playlists/items")
+        {
+            var body = ParseJson<PlaylistItemRequest>(req);
+            if (body is null || body.Item is null)
+            {
+                await WriteJsonAsync(outStream, new { error = "Elemento de lista inválido." }, 400, ct);
+                return;
+            }
+            await WriteJsonAsync(outStream, await Store.AddToPlaylistAsync(body.PlaylistId, body.Item), ct: ct);
+            return;
+        }
+
+        if (method == "DELETE" && path.StartsWith("/api/playlists/", StringComparison.Ordinal))
+        {
+            var rest = path["/api/playlists/".Length..];
+            if (rest.EndsWith("/items", StringComparison.Ordinal))
+            {
+                var id = rest[..^"/items".Length];
+                req.Query.TryGetValue("animeTitle", out var animeTitle);
+                await WriteJsonAsync(outStream, await Store.RemoveFromPlaylistAsync(id, animeTitle ?? string.Empty), ct: ct);
+            }
+            else
+            {
+                await WriteJsonAsync(outStream, await Store.DeletePlaylistAsync(rest), ct: ct);
+            }
+            return;
+        }
+
+        if (method == "GET" && path == "/api/catalog/alphabetical")
+        {
+            try
+            {
+                req.Query.TryGetValue("letter", out var letter);
+                req.Query.TryGetValue("q", out var q);
+                req.Query.TryGetValue("sourceUrl", out var sourceUrl);
+                int? page = req.Query.TryGetValue("page", out var pStr) && int.TryParse(pStr, out var pv) ? pv : null;
+                int? pageSize = req.Query.TryGetValue("pageSize", out var psStr) && int.TryParse(psStr, out var psv) ? psv : null;
+
+                var payload = await BuildAlphabeticalCatalogResponseAsync(letter, q, sourceUrl, page, pageSize, ct);
+                await WriteJsonAsync(outStream, payload, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "GET" && path == "/api/remote/info")
+        {
+            await WriteJsonAsync(outStream, new { supported = false }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/telegram/backup")
+        {
+            try
+            {
+                var cfg = await Store.GetConfigAsync();
+                var json = JsonSerializer.Serialize(cfg, new JsonSerializerOptions
+                {
+                    WriteIndented = true,
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+                });
+                var ok = await Telegram.UploadBackupToSavedMessagesAsync(json, ct);
+                if (!ok)
+                {
+                    await WriteJsonAsync(outStream, new { error = "Telegram no está conectado." }, 400, ct);
+                    return;
+                }
+                var updated = await Store.UpdateTelegramBackupSettingsAsync(cfg.AutoTelegramBackupEnabled, DateTimeOffset.UtcNow);
+                await WriteJsonAsync(outStream, new { ok = true, lastBackupAt = updated.LastTelegramBackupAt }, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/telegram/restore")
+        {
+            try
+            {
+                var json = await Telegram.DownloadLatestBackupFromSavedMessagesAsync(ct);
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    await WriteJsonAsync(outStream, new { error = "No se encontró ningún respaldo 'animew-backup.json' en Mensajes Guardados." }, 404, ct);
+                    return;
+                }
+                var imported = JsonSerializer.Deserialize<AppConfig>(json, AndroidJsonOptions);
+                if (imported is null)
+                {
+                    await WriteJsonAsync(outStream, new { error = "El respaldo descargado no es válido." }, 400, ct);
+                    return;
+                }
+                var cfg = await Store.ImportConfigAsync(imported);
+                await WriteJsonAsync(outStream, new { ok = true, config = cfg }, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/telegram/backup-settings")
+        {
+            var body = ParseJson<UpdateTelegramBackupSettingsRequest>(req);
+            await WriteJsonAsync(outStream, await Store.UpdateTelegramBackupSettingsAsync(body?.AutoTelegramBackupEnabled ?? false), ct: ct);
             return;
         }
 
@@ -378,7 +584,10 @@ public sealed partial class LocalApiServer
             try
             {
                 var cfg = await Store.GetConfigAsync();
-                var res = await Updater.CheckForUpdateAsync(cfg.UpdateFolderUrl, ct);
+                var url = string.IsNullOrWhiteSpace(cfg.UpdateFolderUrl)
+                    ? Services.AutoUpdateService.DefaultGitHubRepoUrl
+                    : cfg.UpdateFolderUrl;
+                var res = await Updater.CheckForUpdateAsync(url, ct);
                 await WriteJsonAsync(outStream, res, ct: ct);
             }
             catch (Exception ex)
@@ -393,7 +602,10 @@ public sealed partial class LocalApiServer
             try
             {
                 var cfg = await Store.GetConfigAsync();
-                var res = await Updater.ApplyPendingUpdateAsync(cfg.UpdateFolderUrl, ct);
+                var url = string.IsNullOrWhiteSpace(cfg.UpdateFolderUrl)
+                    ? Services.AutoUpdateService.DefaultGitHubRepoUrl
+                    : cfg.UpdateFolderUrl;
+                var res = await Updater.ApplyPendingUpdateAsync(url, ct);
                 await WriteJsonAsync(outStream, res, ct: ct);
             }
             catch (Exception ex)
@@ -506,11 +718,13 @@ public sealed partial class LocalApiServer
                     fileName = f.Name,
                     title = Path.GetFileNameWithoutExtension(f.Name),
                     sizeBytes = f.Length,
+                    sizeDisplay = FeedDiscoveryService.FormatBytes(f.Length),
+                    modifiedAt = f.LastWriteTimeUtc,
                     updatedAt = f.LastWriteTimeUtc,
                     isDownloading = string.Equals(Streamer.ActiveFileFullPath, f.FullName, StringComparison.OrdinalIgnoreCase)
                 })
                 .ToList();
-            await WriteJsonAsync(outStream, new { directory = Store.DownloadsDirectory, items = files }, ct: ct);
+            await WriteJsonAsync(outStream, files, ct: ct);
             return;
         }
 
@@ -549,23 +763,50 @@ public sealed partial class LocalApiServer
             return;
         }
 
-        if (method == "POST" && path == "/api/downloads/delete")
+        if ((method == "POST" && path == "/api/downloads/delete") || (method == "DELETE" && path == "/api/downloads"))
         {
-            var body = ParseJson<PlayOfflineRequest>(req);
-            var safeName = Path.GetFileName(body?.FileName ?? string.Empty);
+            string? rawName = null;
+            if (method == "POST")
+            {
+                rawName = ParseJson<PlayOfflineRequest>(req)?.FileName;
+            }
+            else
+            {
+                req.Query.TryGetValue("fileName", out rawName);
+            }
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                await WriteJsonAsync(outStream, new { error = "Nombre de archivo requerido." }, 400, ct);
+                return;
+            }
+            var safeName = Path.GetFileName(Uri.UnescapeDataString(rawName));
             var fullPath = Path.Combine(Store.DownloadsDirectory, safeName);
-            if (File.Exists(fullPath)) File.Delete(fullPath);
+            if (string.Equals(Streamer.ActiveFileFullPath, fullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                await Streamer.StopSessionAsync();
+            }
+            if (File.Exists(fullPath))
+            {
+                for (var attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        File.Delete(fullPath);
+                        break;
+                    }
+                    catch (IOException) when (attempt < 4)
+                    {
+                        await Task.Delay(180, ct);
+                    }
+                }
+            }
             await WriteJsonAsync(outStream, new { ok = true, exists = File.Exists(fullPath) }, ct: ct);
             return;
         }
 
-        if (method == "DELETE" && path == "/api/downloads")
+        if (method == "GET" && (path == "/api/video/storyboard" || path == "/api/video/storyboard-image" || path == "/api/video/probe"))
         {
-            req.Query.TryGetValue("fileName", out var fileName);
-            var safeName = Path.GetFileName(fileName ?? string.Empty);
-            var fullPath = Path.Combine(Store.DownloadsDirectory, safeName);
-            if (File.Exists(fullPath)) File.Delete(fullPath);
-            await WriteJsonAsync(outStream, new { ok = true, exists = File.Exists(fullPath) }, ct: ct);
+            await WriteJsonAsync(outStream, new { error = "No disponible en Android." }, 404, ct);
             return;
         }
 
@@ -617,6 +858,18 @@ public sealed partial class LocalApiServer
                     await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct);
                     return;
                 }
+                var cacheKey = $"{body.Url?.Trim()}|{body.Query?.Trim()}|{body.Genre?.Trim()}|{body.Page}|{body.ForceLightweight}|{body.SortMode}";
+                if (_catalogCache.TryGetValue(cacheKey, out var cached) &&
+                    (DateTimeOffset.UtcNow - cached.CachedAt).TotalSeconds < 45)
+                {
+                    Artwork.ApplyCachedArtwork(cached.Data.Items);
+                    if (!string.Equals(body.Url, "all", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(body.Url))
+                    {
+                        await Store.SaveLastSourceAsync(body.Url);
+                    }
+                    await WriteJsonAsync(outStream, cached.Data, ct: ct);
+                    return;
+                }
                 CatalogResponse result;
                 if (string.Equals(body.Url, "all", StringComparison.OrdinalIgnoreCase))
                 {
@@ -633,16 +886,33 @@ public sealed partial class LocalApiServer
                         catch { return null; }
                     }).ToArray();
                     var responses = (await Task.WhenAll(tasks)).Where(r => r is not null).ToList()!;
-                    var merged = new List<CatalogItem>();
+                    var rawMerged = new List<CatalogItem>();
                     var maxLen = responses.Count > 0 ? responses.Max(r => r!.Items.Count) : 0;
                     for (var i = 0; i < maxLen; i++)
                         foreach (var r in responses)
-                            if (i < r!.Items.Count) merged.Add(r.Items[i]);
+                            if (i < r!.Items.Count) rawMerged.Add(r.Items[i]);
+
+                    var merged = rawMerged
+                        .GroupBy(item =>
+                        {
+                            var baseKey = NormalizeAnimeDedupeKey(string.IsNullOrWhiteSpace(item.AnimeTitle) ? item.Title : item.AnimeTitle);
+                            var epKey = (item.EpisodeTag ?? string.Empty).Trim().ToLowerInvariant();
+                            return $"{baseKey}|{epKey}";
+                        }, StringComparer.Ordinal)
+                        .Select(g => g.OrderByDescending(IsAnimeAv1Item)
+                                      .ThenByDescending(x => !string.IsNullOrWhiteSpace(x.CoverImageUrl))
+                                      .First())
+                        .ToList();
+
+                    var names = string.Join(" + ", sources.Select(s => string.IsNullOrWhiteSpace(s.Name) ? s.Url : s.Name));
+                    var label = !string.IsNullOrWhiteSpace(body.Genre)
+                        ? $"Género: {body.Genre} · {names}"
+                        : string.IsNullOrWhiteSpace(body.Query) ? $"Todas las fuentes ({names})" : $"\"{body.Query}\" · {names}";
                     result = new CatalogResponse
                     {
                         SourceUrl = "all",
                         SourceType = "multi",
-                        FeedTitle = $"Todas las fuentes ({responses.Count})",
+                        FeedTitle = label,
                         AppliedQuery = body.Query?.Trim() ?? string.Empty,
                         LightweightMode = body.ForceLightweight,
                         Items = merged
@@ -650,11 +920,17 @@ public sealed partial class LocalApiServer
                 }
                 else
                 {
-                    await Store.SaveLastSourceAsync(body.Url);
-                    result = await Discovery.FetchCatalogAsync(body.Url, body.Query, body.ForceLightweight, body.SortMode, body.Genre, body.Page, ct);
+                    var targetSourceUrl = body.Url ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(targetSourceUrl))
+                        await Store.SaveLastSourceAsync(targetSourceUrl);
+                    result = await Discovery.FetchCatalogAsync(targetSourceUrl, body.Query, body.ForceLightweight, body.SortMode, body.Genre, body.Page, ct);
                 }
 
                 await EnrichAndProxyCoversAsync(result.Items, ct);
+                if (result.Items.Count > 0)
+                {
+                    _catalogCache[cacheKey] = (DateTimeOffset.UtcNow, result);
+                }
                 await WriteJsonAsync(outStream, result, ct: ct);
             }
             catch (Exception ex)
@@ -712,6 +988,36 @@ public sealed partial class LocalApiServer
         {
             await Streamer.StopSessionAsync();
             await WriteJsonAsync(outStream, new { ok = true }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/session/open-external")
+        {
+            var cfg = await Store.GetConfigAsync();
+            var opened = Streamer.OpenInExternalPlayer(cfg.CustomPlayerPath);
+            if (opened) await WriteJsonAsync(outStream, new { ok = true }, ct: ct);
+            else await WriteJsonAsync(outStream, new { error = "El stream aún no está listo." }, 400, ct);
+            return;
+        }
+
+        if (method == "GET" && path.StartsWith("/api/subtitles/", StringComparison.Ordinal) && path.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase))
+        {
+            var segs = path["/api/subtitles/".Length..^4].Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 2 && int.TryParse(segs[1], out var subIndex))
+            {
+                try
+                {
+                    var vtt = await Streamer.ReadSubtitleAsWebVttAsync(subIndex, ct);
+                    var vttBytes = Encoding.UTF8.GetBytes(vtt);
+                    await WriteHttpHeadersAsync(outStream, 200, "text/vtt; charset=utf-8", vttBytes.Length, ct: ct);
+                    await outStream.WriteAsync(vttBytes, ct);
+                    return;
+                }
+                catch
+                {
+                }
+            }
+            await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
             return;
         }
 
@@ -799,18 +1105,27 @@ public sealed partial class LocalApiServer
                 await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
                 return;
             }
-            using var msg = new HttpRequestMessage(method == "HEAD" ? HttpMethod.Head : HttpMethod.Get, targetUrl);
-            msg.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36");
-            if (!string.IsNullOrWhiteSpace(referer)) msg.Headers.TryAddWithoutValidation("Referer", referer);
-            if (req.Headers.TryGetValue("Range", out var rangeVal) && !string.IsNullOrWhiteSpace(rangeVal))
-                msg.Headers.TryAddWithoutValidation("Range", rangeVal);
 
-            using var resp = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
-            var ctHdr = resp.Content.Headers.ContentType?.ToString() ?? "video/mp4";
-            var crHdr = resp.Content.Headers.ContentRange?.ToString();
-            await WriteHttpHeadersAsync(outStream, (int)resp.StatusCode, ctHdr, resp.Content.Headers.ContentLength, crHdr, acceptRanges: true, ct: ct);
-            if (method != "HEAD")
-                await resp.Content.CopyToAsync(outStream, ct);
+            if (File.Exists(targetUrl))
+            {
+                await ServeRangeFileAsync(targetUrl, method == "HEAD", req, outStream, ct);
+                return;
+            }
+
+            await ProxyAndroidStreamWithHlsAsync(targetUrl, referer, method == "HEAD", req, outStream, ct);
+            return;
+        }
+
+        if ((method == "GET" || method == "HEAD") && path == "/api/proxy-hls")
+        {
+            req.Query.TryGetValue("url", out var hlsUrl);
+            req.Query.TryGetValue("refUrl", out var refUrl);
+            if (string.IsNullOrWhiteSpace(hlsUrl) || !Uri.TryCreate(hlsUrl, UriKind.Absolute, out _))
+            {
+                await WriteHttpHeadersAsync(outStream, 400, "text/plain", 0, ct: ct);
+                return;
+            }
+            await ProxyAndroidStreamWithHlsAsync(hlsUrl, refUrl, method == "HEAD", req, outStream, ct);
             return;
         }
 
@@ -867,6 +1182,127 @@ public sealed partial class LocalApiServer
         await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
     }
 
+    private async Task ProxyAndroidStreamWithHlsAsync(
+        string targetUrl,
+        string? referer,
+        bool isHead,
+        SimpleHttpRequest req,
+        Stream outStream,
+        CancellationToken ct)
+    {
+        using var msg = new HttpRequestMessage(isHead ? HttpMethod.Head : HttpMethod.Get, targetUrl);
+        msg.Headers.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        if (!string.IsNullOrWhiteSpace(referer))
+            msg.Headers.TryAddWithoutValidation("Referer", referer);
+        if (req.Headers.TryGetValue("Range", out var rangeVal) && !string.IsNullOrWhiteSpace(rangeVal))
+            msg.Headers.TryAddWithoutValidation("Range", rangeVal);
+
+        using var resp = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
+        var contentType = resp.Content.Headers.ContentType?.ToString() ?? string.Empty;
+        var finalUri = resp.RequestMessage?.RequestUri ?? new Uri(targetUrl);
+        var isM3u8 = finalUri.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                     contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase);
+
+        if (isM3u8 && resp.IsSuccessStatusCode)
+        {
+            if (isHead)
+            {
+                await WriteHttpHeadersAsync(outStream, 200, "application/vnd.apple.mpegurl", 0, ct: ct);
+                return;
+            }
+            var rawPlaylist = await resp.Content.ReadAsStringAsync(ct);
+            var rewritten = RewriteM3u8Playlist(rawPlaylist, finalUri, referer);
+            var bytes = Encoding.UTF8.GetBytes(rewritten);
+            await WriteHttpHeadersAsync(outStream, 200, "application/vnd.apple.mpegurl", bytes.Length, ct: ct);
+            await outStream.WriteAsync(bytes, ct);
+            return;
+        }
+
+        var ctHdr = string.IsNullOrWhiteSpace(contentType) ? "video/mp4" : contentType;
+        var crHdr = resp.Content.Headers.ContentRange?.ToString();
+        await WriteHttpHeadersAsync(outStream, (int)resp.StatusCode, ctHdr, resp.Content.Headers.ContentLength, crHdr, acceptRanges: true, ct: ct);
+        if (!isHead)
+            await resp.Content.CopyToAsync(outStream, ct);
+    }
+
+    private static async Task ServeRangeFileAsync(
+        string filePath,
+        bool isHead,
+        SimpleHttpRequest req,
+        Stream outStream,
+        CancellationToken ct)
+    {
+        var fi = new FileInfo(filePath);
+        if (!fi.Exists || fi.Length <= 0)
+        {
+            await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+            return;
+        }
+
+        var ext = fi.Extension.ToLowerInvariant();
+        var mime = ext switch
+        {
+            ".mp4" or ".m4v" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mkv" => "video/x-matroska",
+            ".avi" => "video/x-msvideo",
+            _ => "application/octet-stream"
+        };
+
+        var totalLen = fi.Length;
+        long start = 0;
+        long end = totalLen - 1;
+        var isRange = false;
+
+        if (req.Headers.TryGetValue("Range", out var rangeHeader) &&
+            !string.IsNullOrWhiteSpace(rangeHeader) &&
+            rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+        {
+            var spec = rangeHeader[6..].Split(',')[0].Trim().Split('-');
+            if (spec.Length == 2)
+            {
+                if (long.TryParse(spec[0], out var ps))
+                {
+                    start = Math.Clamp(ps, 0, totalLen - 1);
+                    end = long.TryParse(spec[1], out var pe) ? Math.Clamp(pe, start, totalLen - 1) : totalLen - 1;
+                    isRange = true;
+                }
+                else if (long.TryParse(spec[1], out var suffix) && suffix > 0)
+                {
+                    start = Math.Max(0, totalLen - suffix);
+                    end = totalLen - 1;
+                    isRange = true;
+                }
+            }
+        }
+
+        var len = end - start + 1;
+        var contentRange = isRange ? $"bytes {start}-{end}/{totalLen}" : null;
+        await WriteHttpHeadersAsync(outStream, isRange ? 206 : 200, mime, len, contentRange, acceptRanges: true, ct: ct);
+        if (isHead) return;
+
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, useAsync: true);
+        fs.Seek(start, SeekOrigin.Begin);
+        var buf = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            var remaining = len;
+            while (remaining > 0 && !ct.IsCancellationRequested)
+            {
+                var toRead = (int)Math.Min(buf.Length, remaining);
+                var r = await fs.ReadAsync(buf.AsMemory(0, toRead), ct);
+                if (r <= 0) break;
+                await outStream.WriteAsync(buf.AsMemory(0, r), ct);
+                remaining -= r;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
+    }
+
     private async Task ServeStaticAsync(string path, bool isHead, Stream outStream, CancellationToken ct)
     {
         var rel = path.TrimStart('/');
@@ -885,8 +1321,15 @@ public sealed partial class LocalApiServer
             ".js" => "application/javascript; charset=utf-8",
             ".json" => "application/json; charset=utf-8",
             ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            ".gif" => "image/gif",
             ".svg" => "image/svg+xml",
             ".ico" => "image/x-icon",
+            ".woff2" => "font/woff2",
+            ".woff" => "font/woff",
+            ".ttf" => "font/ttf",
+            ".wasm" => "application/wasm",
             _ => "application/octet-stream"
         };
         var bytes = await File.ReadAllBytesAsync(full, ct);

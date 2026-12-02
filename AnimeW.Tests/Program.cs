@@ -4,6 +4,15 @@ using AnimeW.Models;
 using AnimeW.Server;
 using AnimeW.Services;
 
+if (args.Contains("--serve"))
+{
+    await using var liveServer = new LocalApiServer();
+    await liveServer.StartAsync();
+    Console.WriteLine($"ANDROID_SERVER_URL={liveServer.BaseUrl}");
+    await Task.Delay(Timeout.Infinite);
+    return 0;
+}
+
 var passed = 0;
 var failed = 0;
 
@@ -92,7 +101,91 @@ var sessionSt = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/s
 Assert(sessionSt is not null && sessionSt.State == "Idle", "GET /api/session/status returns Idle");
 
 var downloads = await http.GetFromJsonAsync<JsonElement>("/api/downloads");
-Assert(downloads.TryGetProperty("items", out _), "GET /api/downloads returns items");
+Assert(downloads.ValueKind == JsonValueKind.Array, "GET /api/downloads returns JSON Array matching app.js");
+
+// Test all newly synced Android endpoints
+var enhResp = await http.PostAsJsonAsync("/api/config/enhancements", new UpdatePlayerEnhancementsRequest(
+    Anime4KEnabled: cfgBefore?.Anime4KEnabled ?? false,
+    AudioNormalizerEnabled: cfgBefore?.AudioNormalizerEnabled ?? false,
+    NightModeAudioEnabled: cfgBefore?.NightModeAudioEnabled ?? false,
+    AmbilightEnabled: cfgBefore?.AmbilightEnabled ?? true,
+    PreloadNextEpisodeEnabled: cfgBefore?.PreloadNextEpisodeEnabled ?? true));
+Assert(enhResp.IsSuccessStatusCode, "POST /api/config/enhancements works on Android");
+
+var cleanCfgResp = await http.PostAsJsonAsync("/api/cache/cleanup", new UpdateCacheCleanupRequest(cfgBefore?.AutoCleanWatchedDays ?? 0));
+Assert(cleanCfgResp.IsSuccessStatusCode, "POST /api/cache/cleanup works on Android");
+
+var cleanRunResp = await http.PostAsync("/api/cache/cleanup/run", null);
+Assert(cleanRunResp.IsSuccessStatusCode, "POST /api/cache/cleanup/run works on Android");
+
+var scrapersResp = await http.GetFromJsonAsync<JsonElement>("/api/scrapers");
+Assert(scrapersResp.TryGetProperty("scrapers", out _), "GET /api/scrapers works on Android");
+
+var plCreateResp = await http.PostAsJsonAsync("/api/playlists", new CreatePlaylistRequest("__TestPlaylist__", "Test"));
+Assert(plCreateResp.IsSuccessStatusCode, "POST /api/playlists creates playlist on Android");
+var cfgWithPl = await plCreateResp.Content.ReadFromJsonAsync<AppConfig>();
+var createdPl = cfgWithPl?.Playlists.LastOrDefault(p => p.Name == "__TestPlaylist__");
+Assert(createdPl is not null, "Created playlist found in AppConfig");
+if (createdPl is not null)
+{
+    var addPlItemResp = await http.PostAsJsonAsync("/api/playlists/items", new PlaylistItemRequest(createdPl.Id, new LibraryAnimeItem { AnimeTitle = "__TestAnime__" }));
+    Assert(addPlItemResp.IsSuccessStatusCode, "POST /api/playlists/items adds item on Android");
+
+    var rmPlItemResp = await http.DeleteAsync($"/api/playlists/{createdPl.Id}/items?animeTitle=__TestAnime__");
+    Assert(rmPlItemResp.IsSuccessStatusCode, "DELETE /api/playlists/{id}/items removes item on Android");
+
+    var delPlResp = await http.DeleteAsync($"/api/playlists/{createdPl.Id}");
+    Assert(delPlResp.IsSuccessStatusCode, "DELETE /api/playlists/{id} deletes playlist on Android");
+}
+
+// Library toggle + status
+var libToggle1 = await http.PostAsJsonAsync("/api/library/toggle", new LibraryAnimeItem { AnimeTitle = "__TestLibAnime__" });
+var cfgLib1 = await libToggle1.Content.ReadFromJsonAsync<AppConfig>();
+Assert(libToggle1.IsSuccessStatusCode && cfgLib1!.Library.Any(x => x.AnimeTitle == "__TestLibAnime__"), "POST /api/library/toggle adds anime");
+
+var libStatusResp = await http.PostAsJsonAsync("/api/library/status", new UpdateLibraryStatusRequest("__TestLibAnime__", "favorite"));
+var cfgLibSt = await libStatusResp.Content.ReadFromJsonAsync<AppConfig>();
+Assert(libStatusResp.IsSuccessStatusCode && cfgLibSt!.Library.First(x => x.AnimeTitle == "__TestLibAnime__").Status == "favorite", "POST /api/library/status updates status");
+
+var libToggle2 = await http.PostAsJsonAsync("/api/library/toggle", new LibraryAnimeItem { AnimeTitle = "__TestLibAnime__" });
+var cfgLib2 = await libToggle2.Content.ReadFromJsonAsync<AppConfig>();
+Assert(libToggle2.IsSuccessStatusCode && cfgLib2!.Library.All(x => x.AnimeTitle != "__TestLibAnime__"), "POST /api/library/toggle removes anime");
+
+// Schedule + Suggest + Remote info + OPTIONS preflight
+var optResp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Options, "/api/config"));
+Assert((int)optResp.StatusCode == 204, "OPTIONS preflight returns 204 on Android");
+
+var remoteInfoResp = await http.GetFromJsonAsync<JsonElement>("/api/remote/info");
+Assert(remoteInfoResp.TryGetProperty("supported", out _), "GET /api/remote/info returns JSON without 404 on Android");
+
+var schedResp = await http.GetAsync("/api/schedule");
+Assert(schedResp.IsSuccessStatusCode, "GET /api/schedule succeeds on Android");
+
+var suggestResp = await http.GetAsync("/api/artwork/suggest?q=naruto");
+Assert(suggestResp.IsSuccessStatusCode, "GET /api/artwork/suggest succeeds on Android");
+
+// Alphabetical Catalog (A-Z) on Android!
+var azAllResp = await http.GetAsync("/api/catalog/alphabetical?letter=ALL&q=&page=1&pageSize=20&sourceUrl=" + Uri.EscapeDataString("https://animeav1.com/"));
+var azAllJson = await azAllResp.Content.ReadFromJsonAsync<JsonElement>();
+var azCount = azAllJson.TryGetProperty("items", out var azItemsEl) ? azItemsEl.GetArrayLength() : 0;
+Assert(azAllResp.IsSuccessStatusCode && azCount > 0, $"GET /api/catalog/alphabetical (ALL) returns {azCount} items without 404 on Android");
+
+var azLetterResp = await http.GetAsync("/api/catalog/alphabetical?letter=D&q=&page=1&pageSize=20&sourceUrl=" + Uri.EscapeDataString("https://animeav1.com/"));
+var azLetterJson = await azLetterResp.Content.ReadFromJsonAsync<JsonElement>();
+var azLetterCount = azLetterJson.TryGetProperty("items", out var azLetterEl) ? azLetterEl.GetArrayLength() : 0;
+Assert(azLetterResp.IsSuccessStatusCode && azLetterCount > 0, $"GET /api/catalog/alphabetical (letter=D) returns {azLetterCount} items on Android");
+
+if (azLetterCount > 0)
+{
+    var sampleCover = azLetterEl[0].GetProperty("coverImageUrl").GetString();
+    if (!string.IsNullOrWhiteSpace(sampleCover))
+    {
+        var proxyDirect = await http.GetAsync($"/api/proxy-image?url={Uri.EscapeDataString(sampleCover)}");
+        var doubleWrapped = $"/api/proxy-image?url={Uri.EscapeDataString(sampleCover)}";
+        var proxyDouble = await http.GetAsync($"/api/proxy-image?url={Uri.EscapeDataString(doubleWrapped)}");
+        Assert(proxyDirect.IsSuccessStatusCode && proxyDouble.IsSuccessStatusCode, "GET /api/proxy-image handles both direct and double-wrapped URLs");
+    }
+}
 
 var notFound = await http.GetAsync("/nonexistent-file.xyz");
 Assert((int)notFound.StatusCode == 404, "GET /nonexistent-file.xyz returns 404");

@@ -12,7 +12,7 @@
     <Authors>NierPe</Authors>
     <Company>NierPe</Company>
     <Product>AnimeW</Product>
-    <Version>2.4.0</Version>
+    <Version>2.5.0</Version>
     <ApplicationIcon>AnimeW.ico</ApplicationIcon>
     <SatelliteResourceLanguages>es;en</SatelliteResourceLanguages>
   </PropertyGroup>
