@@ -13,7 +13,7 @@ public sealed partial class AutoUpdateService
 #if ANDROID
     public const string CurrentVersion = "1.0";
 #else
-    public const string CurrentVersion = "2.4";
+    public const string CurrentVersion = "2.5";
 #endif
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
