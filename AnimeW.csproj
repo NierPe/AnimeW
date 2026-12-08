@@ -12,7 +12,6 @@
     <Authors>NierPe</Authors>
     <Company>NierPe</Company>
     <Product>AnimeW</Product>
-    <Version>2.6.0</Version>
     <ApplicationIcon>AnimeW.ico</ApplicationIcon>
     <SatelliteResourceLanguages>es;en</SatelliteResourceLanguages>
   </PropertyGroup>

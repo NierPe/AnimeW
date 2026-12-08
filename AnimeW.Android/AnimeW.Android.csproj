@@ -7,7 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>com.nierpe.animew</ApplicationId>
     <ApplicationVersion>9</ApplicationVersion>
-    <ApplicationDisplayVersion>1.8</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
     <ApplicationTitle>AnimeW</ApplicationTitle>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidUseAapt2>true</AndroidUseAapt2>

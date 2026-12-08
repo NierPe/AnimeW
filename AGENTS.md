@@ -50,6 +50,11 @@ Aplicación de streaming tipo plataforma para **Windows** y **Android**.
 - `MediaExtractor` + `MediaMuxer` para remux TS → MP4 sin ffmpeg.
 - Mismo `wwwroot` empaquetado como asset.
 
+### Versión única
+`Directory.Build.props` define `<Version>2.6.0</Version>` para **Windows, Android y tests**.
+Android usa `$(Version)` en `ApplicationDisplayVersion`; el release por tag sobreescribe `Version` con el tag.
+`AutoUpdateService.CurrentVersion` se lee del `AssemblyInformationalVersion`, no está hardcodeada.
+
 ### Código compartido
 `Models/`, `Services/` y `Server/` se enlazan por `Compile Include` en ambos proyectos.
 `AnimeW.Tests` compila ese código compartido con `DefineConstants=ANDROID`, por lo que sirve para validar rutas Android sin compilar el APK.
@@ -133,6 +138,19 @@ Resultados esperados de referencia:
 Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads` para no ensuciar la carpeta real del usuario. No quitar ese override.
 
 **Nunca ejecutar el programa sin flag**: intenta catalogar JkAnime en vivo y termina fallando por 403 en la línea ~265.
+
+### GitHub Actions
+
+- `.github/workflows/ci.yml`: build Windows + build Android + los tres tests dirigidos en cada push a `main`/PR. **No usa `actions/upload-artifact`**.
+- `.github/workflows/release.yml`: se dispara con tags `v*` (ej. `v1.8`, `v1.9.2`). Compila Windows y Android con la **misma versión del tag**, corre los tests y publica directo al GitHub Release (sin artifacts intermedios).
+- Assets esperados del release:
+  - `AnimeW.vX.Y.win-x64.zip` → actualización portable de Windows (prioridad del updater).
+  - `AnimeW-Setup.vX.Y.exe` → instalador Inno Setup.
+  - `AnimeW.vX.Y.apk` → actualización Android (el nombre debe contener la versión).
+- Los nombres son contrato con `AutoUpdateService`: no renombrar sin ajustar el updater.
+- El instalador usa `installer.iss` con rutas relativas y recibe `/DMyAppVersion=<tag>` desde el workflow.
+- Antes de crear un tag nuevo: subir `main`, verificar que CI pasó y crear el tag (`git tag vX.Y && git push origin vX.Y`). Un tag ya existente no vuelve a disparar el workflow.
+- Por pedido explícito del usuario, **no subir artifacts a GitHub Actions**: todo va directo al Release para no consumir el storage gratuito.
 
 ---
 
@@ -249,9 +267,8 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 1. **Stubs de subtítulos y reproductor externo** en `TorrentStreamService.cs` (~líneas 782-787): no implementados.
 2. **`BroadcastState` por cliente** puede acumular tareas si un cliente WebSocket es lento; revisar cancelación/backpressure.
 3. **Sin manejador global de excepciones** en `App.xaml.cs` para Windows (Android sí tiene).
-4. **Instalador desactualizado**:
-   - `installer.iss` usa rutas absolutas de desarrollo `d:\NierDEV\AnimeW\...`.
-   - Versiones desalineadas: csproj `2.6.0`, `AutoUpdateService.CurrentVersion` `2.6` (Win) / `1.8` (Android), instalador `2.6`.
+4. **Instalador**:
+   - `installer.iss` ya usa rutas relativas y recibe la versión por `/DMyAppVersion=...`.
    - Credenciales del keystore Android hardcodeadas en `AnimeW.Android/AnimeW.Android.csproj` (mover a variables de entorno/CI).
 5. **Descarga multi-hilo con Range** asume que el servidor soporta `Range`; si no, cae a descarga simple (verificar).
 6. **HLS en vivo** no se cachea; se sirve por proxy.
@@ -279,3 +296,4 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 - “Que bufferice todo lo que la conexión permita; si se puede cachear el capítulo completo, mejor.”
 - “Calidad HLS siempre auto-best.”
 - “No rompas el mando Android.”
+- “Windows y Android van siempre con el mismo número de versión.”

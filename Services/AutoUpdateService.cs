@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AnimeW.Models;
@@ -10,11 +11,12 @@ namespace AnimeW.Services;
 
 public sealed partial class AutoUpdateService
 {
-#if ANDROID
-    public const string CurrentVersion = "1.8";
-#else
-    public const string CurrentVersion = "2.6";
-#endif
+    /// <summary>
+    /// Versión de la build actual. Se toma del assembly para que el release por
+    /// tag (Version/ApplicationDisplayVersion) coincida con lo que ve el updater.
+    /// </summary>
+    public static readonly string CurrentVersion = ResolveCurrentVersion();
+
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
     private readonly SourceStoreService _store;
@@ -388,6 +390,38 @@ public sealed partial class AutoUpdateService
             _downloadProgress = _downloadProgress with { Downloading = false, Stage = "error", SpeedBytesPerSecond = 0, Error = ex.Message };
             throw;
         }
+    }
+
+    private static string ResolveCurrentVersion()
+    {
+        try
+        {
+            var assembly = typeof(AutoUpdateService).Assembly;
+            var informational = assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+                .InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(informational))
+            {
+                var clean = informational.Split('+')[0].Trim();
+                if (!string.IsNullOrWhiteSpace(clean))
+                {
+                    return clean;
+                }
+            }
+
+            var version = assembly.GetName().Version;
+            if (version is not null)
+            {
+                return version.Revision > 0
+                    ? $"{version.Major}.{version.Minor}.{version.Build}.{version.Revision}"
+                    : $"{version.Major}.{version.Minor}.{version.Build}";
+            }
+        }
+        catch
+        {
+        }
+
+        return "2.6";
     }
 
     private static bool TryExtractGitHubRepo(string url, out string owner, out string repo)

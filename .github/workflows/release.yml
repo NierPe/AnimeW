@@ -1,0 +1,193 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+          cache: true
+          cache-dependency-path: |
+            AnimeW.csproj
+            AnimeW.Tests/AnimeW.Tests.csproj
+            AnimeW.Android/AnimeW.Android.csproj
+
+      - name: Resolve version from tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(?<ver>\d+\.\d+(?:\.\d+)?)$') {
+            throw "Tag inválido: '$tag'. Usá el formato v1.8 o v1.8.2."
+          }
+
+          $version = $Matches['ver']
+          $parsed = [version]$version
+          $patch = if ($parsed.Build -lt 0) { 0 } else { $parsed.Build }
+          $versionCode = ($parsed.Major * 10000) + ($parsed.Minor * 100) + $patch
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "version_code=$versionCode" >> $env:GITHUB_OUTPUT
+          Write-Host "Versión: $version (versionCode Android: $versionCode)"
+
+      - name: Restore
+        shell: pwsh
+        run: |
+          dotnet restore AnimeW.csproj
+          dotnet restore AnimeW.Tests/AnimeW.Tests.csproj
+
+      - name: Build tests
+        shell: pwsh
+        run: dotnet build AnimeW.Tests/AnimeW.Tests.csproj -c Release --no-restore
+
+      - name: HLS engine test
+        shell: pwsh
+        run: dotnet run --project AnimeW.Tests/AnimeW.Tests.csproj -c Release --no-build -- --hls-test
+
+      - name: HLS route test
+        shell: pwsh
+        run: dotnet run --project AnimeW.Tests/AnimeW.Tests.csproj -c Release --no-build -- --hls-route-test
+
+      - name: Download queue test
+        shell: pwsh
+        run: dotnet run --project AnimeW.Tests/AnimeW.Tests.csproj -c Release --no-build -- --downloads-test
+
+      - name: Publish Windows
+        shell: pwsh
+        run: |
+          dotnet publish AnimeW.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=${{ steps.version.outputs.version }} `
+            -p:InformationalVersion=${{ steps.version.outputs.version }} `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o publish-sc
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+
+          $isccCandidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            throw 'No se encontró ISCC.exe de Inno Setup.'
+          }
+
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" installer.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup falló con código $LASTEXITCODE."
+          }
+
+          Move-Item -Force installer\AnimeW-Setup.exe "AnimeW-Setup.v${{ steps.version.outputs.version }}.exe"
+
+      - name: Package Windows portable
+        shell: pwsh
+        run: |
+          Compress-Archive -Path publish-sc\* `
+            -DestinationPath "AnimeW.v${{ steps.version.outputs.version }}.win-x64.zip" `
+            -CompressionLevel Optimal
+
+      - name: Install Android workload
+        shell: pwsh
+        run: dotnet workload install android
+
+      - name: Publish Android
+        shell: pwsh
+        run: |
+          dotnet publish AnimeW.Android/AnimeW.Android.csproj `
+            -c Release `
+            -f net10.0-android `
+            -r android-arm64 `
+            -p:Version=${{ steps.version.outputs.version }} `
+            -p:ApplicationDisplayVersion=${{ steps.version.outputs.version }} `
+            -p:ApplicationVersion=${{ steps.version.outputs.version_code }} `
+            -p:InformationalVersion=${{ steps.version.outputs.version }} `
+            -p:DebugType=None `
+            -p:DebugSymbols=false
+
+      - name: Collect APK
+        shell: pwsh
+        run: |
+          $base = 'AnimeW.Android/bin/Release/net10.0-android'
+          $apk = Get-ChildItem $base -Recurse -Filter '*-Signed.apk' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+
+          if (-not $apk) {
+            $apk = Get-ChildItem $base -Recurse -Filter '*.apk' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending |
+              Select-Object -First 1
+          }
+
+          if (-not $apk) {
+            throw 'No se generó ningún APK.'
+          }
+
+          Copy-Item -Force $apk.FullName "AnimeW.v${{ steps.version.outputs.version }}.apk"
+          Write-Host "APK: $($apk.FullName)"
+
+      - name: Verify release files
+        shell: pwsh
+        run: |
+          $files = @(
+            "AnimeW.v${{ steps.version.outputs.version }}.win-x64.zip",
+            "AnimeW-Setup.v${{ steps.version.outputs.version }}.exe",
+            "AnimeW.v${{ steps.version.outputs.version }}.apk"
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) {
+              throw "Falta el archivo de release: $file"
+            }
+            $size = [Math]::Round((Get-Item $file).Length / 1MB, 2)
+            Write-Host "$file ($size MB)"
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: AnimeW ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          make_latest: true
+          files: |
+            AnimeW.v${{ steps.version.outputs.version }}.win-x64.zip
+            AnimeW-Setup.v${{ steps.version.outputs.version }}.exe
+            AnimeW.v${{ steps.version.outputs.version }}.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

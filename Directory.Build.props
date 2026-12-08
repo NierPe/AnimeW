@@ -1,0 +1,6 @@
+<Project>
+  <!-- Versión única de AnimeW para Windows, Android y tests. -->
+  <PropertyGroup>
+    <Version>2.6.0</Version>
+  </PropertyGroup>
+</Project>
