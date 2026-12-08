@@ -4,6 +4,14 @@ using AnimeW.Models;
 using AnimeW.Server;
 using AnimeW.Services;
 
+// Los tests no deben escribir en la carpeta Descargas real del usuario.
+if (!args.Contains("--serve"))
+{
+    Environment.SetEnvironmentVariable(
+        "ANIMEW_DOWNLOADS_DIR",
+        Path.Combine(Path.GetTempPath(), "animew-tests-downloads"));
+}
+
 if (args.Contains("--downloads-test"))
 {
     return await RunDownloadQueueTestsAsync();

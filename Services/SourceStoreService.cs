@@ -14,24 +14,105 @@ public sealed class SourceStoreService
     };
 
     private readonly SemaphoreSlim _lock = new(1, 1);
-    private readonly string _defaultDownloadsDir;
+    private string _defaultDownloadsDir;
     public string DataDirectory { get; }
     public string CacheDirectory { get; }
     public string DownloadsDirectory { get; private set; }
     private readonly string _configPath;
+
+    /// <summary>
+    /// Hook de plataforma para elegir la carpeta pública de descargas.
+    /// Android lo conecta a Download/AnimeW (o al almacenamiento propio si no
+    /// tiene permiso de "Todos los archivos").
+    /// </summary>
+    public static Func<string?>? PlatformDownloadsDirectoryProvider { get; set; }
 
     public SourceStoreService()
     {
         var baseDir = ResolveWritableDataRoot();
         DataDirectory = baseDir;
         CacheDirectory = Path.Combine(baseDir, "cache");
-        _defaultDownloadsDir = Path.Combine(baseDir, "downloads");
+        _defaultDownloadsDir = ResolveDefaultDownloadsDirectory(baseDir);
         DownloadsDirectory = _defaultDownloadsDir;
         _configPath = Path.Combine(baseDir, "config.json");
 
         Directory.CreateDirectory(DataDirectory);
         Directory.CreateDirectory(CacheDirectory);
         Directory.CreateDirectory(DownloadsDirectory);
+    }
+
+    private static string ResolveDefaultDownloadsDirectory(string dataRoot)
+    {
+        // Override para tests / portables.
+        var overrideDir = Environment.GetEnvironmentVariable("ANIMEW_DOWNLOADS_DIR");
+        if (!string.IsNullOrWhiteSpace(overrideDir))
+        {
+            return overrideDir;
+        }
+
+        var platform = PlatformDownloadsDirectoryProvider?.Invoke();
+        if (!string.IsNullOrWhiteSpace(platform))
+        {
+            return platform;
+        }
+
+        return Path.Combine(ResolveUserDownloadsRoot() ?? Path.Combine(dataRoot, "downloads"), "AnimeW");
+    }
+
+    private static string? ResolveUserDownloadsRoot()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                // Respeta la carpeta Descargas real (puede estar redirigida o en otro idioma).
+                var raw = Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+                    "{374DE290-123F-4565-9164-39C4925E467B}",
+                    null) as string;
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    var expanded = Environment.ExpandEnvironmentVariables(raw);
+                    if (!string.IsNullOrWhiteSpace(expanded))
+                    {
+                        return expanded;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return string.IsNullOrWhiteSpace(home) ? null : Path.Combine(home, "Downloads");
+    }
+
+    /// <summary>
+    /// Recalcula la carpeta por defecto (por ejemplo cuando Android concede el
+    /// permiso de almacenamiento público). No toca una carpeta personalizada.
+    /// </summary>
+    public async Task RefreshDefaultDownloadsDirectoryAsync()
+    {
+        var resolved = ResolveDefaultDownloadsDirectory(DataDirectory);
+        if (string.Equals(resolved, _defaultDownloadsDir, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _defaultDownloadsDir = resolved;
+        var config = await GetConfigAsync();
+        if (string.IsNullOrWhiteSpace(config.CustomDownloadsDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(_defaultDownloadsDir);
+                DownloadsDirectory = _defaultDownloadsDir;
+            }
+            catch
+            {
+            }
+        }
     }
 
     private static string ResolveWritableDataRoot()

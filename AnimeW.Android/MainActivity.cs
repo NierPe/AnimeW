@@ -42,6 +42,7 @@ public class MainActivity : Activity
     private WebView? _webView;
     private FrameLayout? _rootLayout;
     private PcRemoteController? _remoteController;
+    private bool _storagePermissionPromptShown;
 
     // Escenario nativo del Reproductor + Pantalla de Carga Cinematográfica
     private FrameLayout? _playerOverlay;
@@ -125,6 +126,7 @@ public class MainActivity : Activity
 
         try
         {
+            SourceStoreService.PlatformDownloadsDirectoryProvider = ResolveAndroidDownloadsDirectory;
             TsMp4Remuxer.Register();
 
             _uiHandler = new Handler(Looper.MainLooper!);
@@ -186,12 +188,124 @@ public class MainActivity : Activity
             RunOnUiThread(() =>
             {
                 _webView?.LoadUrl(srv.BaseUrl);
+                EnsurePublicDownloadsAccess();
             });
         }
         catch (Exception ex)
         {
             ShowFatalError(ex);
         }
+    }
+
+    protected override void OnResume()
+    {
+        base.OnResume();
+        RefreshDownloadsDirectoryIfNeeded();
+    }
+
+    private static bool HasPublicDownloadsAccess()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            return Android.OS.Environment.IsExternalStorageManager;
+        }
+
+        // API 29 usa requestLegacyExternalStorage en el manifest.
+        return true;
+    }
+
+    private static string? ResolveAndroidDownloadsDirectory()
+    {
+        if (!HasPublicDownloadsAccess())
+        {
+            return null;
+        }
+
+        try
+        {
+#pragma warning disable CA1422
+            var publicDownloads = Android.OS.Environment.GetExternalStoragePublicDirectory(
+                Android.OS.Environment.DirectoryDownloads)?.AbsolutePath;
+#pragma warning restore CA1422
+            if (string.IsNullOrWhiteSpace(publicDownloads))
+            {
+                return null;
+            }
+
+            var target = Path.Combine(publicDownloads, "AnimeW");
+            Directory.CreateDirectory(target);
+            return target;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void EnsurePublicDownloadsAccess()
+    {
+        if (HasPublicDownloadsAccess() || _storagePermissionPromptShown || IsFinishing)
+        {
+            return;
+        }
+
+        _storagePermissionPromptShown = true;
+        try
+        {
+            using var dialog = new AlertDialog.Builder(this)
+                .SetTitle("Carpeta de descargas")
+                .SetMessage("Para guardar los capítulos en la carpeta Descargas del dispositivo, AnimeW necesita acceso a todos los archivos. Sin este permiso se guardarán dentro del almacenamiento privado de la app.")
+                .SetPositiveButton("Conceder", (_, _) => OpenAllFilesAccessSettings())
+                .SetNegativeButton("Ahora no", (_, _) => { })
+                .Create();
+            dialog.Show();
+        }
+        catch
+        {
+        }
+    }
+
+    private void OpenAllFilesAccessSettings()
+    {
+        try
+        {
+            var intent = new Intent(
+                Android.Provider.Settings.ActionManageAppAllFilesAccessPermission,
+                AndroidUri.Parse("package:" + PackageName));
+            StartActivity(intent);
+        }
+        catch
+        {
+            try
+            {
+                StartActivity(new Intent(Android.Provider.Settings.ActionManageAllFilesAccessPermission));
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void RefreshDownloadsDirectoryIfNeeded()
+    {
+        var store = _server?.Store;
+        var target = ResolveAndroidDownloadsDirectory();
+        if (store is null || target is null ||
+            string.Equals(store.DownloadsDirectory, target, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await store.RefreshDefaultDownloadsDirectoryAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        });
     }
 
     private void ConfigureSystemBarsAndInsets(View rootView)
