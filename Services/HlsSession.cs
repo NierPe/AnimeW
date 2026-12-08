@@ -19,6 +19,12 @@ namespace AnimeW.Services;
 /// </summary>
 public sealed class HlsSession : IAsyncDisposable
 {
+    /// <summary>
+    /// Hook opcional para remuxear TS → MP4 sin binarios externos (Android usa
+    /// MediaExtractor/MediaMuxer). Recibe (entradaTs, salidaMp4, ct).
+    /// </summary>
+    public static Func<string, string, CancellationToken, Task<bool>>? PlatformRemuxHook { get; set; }
+
     private const string UserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -333,9 +339,25 @@ public sealed class HlsSession : IAsyncDisposable
 
         if (audios.Count == 0)
         {
-            var ext = video.IsFmp4 ? ".mp4" : ".ts";
-            var dest = Path.Combine(downloadsDir, safeName + ext);
-            await ConcatRenditionAsync(video, dest, ct).ConfigureAwait(false);
+            if (video.IsFmp4)
+            {
+                var fmp4Dest = Path.Combine(downloadsDir, safeName + ".mp4");
+                await ConcatRenditionAsync(video, fmp4Dest, ct).ConfigureAwait(false);
+                return fmp4Dest;
+            }
+
+            // El TS intermedio vive en la caché: Descargas solo ve el archivo final.
+            var tsPath = Path.Combine(CacheDir, safeName + ".ts");
+            await ConcatRenditionAsync(video, tsPath, ct).ConfigureAwait(false);
+
+            var mp4 = await TryConvertTsToMp4Async(tsPath, safeName, downloadsDir, ct).ConfigureAwait(false);
+            if (mp4 is not null)
+            {
+                return mp4;
+            }
+
+            var dest = Path.Combine(downloadsDir, safeName + ".ts");
+            MoveFileSafe(tsPath, dest);
             return dest;
         }
 
@@ -1243,6 +1265,20 @@ public sealed class HlsSession : IAsyncDisposable
         }
     }
 
+    private static void MoveFileSafe(string source, string destination)
+    {
+        try
+        {
+            File.Move(source, destination, overwrite: true);
+        }
+        catch (IOException)
+        {
+            // Volúmenes distintos: copiar y borrar el origen.
+            File.Copy(source, destination, overwrite: true);
+            try { File.Delete(source); } catch { }
+        }
+    }
+
     private static async Task CopyFileAsync(string path, Stream destination, CancellationToken ct)
     {
         await using var source = new FileStream(
@@ -1255,16 +1291,73 @@ public sealed class HlsSession : IAsyncDisposable
         await source.CopyToAsync(destination, 1 << 20, ct).ConfigureAwait(false);
     }
 
+    private static async Task<string?> TryConvertTsToMp4Async(
+        string tsPath,
+        string safeName,
+        string downloadsDir,
+        CancellationToken ct)
+    {
+        var mp4Path = Path.Combine(downloadsDir, safeName + ".mp4");
+
+        // 1. Remux nativo de la plataforma (Android: MediaExtractor + MediaMuxer).
+        var hook = PlatformRemuxHook;
+        if (hook is not null)
+        {
+            try
+            {
+                if (await hook(tsPath, mp4Path, ct).ConfigureAwait(false) &&
+                    File.Exists(mp4Path) &&
+                    new FileInfo(mp4Path).Length > 0)
+                {
+                    try { File.Delete(tsPath); } catch { }
+                    return mp4Path;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+            }
+        }
+
+        // 2. ffmpeg en Windows (remux sin recodificar).
+        var ffmpeg = ToolLocatorService.FfmpegPath;
+        if (!string.IsNullOrWhiteSpace(ffmpeg) && File.Exists(ffmpeg))
+        {
+            try
+            {
+                if (await TryFfmpegRemuxAsync(ffmpeg, tsPath, mp4Path, ct).ConfigureAwait(false))
+                {
+                    try { File.Delete(tsPath); } catch { }
+                    return mp4Path;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
     private static async Task<bool> TryFfmpegRemuxAsync(
         string ffmpeg,
-        string playlistPath,
+        string inputPath,
         string destinationPath,
         CancellationToken ct)
     {
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var tmp = destinationPath + ".part.mp4";
-            var args = $"-y -hide_banner -loglevel error -allowed_extensions ALL -i \"{playlistPath}\" -c copy";
+            var isPlaylist = inputPath.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+            var inputOptions = isPlaylist ? "-allowed_extensions ALL " : string.Empty;
+            var args = $"-y -hide_banner -loglevel error {inputOptions}-i \"{inputPath}\" -c copy";
             if (attempt == 1)
             {
                 args += " -bsf:a aac_adtstoasc";

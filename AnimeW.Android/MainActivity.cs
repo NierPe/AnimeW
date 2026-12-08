@@ -125,6 +125,8 @@ public class MainActivity : Activity
 
         try
         {
+            TsMp4Remuxer.Register();
+
             _uiHandler = new Handler(Looper.MainLooper!);
 
             _rootLayout = new FrameLayout(this)

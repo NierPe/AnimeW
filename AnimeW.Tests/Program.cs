@@ -532,6 +532,12 @@ static async Task<int> RunHlsTestAsync(string? url)
         var exists = dest is not null && (File.Exists(dest) || Directory.Exists(dest));
         var size = dest is not null && File.Exists(dest) ? new FileInfo(dest).Length : 0;
         Check(exists && size > 0, $"Archivo final generado: {dest} ({size / (1024.0 * 1024.0):0.00} MB)");
+
+        if (ToolLocatorService.HasFfmpeg)
+        {
+            Check(dest?.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) == true,
+                "Con ffmpeg disponible el capítulo queda en .mp4");
+        }
     }
     catch (Exception ex)
     {
