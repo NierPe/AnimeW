@@ -69,9 +69,32 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             AllowAutoRedirect = true,
             ConnectTimeout = TimeSpan.FromSeconds(10),
             MaxConnectionsPerServer = 32,
-            SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+            // Validar en el momento de conectar: cubre redirecciones y DNS rebinding.
+            ConnectCallback = async (connectCtx, ct) =>
             {
-                RemoteCertificateValidationCallback = (_, _, _, _) => true
+                var addresses = await Dns.GetHostAddressesAsync(connectCtx.DnsEndPoint.Host, ct);
+                var allowed = addresses.Where(a => !IsPrivateOrReservedAddress(a)).ToArray();
+                if (allowed.Length == 0)
+                {
+                    throw new HttpRequestException("El host del stream apunta a una red privada o reservada.");
+                }
+
+                var socket = new System.Net.Sockets.Socket(
+                    System.Net.Sockets.SocketType.Stream,
+                    System.Net.Sockets.ProtocolType.Tcp)
+                {
+                    NoDelay = true
+                };
+                try
+                {
+                    await socket.ConnectAsync(allowed, connectCtx.DnsEndPoint.Port, ct);
+                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
             }
         };
         _streamProxyHttp = new HttpClient(streamProxyHandler)
@@ -120,12 +143,53 @@ public sealed partial class LocalApiServer : IAsyncDisposable
 
         app.Use(async (ctx, next) =>
         {
+            var isLocal = IsLoopbackRequest(ctx);
+            var path = ctx.Request.Path.Value ?? string.Empty;
+            var origin = ctx.Request.Headers.Origin.FirstOrDefault();
+            var hasOrigin = !string.IsNullOrWhiteSpace(origin);
+            var originIsLocal = !hasOrigin || IsLoopbackOrigin(origin!);
+
+            // Bloquear peticiones mutantes disparadas desde webs abiertas en el navegador.
+            if (!originIsLocal &&
+                !ctx.WebSockets.IsWebSocketRequest &&
+                !HttpMethods.IsGet(ctx.Request.Method) &&
+                !HttpMethods.IsHead(ctx.Request.Method) &&
+                !HttpMethods.IsOptions(ctx.Request.Method))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await ctx.Response.WriteAsJsonAsync(new { error = "Origen no autorizado." });
+                return;
+            }
+
+            // El servidor escucha en toda la LAN para el mando Android.
+            // Todo lo que no sea el propio mando queda restringido al equipo local.
+            if (!isLocal && path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+            {
+                var remoteAllowed =
+                    path.Equals("/api/remote/ping", StringComparison.OrdinalIgnoreCase) ||
+                    path.Equals("/api/remote/info", StringComparison.OrdinalIgnoreCase) ||
+                    path.Equals("/api/remote/search", StringComparison.OrdinalIgnoreCase) ||
+                    path.Equals("/api/remote/play", StringComparison.OrdinalIgnoreCase) ||
+                    // El mando Android carga portadas y póster a través de este proxy (solo lectura, con bloqueo SSRF).
+                    path.Equals("/api/proxy-image", StringComparison.OrdinalIgnoreCase);
+                if (!remoteAllowed)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await ctx.Response.WriteAsJsonAsync(new { error = "Endpoint disponible solo desde el equipo local." });
+                    return;
+                }
+            }
+
             if (!ctx.WebSockets.IsWebSocketRequest)
             {
-                ctx.Response.Headers.AccessControlAllowOrigin = "*";
-                ctx.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
-                ctx.Response.Headers.AccessControlAllowHeaders = "Range, Content-Type, Authorization";
-                ctx.Response.Headers.AccessControlExposeHeaders = "Content-Length, Content-Range, Accept-Ranges";
+                if (hasOrigin && originIsLocal)
+                {
+                    ctx.Response.Headers.AccessControlAllowOrigin = origin;
+                    ctx.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
+                    ctx.Response.Headers.AccessControlAllowHeaders = "Range, Content-Type, Authorization";
+                    ctx.Response.Headers.AccessControlExposeHeaders = "Content-Length, Content-Range, Accept-Ranges";
+                    ctx.Response.Headers["Vary"] = "Origin";
+                }
                 if (HttpMethods.IsOptions(ctx.Request.Method))
                 {
                     ctx.Response.StatusCode = StatusCodes.Status204NoContent;
@@ -155,6 +219,33 @@ public sealed partial class LocalApiServer : IAsyncDisposable
 
         // Precalentar motor DHT y sockets P2P en segundo plano desde el arranque
         Streamer.WarmUpEngineInBackground();
+    }
+
+    private static bool IsLoopbackRequest(HttpContext ctx)
+    {
+        var ip = ctx.Connection.RemoteIpAddress;
+        if (ip is null)
+        {
+            return true;
+        }
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+        return IPAddress.IsLoopback(ip);
+    }
+
+    private static bool IsLoopbackOrigin(string origin)
+    {
+        if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+        if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return IPAddress.TryParse(uri.Host, out var ip) && IPAddress.IsLoopback(ip);
     }
 
     private void MapApiRoutes(WebApplication app)
@@ -353,15 +444,25 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         });
 
         // Mando a distancia desde móvil (AnimeW.Android)
-        app.MapGet("/api/remote/info", () => Results.Json(new
+        app.MapGet("/api/remote/info", (HttpContext ctx) =>
         {
-            supported = true,
-            machineName = Environment.MachineName,
-            port = Port,
-            pin = RemoteControl.Pin,
-            ips = RemoteControlHub.GetLocalIPv4Addresses(),
-            connectedCount = RemoteControl.ConnectedCount
-        }));
+            // A clientes de la LAN solo se les confirma que el mando existe.
+            // El PIN, nombre de equipo e IPs se reservan a la UI local.
+            if (!IsLoopbackRequest(ctx))
+            {
+                return Results.Json(new { supported = true, requiresPin = true });
+            }
+
+            return Results.Json(new
+            {
+                supported = true,
+                machineName = Environment.MachineName,
+                port = Port,
+                pin = RemoteControl.Pin,
+                ips = RemoteControlHub.GetLocalIPv4Addresses(),
+                connectedCount = RemoteControl.ConnectedCount
+            });
+        });
 
         app.MapPost("/api/remote/regenerate-pin", () => Results.Json(new
         {
@@ -471,7 +572,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         app.MapPost("/api/config/engine", async (UpdateEngineSettingsRequest req) =>
         {
             var cfg = await Store.UpdateEngineSettingsAsync(req.TorrentProfile, req.MaxCacheSizeGb);
-            Store.EnforceCacheQuotaInBackground();
+            Store.EnforceCacheQuotaInBackground(Streamer.ActiveSessionId);
             return Results.Json(cfg);
         });
 
@@ -1025,7 +1126,6 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             {
                 var vtt = await Streamer.ReadSubtitleAsWebVttAsync(fileIndex, ctx.RequestAborted);
                 ctx.Response.ContentType = "text/vtt; charset=utf-8";
-                ctx.Response.Headers.AccessControlAllowOrigin = "*";
                 await ctx.Response.WriteAsync(vtt, ctx.RequestAborted);
             }
             catch (Exception ex)
@@ -1101,8 +1201,6 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 return;
             }
 
-            ctx.Response.Headers.AccessControlAllowOrigin = "*";
-
             if (File.Exists(targetUrl))
             {
                 var ext = Path.GetExtension(targetUrl).ToLowerInvariant();
@@ -1150,7 +1248,6 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 var totalLength = meta.Length;
                 ctx.Response.ContentType = meta.MimeType;
                 ctx.Response.Headers.AcceptRanges = "bytes";
-                ctx.Response.Headers.AccessControlAllowOrigin = "*";
                 ctx.Response.Headers.CacheControl = "no-cache";
 
                 long start = 0;
@@ -1312,6 +1409,10 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var imgUri))
             return null;
 
+        // Evitar SSRF: la URL viene de feeds scrapeados, no puede apuntar a la red interna.
+        if (!await IsSafePublicHttpUriAsync(imgUri, ct))
+            return null;
+
         var key = imgUri.ToString();
         if (_imageMemCache.TryGetValue(key, out var memHit))
             return memHit;
@@ -1409,10 +1510,81 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         return deployed;
     }
 
+    private static async Task<bool> IsSafePublicHttpUriAsync(Uri uri, CancellationToken ct)
+    {
+        if (!uri.IsAbsoluteUri)
+        {
+            return false;
+        }
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (uri.IsLoopback)
+        {
+            return false;
+        }
+        if (IPAddress.TryParse(uri.DnsSafeHost, out var literal))
+        {
+            return !IsPrivateOrReservedAddress(literal);
+        }
+
+        try
+        {
+            var addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, ct);
+            return addresses.Length > 0 && addresses.All(a => !IsPrivateOrReservedAddress(a));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsPrivateOrReservedAddress(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+        if (IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            if (b[0] == 0 || b[0] == 10 || b[0] == 127) return true;
+            if (b[0] == 169 && b[1] == 254) return true;
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+            if (b[0] == 192 && b[1] == 168) return true;
+            if (b[0] >= 224) return true;
+            return false;
+        }
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast) return true;
+            var b = address.GetAddressBytes();
+            if ((b[0] & 0xFE) == 0xFC) return true; // fc00::/7
+            if (address.Equals(IPAddress.IPv6Any)) return true;
+        }
+
+        return false;
+    }
+
 #if !ANDROID
     private async Task ProxyStreamWithHlsRewriteAsync(string targetUrl, string? referer, HttpContext ctx)
     {
-        ctx.Response.Headers.AccessControlAllowOrigin = "*";
+        if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var targetUri) ||
+            !await IsSafePublicHttpUriAsync(targetUri, ctx.RequestAborted))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await ctx.Response.WriteAsync("URL de stream no permitida.", ctx.RequestAborted);
+            return;
+        }
+
         var method = HttpMethods.IsHead(ctx.Request.Method) ? HttpMethod.Head : HttpMethod.Get;
         using var reqMsg = new HttpRequestMessage(method, targetUrl);
         reqMsg.Headers.UserAgent.ParseAdd(

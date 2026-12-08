@@ -604,6 +604,30 @@ public sealed class SourceStoreService
         }
         catch
         {
+            // El config principal está corrupto o truncado: intentar el backup antes de resetear todo.
+            var backupPath = _configPath + ".bak";
+            if (File.Exists(backupPath))
+            {
+                try
+                {
+                    await using var backupFs = File.OpenRead(backupPath);
+                    var backupCfg = await JsonSerializer.DeserializeAsync<AppConfig>(backupFs, JsonOptions);
+                    if (backupCfg is not null)
+                    {
+                        backupCfg.SavedSources ??= [];
+                        backupCfg.ContinueWatching ??= [];
+                        backupCfg.CompletedEpisodes ??= [];
+                        backupCfg.Library ??= [];
+                        backupCfg.SeriesTrackPreferences ??= [];
+                        ApplyEffectiveDownloadsDir(backupCfg);
+                        return backupCfg;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
             return CreateDefaultConfig();
         }
     }
@@ -784,13 +808,7 @@ public sealed class SourceStoreService
                 }
 
                 var baseName = Path.GetFileNameWithoutExtension(fileName);
-                var isWatched = completedKeys.Any(k =>
-                {
-                    var parts = k.Split('|', 2);
-                    if (parts.Length < 2) return false;
-                    return baseName.Contains(parts[0], StringComparison.OrdinalIgnoreCase) &&
-                           baseName.Contains(parts[1], StringComparison.OrdinalIgnoreCase);
-                });
+                var isWatched = completedKeys.Any(k => FileMatchesWatchedKey(baseName, k));
 
                 if (isWatched)
                 {
@@ -811,6 +829,123 @@ public sealed class SourceStoreService
         {
             _lock.Release();
         }
+    }
+
+    private static bool FileMatchesWatchedKey(string baseName, string key)
+    {
+        var sep = key.IndexOf("::", StringComparison.Ordinal);
+        if (sep <= 0 || sep + 2 >= key.Length)
+        {
+            return false;
+        }
+
+        var animePart = key[..sep];
+        var episodePart = key[(sep + 2)..];
+        var normalizedName = NormalizeMatchText(baseName);
+        if (normalizedName.Length == 0)
+        {
+            return false;
+        }
+
+        var animeTokens = NormalizeMatchText(animePart)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => t.Length >= 3)
+            .Distinct()
+            .ToList();
+        if (animeTokens.Count > 0)
+        {
+            var hits = animeTokens.Count(t => normalizedName.Contains(t, StringComparison.Ordinal));
+            if (hits * 2 < animeTokens.Count)
+            {
+                return false;
+            }
+        }
+
+        var episodeNumber = ExtractFirstNumber(episodePart);
+        if (episodeNumber.HasValue)
+        {
+            return ContainsStandaloneNumber(baseName, episodeNumber.Value.ToString())
+                || ContainsStandaloneNumber(baseName, episodeNumber.Value.ToString("00"))
+                || ContainsStandaloneNumber(baseName, episodeNumber.Value.ToString("000"));
+        }
+
+        var episodeTokens = NormalizeMatchText(episodePart)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(t => t.Length >= 3)
+            .Distinct()
+            .ToList();
+        return episodeTokens.Count > 0 && episodeTokens.All(t => normalizedName.Contains(t, StringComparison.Ordinal));
+    }
+
+    private static string NormalizeMatchText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        var sb = new System.Text.StringBuilder(value.Length);
+        var lastWasSpace = true;
+        foreach (var ch in value)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                lastWasSpace = false;
+            }
+            else if (!lastWasSpace)
+            {
+                sb.Append(' ');
+                lastWasSpace = true;
+            }
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static int? ExtractFirstNumber(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        var digits = new System.Text.StringBuilder();
+        foreach (var ch in value)
+        {
+            if (char.IsDigit(ch))
+            {
+                digits.Append(ch);
+            }
+            else if (digits.Length > 0)
+            {
+                break;
+            }
+        }
+
+        return digits.Length > 0 && int.TryParse(digits.ToString(), out var number) ? number : null;
+    }
+
+    private static bool ContainsStandaloneNumber(string text, string number)
+    {
+        var index = 0;
+        while (index < text.Length)
+        {
+            index = text.IndexOf(number, index, StringComparison.Ordinal);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            var beforeOk = index == 0 || !char.IsDigit(text[index - 1]);
+            var afterIndex = index + number.Length;
+            var afterOk = afterIndex >= text.Length || !char.IsDigit(text[afterIndex]);
+            if (beforeOk && afterOk)
+            {
+                return true;
+            }
+            index += number.Length;
+        }
+        return false;
     }
 
     public async Task<AppConfig> UpdatePlayerEnhancementsAsync(UpdatePlayerEnhancementsRequest req)
@@ -855,8 +990,46 @@ public sealed class SourceStoreService
 
     private async Task SaveInternalAsync(AppConfig config)
     {
-        await using var fs = File.Create(_configPath);
-        await JsonSerializer.SerializeAsync(fs, config, JsonOptions);
+        var dir = Path.GetDirectoryName(_configPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tempPath = _configPath + ".tmp";
+        var backupPath = _configPath + ".bak";
+
+        // Escribir primero a un temporal: si el proceso muere a mitad de serialización,
+        // el config.json anterior queda intacto.
+        await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+        {
+            await JsonSerializer.SerializeAsync(fs, config, JsonOptions);
+            await fs.FlushAsync();
+            fs.Flush(flushToDisk: true);
+        }
+
+        if (File.Exists(_configPath))
+        {
+            try
+            {
+                File.Replace(tempPath, _configPath, backupPath, ignoreMetadataErrors: true);
+                return;
+            }
+            catch
+            {
+                // File.Replace no está disponible en todos los filesystems (p. ej. algunos montajes Android).
+            }
+
+            try
+            {
+                File.Copy(_configPath, backupPath, overwrite: true);
+            }
+            catch
+            {
+            }
+        }
+
+        File.Move(tempPath, _configPath, overwrite: true);
     }
 
     private static string InferSourceName(string url)

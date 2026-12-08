@@ -49,11 +49,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
         AllowAutoRedirect = true,
         ConnectTimeout = TimeSpan.FromSeconds(12),
         MaxConnectionsPerServer = 32,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        SslOptions = new System.Net.Security.SslClientAuthenticationOptions
-        {
-            RemoteCertificateValidationCallback = (_, _, _, _) => true
-        }
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
     })
     {
         Timeout = Timeout.InfiniteTimeSpan
@@ -78,6 +74,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private int _activeFileIndex = -1;
     private string _sessionId = string.Empty;
     private string _sessionTitle = string.Empty;
+
+    /// <summary>Sesión de streaming activa (id de carpeta en cache/streams), o null si está inactiva.</summary>
+    public string? ActiveSessionId => string.IsNullOrWhiteSpace(_sessionId) ? null : _sessionId;
     private string? _currentSaveDir;
     private string? _activeFileFullPath;
     private bool _keepAsDownload;
@@ -1449,6 +1448,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
         _currentSaveDir = null;
         _activeFileFullPath = null;
         _keepAsDownload = false;
+        _sessionId = string.Empty;
+        _sessionTitle = string.Empty;
         _isDownloadOnlySession = false;
         _directStreamUrl = null;
         _directStreamReferer = null;

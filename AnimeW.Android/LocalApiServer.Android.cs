@@ -550,7 +550,7 @@ public sealed partial class LocalApiServer
         {
             var body = ParseJson<UpdateEngineSettingsRequest>(req);
             var cfg = await Store.UpdateEngineSettingsAsync(body?.TorrentProfile ?? "ultra-fast", body?.MaxCacheSizeGb ?? 6);
-            Store.EnforceCacheQuotaInBackground();
+            Store.EnforceCacheQuotaInBackground(Streamer.ActiveSessionId);
             await WriteJsonAsync(outStream, cfg, ct: ct);
             return;
         }
