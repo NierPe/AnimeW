@@ -715,7 +715,7 @@ public sealed partial class LocalApiServer
         if (method == "GET" && path == "/api/downloads")
         {
             Directory.CreateDirectory(Store.DownloadsDirectory);
-            var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v" };
+            var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v", ".ts" };
             var files = Directory.EnumerateFiles(Store.DownloadsDirectory)
                 .Select(p => new FileInfo(p))
                 .Where(f => videoExts.Contains(f.Extension) && f.Length > 0)
@@ -857,7 +857,7 @@ public sealed partial class LocalApiServer
 
         if (method == "GET" && path == "/api/tools/status")
         {
-            await WriteJsonAsync(outStream, new { hasAria2 = false, hasFfmpeg = false }, ct: ct);
+            await WriteJsonAsync(outStream, new { hasFfmpeg = false }, ct: ct);
             return;
         }
 
@@ -1205,6 +1205,68 @@ public sealed partial class LocalApiServer
             return;
         }
 
+        if ((method == "GET" || method == "HEAD") && path.StartsWith("/api/hls-local/", StringComparison.Ordinal))
+        {
+            var rest = path["/api/hls-local/".Length..];
+            var slash = rest.IndexOf('/');
+            var hlsSessionId = slash >= 0 ? rest[..slash] : rest;
+            var sub = slash >= 0 ? rest[(slash + 1)..] : string.Empty;
+            var hls = Streamer.GetHlsSession(hlsSessionId);
+            if (hls is null)
+            {
+                await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+                return;
+            }
+
+            if (sub.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+            {
+                var playlist = await hls.GetPlaylistAsync(sub, ct);
+                if (playlist is null)
+                {
+                    await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+                    return;
+                }
+
+                var playlistBytes = Encoding.UTF8.GetBytes(playlist);
+                await WriteHttpHeadersAsync(outStream, 200, "application/vnd.apple.mpegurl", playlistBytes.Length, ct: ct);
+                if (method != "HEAD")
+                {
+                    await outStream.WriteAsync(playlistBytes, ct);
+                }
+                return;
+            }
+
+            var hlsParts = sub.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (hlsParts.Length == 3 &&
+                string.Equals(hlsParts[1], "seg", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(hlsParts[2], out var hlsSegmentIndex))
+            {
+                var segmentPath = await hls.EnsureSegmentAsync(hlsParts[0], hlsSegmentIndex, ct);
+                if (segmentPath is null)
+                {
+                    await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+                    return;
+                }
+                await ServeRangeFileAsync(segmentPath, method == "HEAD", req, outStream, ct);
+                return;
+            }
+
+            if (hlsParts.Length == 2 && string.Equals(hlsParts[1], "init", StringComparison.OrdinalIgnoreCase))
+            {
+                var initPath = await hls.EnsureInitAsync(hlsParts[0], ct);
+                if (initPath is null)
+                {
+                    await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+                    return;
+                }
+                await ServeRangeFileAsync(initPath, method == "HEAD", req, outStream, ct);
+                return;
+            }
+
+            await WriteHttpHeadersAsync(outStream, 404, "text/plain", 0, ct: ct);
+            return;
+        }
+
         if ((method == "GET" || method == "HEAD") && path.StartsWith("/api/proxy-stream/", StringComparison.Ordinal))
         {
             var (targetUrl, referer) = Streamer.GetDirectStreamTarget();
@@ -1355,6 +1417,10 @@ public sealed partial class LocalApiServer
             ".webm" => "video/webm",
             ".mkv" => "video/x-matroska",
             ".avi" => "video/x-msvideo",
+            ".ts" => "video/mp2t",
+            ".m4s" => "video/iso.segment",
+            ".aac" => "audio/aac",
+            ".mp3" => "audio/mpeg",
             _ => "application/octet-stream"
         };
 

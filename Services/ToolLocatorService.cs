@@ -4,34 +4,27 @@ namespace AnimeW.Services;
 
 public static class ToolLocatorService
 {
-    private static string? _cachedAria2Path;
     private static string? _cachedFfmpegPath;
     private static string? _cachedFfprobePath;
 
-    public static string? Aria2cPath => _cachedAria2Path ??= FindExecutable("aria2c.exe");
     public static string? FfmpegPath => _cachedFfmpegPath ??= FindExecutable("ffmpeg.exe");
     public static string? FfprobePath => _cachedFfprobePath ??= FindExecutable("ffprobe.exe");
 
-    public static bool HasAria2c => !string.IsNullOrWhiteSpace(Aria2cPath) && File.Exists(Aria2cPath);
     public static bool HasFfmpeg => !string.IsNullOrWhiteSpace(FfmpegPath) && File.Exists(FfmpegPath);
     public static bool HasFfprobe => !string.IsNullOrWhiteSpace(FfprobePath) && File.Exists(FfprobePath);
 
     public static void InvalidateCache()
     {
-        _cachedAria2Path = null;
         _cachedFfmpegPath = null;
         _cachedFfprobePath = null;
     }
 
     public static string? FindExecutable(string exeName)
     {
-        // 1. Carpeta local tools/ en el directorio de la aplicación
+        // 1. Carpeta local tools/ junto al ejecutable (binarios portables)
         var appDir = AppDomain.CurrentDomain.BaseDirectory;
         var localTool = Path.Combine(appDir, "tools", exeName);
         if (File.Exists(localTool)) return localTool;
-
-        var devTools = Path.Combine(@"d:\NierDEV\AnimeW\tools", exeName);
-        if (File.Exists(devTools)) return devTools;
 
         // 2. WinGet links (%LOCALAPPDATA%\Microsoft\WinGet\Links\)
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -80,10 +73,7 @@ public static class ToolLocatorService
         [
             Path.Combine(progFiles, "ffmpeg", "bin"),
             Path.Combine(progFilesX86, "ffmpeg", "bin"),
-            Path.Combine(progFiles, "aria2"),
-            Path.Combine(progFilesX86, "aria2"),
-            @"C:\ffmpeg\bin",
-            @"C:\aria2"
+            @"C:\ffmpeg\bin"
         ];
 
         foreach (var dir in commonDirs)

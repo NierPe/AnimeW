@@ -9,6 +9,17 @@ if (args.Contains("--downloads-test"))
     return await RunDownloadQueueTestsAsync();
 }
 
+if (args.Contains("--hls-test"))
+{
+    var hlsUrl = args.SkipWhile(a => a != "--hls-test").Skip(1).FirstOrDefault();
+    return await RunHlsTestAsync(hlsUrl);
+}
+
+if (args.Contains("--hls-route-test"))
+{
+    return await RunHlsRouteTestAsync();
+}
+
 if (args.Contains("--serve"))
 {
     await using var liveServer = new LocalApiServer();
@@ -306,6 +317,234 @@ static async Task<bool> ProbeRemoteStreamAsync(string streamUrl, string? referer
     await proc.WaitForExitAsync();
     Console.WriteLine($"  [ffprobe] exit={proc.ExitCode} out='{stdout.Trim()}' err='{(stderr.Length > 120 ? stderr[..120] : stderr).Trim()}'");
     return proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout);
+}
+
+static async Task<int> RunHlsRouteTestAsync()
+{
+    var p = 0;
+    var f = 0;
+    void Check(bool cond, string label)
+    {
+        if (cond) { p++; Console.WriteLine($"[PASS] {label}"); }
+        else { f++; Console.WriteLine($"[FAIL] {label}"); }
+    }
+
+    const string sourceUrl = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
+
+    await using var srv = new LocalApiServer();
+    await srv.StartAsync();
+    Console.WriteLine($"Server: {srv.BaseUrl}");
+
+    using var http = new HttpClient { BaseAddress = new Uri(srv.BaseUrl), Timeout = TimeSpan.FromSeconds(120) };
+
+    var startResp = await http.PostAsJsonAsync("/api/session/start",
+        new StartStreamRequest("HLS Route Test", null, null, DirectStreamUrl: sourceUrl, DownloadOnly: false));
+    var startBody = await startResp.Content.ReadAsStringAsync();
+    var status = JsonSerializer.Deserialize<StreamSessionStatus>(startBody, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+    Check(startResp.IsSuccessStatusCode && status is not null, $"POST /api/session/start ({(int)startResp.StatusCode}) {startBody[..Math.Min(120, startBody.Length)]}");
+    Check(status?.IsHls == true, $"Estado marca IsHls (total={status?.HlsTotalSegments})");
+
+    var streamUrl = status?.StreamUrl;
+    Check(streamUrl?.StartsWith("/api/hls-local/", StringComparison.Ordinal) == true,
+        $"StreamUrl local: {streamUrl}");
+
+    if (string.IsNullOrWhiteSpace(streamUrl))
+    {
+        await srv.Streamer.StopSessionAsync();
+        Console.WriteLine($"\nHLS Route Test Summary: {p} passed, {f} failed.");
+        return f > 0 ? 1 : 0;
+    }
+
+    var masterResp = await http.GetAsync(streamUrl);
+    var master = await masterResp.Content.ReadAsStringAsync();
+    Check(masterResp.IsSuccessStatusCode && master.Contains("#EXTM3U", StringComparison.Ordinal),
+        $"GET master.m3u8 local ({(int)masterResp.StatusCode}, {masterResp.Content.Headers.ContentType})");
+
+    var videoPlaylistPath = streamUrl.Replace("master.m3u8", "video.m3u8", StringComparison.OrdinalIgnoreCase);
+    var playlistResp = await http.GetAsync(videoPlaylistPath);
+    var playlist = await playlistResp.Content.ReadAsStringAsync();
+    Check(playlistResp.IsSuccessStatusCode && playlist.Contains("#EXT-X-ENDLIST", StringComparison.Ordinal),
+        $"GET playlist de video ({(int)playlistResp.StatusCode})");
+
+    var firstSegmentPath = playlist
+        .Replace("\r\n", "\n")
+        .Split('\n')
+        .Select(l => l.Trim())
+        .FirstOrDefault(l => l.StartsWith("/api/hls-local/", StringComparison.Ordinal) && l.Contains("/seg/", StringComparison.Ordinal));
+    Check(firstSegmentPath is not null, "Playlist apunta a segmentos locales");
+
+    if (firstSegmentPath is not null)
+    {
+        using var rangeReq = new HttpRequestMessage(HttpMethod.Get, firstSegmentPath);
+        rangeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+        var segResp = await http.SendAsync(rangeReq);
+        var bytes = await segResp.Content.ReadAsByteArrayAsync();
+        Check((int)segResp.StatusCode == 206 && bytes.Length == 1024,
+            $"Segmento con Range 206 ({bytes.Length} bytes, {segResp.Content.Headers.ContentType})");
+    }
+
+    // Esperar a que el motor complete la descarga del episodio en segundo plano.
+    var complete = false;
+    for (var i = 0; i < 240; i++)
+    {
+        var pollResp = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/status");
+        if (pollResp is not null && pollResp.HlsTotalSegments > 0 &&
+            pollResp.HlsCachedSegments >= pollResp.HlsTotalSegments)
+        {
+            complete = true;
+            break;
+        }
+        await Task.Delay(500);
+    }
+    Check(complete, "El episodio completo quedó cacheado en disco vía /api/session/status");
+
+    var sid = streamUrl.Trim('/').Split('/').ElementAtOrDefault(2);
+    var cacheDir = !string.IsNullOrWhiteSpace(sid)
+        ? Path.Combine(srv.Store.CacheDirectory, "hls", sid)
+        : null;
+
+    // Guardar capítulo mientras se reproduce: no debe cortar la reproducción.
+    srv.Streamer.MarkCurrentSessionForDownload();
+    string? savedPath = null;
+    for (var i = 0; i < 60; i++)
+    {
+        savedPath = srv.Streamer.FindExistingDownloadedFile("HLS Route Test");
+        if (savedPath is not null) break;
+        await Task.Delay(500);
+    }
+    Check(savedPath is not null && File.Exists(savedPath), $"Guardar mientras reproduce creó {savedPath}");
+
+    var stillActive = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/status");
+    Check(stillActive?.Active == true, "La reproducción sigue activa tras guardar el capítulo");
+    Check(cacheDir is not null && Directory.Exists(cacheDir) &&
+          Directory.EnumerateFiles(cacheDir, "*.ts", SearchOption.AllDirectories).Any(),
+        "La caché HLS se conserva mientras reproduce");
+
+    await srv.Streamer.StopSessionAsync();
+    var after = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/status");
+    Check(after is null || after.Active == false, "Sesión detenida limpia el estado activo");
+
+    // Descarga pura HLS vía cola: debe producir un archivo reproducible.
+    var dlResp = await http.PostAsJsonAsync("/api/downloads/start",
+        new StartStreamRequest("HLS Route Download", null, null, DirectStreamUrl: sourceUrl, DownloadOnly: true));
+    Check(dlResp.IsSuccessStatusCode, $"POST /api/downloads/start HLS ({(int)dlResp.StatusCode})");
+
+    string? dlPath = null;
+    for (var i = 0; i < 120; i++)
+    {
+        dlPath = srv.Streamer.FindExistingDownloadedFile("HLS Route Download");
+        var queue = await http.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+        if (dlPath is not null && queue?.Active is null && (queue?.Queued.Count ?? 0) == 0)
+        {
+            break;
+        }
+        await Task.Delay(500);
+    }
+    Check(dlPath is not null && File.Exists(dlPath) && new FileInfo(dlPath).Length > 0,
+        $"Descarga HLS completa vía cola: {dlPath}");
+
+    var afterDownload = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/status");
+    Check(afterDownload is null || afterDownload.Active == false,
+        "La descarga HLS no deja sesión fantasma activa");
+
+    foreach (var path in new[] { savedPath, dlPath })
+    {
+        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    // Limpieza de la caché de esta prueba
+    if (cacheDir is not null)
+    {
+        try { Directory.Delete(cacheDir, recursive: true); } catch { }
+    }
+
+    Console.WriteLine($"\nHLS Route Test Summary: {p} passed, {f} failed.");
+    return f > 0 ? 1 : 0;
+}
+
+static async Task<int> RunHlsTestAsync(string? url)
+{
+    var source = string.IsNullOrWhiteSpace(url)
+        ? "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+        : url;
+
+    var p = 0;
+    var f = 0;
+    void Check(bool cond, string label)
+    {
+        if (cond) { p++; Console.WriteLine($"[PASS] {label}"); }
+        else { f++; Console.WriteLine($"[FAIL] {label}"); }
+    }
+
+    var cacheRoot = Path.Combine(Path.GetTempPath(), "animew-hls-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(cacheRoot);
+    Console.WriteLine($"HLS source: {source}");
+    Console.WriteLine($"Cache root: {cacheRoot}");
+
+    var sessionId = "hls" + Guid.NewGuid().ToString("N");
+    await using var hls = new HlsSession(sessionId, source, null, cacheRoot, 8);
+
+    try
+    {
+        await hls.StartAsync(CancellationToken.None);
+        Check(true, $"StartAsync ({source})");
+    }
+    catch (Exception ex)
+    {
+        Check(false, $"StartAsync: {ex.Message}");
+        return 1;
+    }
+
+    var master = await hls.GetPlaylistAsync("master.m3u8", CancellationToken.None);
+    Check(!string.IsNullOrWhiteSpace(master) && master!.Contains("#EXTM3U", StringComparison.Ordinal),
+        "Master playlist local generada");
+    Check(master is not null && master.Contains("BANDWIDTH=", StringComparison.Ordinal),
+        "Master local declara BANDWIDTH (auto-best)");
+
+    using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    try
+    {
+        await hls.WaitForCompletionAsync(cts.Token);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"[FAIL] Descarga de segmentos: {ex.Message}");
+        f++;
+    }
+
+    sw.Stop();
+    var progress = hls.GetProgress();
+    Check(progress.TotalSegments > 0 && progress.CompletedSegments == progress.TotalSegments,
+        $"Segmentos descargados en paralelo {progress.CompletedSegments}/{progress.TotalSegments}");
+    var mb = progress.DownloadedBytes / (1024.0 * 1024.0);
+    var speed = progress.DownloadedBytes / Math.Max(0.5, sw.Elapsed.TotalSeconds) / (1024.0 * 1024.0);
+    Check(progress.DownloadedBytes > 0,
+        $"Tamaño descargado {mb:0.00} MB en {sw.Elapsed.TotalSeconds:0.0}s ({speed:0.00} MB/s, {hls.ErrorMessage ?? "sin errores"})");
+
+    try
+    {
+        var downloads = Path.Combine(cacheRoot, "downloads");
+        var dest = await hls.FinalizeDownloadAsync(downloads, "HLS Test", cts.Token);
+        var exists = dest is not null && (File.Exists(dest) || Directory.Exists(dest));
+        var size = dest is not null && File.Exists(dest) ? new FileInfo(dest).Length : 0;
+        Check(exists && size > 0, $"Archivo final generado: {dest} ({size / (1024.0 * 1024.0):0.00} MB)");
+    }
+    catch (Exception ex)
+    {
+        Check(false, $"FinalizeDownloadAsync: {ex.Message}");
+    }
+
+    hls.DeleteCache();
+    Check(!Directory.Exists(Path.Combine(cacheRoot, "hls", sessionId)), "DeleteCache limpia la carpeta de sesión");
+
+    try { Directory.Delete(cacheRoot, recursive: true); } catch { }
+
+    Console.WriteLine($"\nHLS Test Summary: {p} passed, {f} failed.");
+    return f > 0 ? 1 : 0;
 }
 
 static async Task<int> RunDownloadQueueTestsAsync()

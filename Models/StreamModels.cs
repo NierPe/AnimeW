@@ -144,6 +144,7 @@ public sealed class AppConfig
     public string LastSourceUrl { get; set; } = string.Empty;
     public string TorrentProfile { get; set; } = "ultra-fast"; // default | fast | ultra-fast (inspirado en Stremio)
     public int MaxCacheSizeGb { get; set; } = 6; // Límite automático de caché en disco estilo stremio-cache
+    public int HlsDownloadThreads { get; set; } = 8; // Hilos paralelos para segmentos HLS (2-16)
     public bool CleanCacheOnExit { get; set; } = false;
     public string? CustomPlayerPath { get; set; }
     public string? CustomDownloadsDir { get; set; }
@@ -213,6 +214,10 @@ public sealed class StreamSessionStatus
     public int ActiveFileIndex { get; set; } = -1;
     public string? ActiveFileName { get; set; }
     public string? StreamUrl { get; set; }
+    public bool IsHls { get; set; }
+    public int HlsCachedSegments { get; set; }
+    public int HlsTotalSegments { get; set; }
+    public long HlsCacheBytes { get; set; }
     public List<SubtitleTrackInfo> SubtitleTracks { get; set; } = [];
     public List<TorrentFileItem> Files { get; set; } = [];
     public string? ErrorMessage { get; set; }

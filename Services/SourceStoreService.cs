@@ -501,12 +501,15 @@ public sealed class SourceStoreService
                 var cfg = await GetConfigAsync();
                 long maxBytes = Math.Max(1L, cfg.MaxCacheSizeGb) * 1024L * 1024L * 1024L;
 
-                var streamsDir = Path.Combine(CacheDirectory, "streams");
-                Directory.CreateDirectory(streamsDir);
-                var root = new DirectoryInfo(streamsDir);
-                if (!root.Exists) return;
+                var cacheRoots = new[]
+                {
+                    Path.Combine(CacheDirectory, "streams"),
+                    Path.Combine(CacheDirectory, "hls")
+                };
 
-                var sessionDirs = root.GetDirectories()
+                var sessionDirs = cacheRoots
+                    .Where(Directory.Exists)
+                    .SelectMany(root => new DirectoryInfo(root).GetDirectories())
                     .Where(d => !string.Equals(d.Name, excludeSessionId, StringComparison.OrdinalIgnoreCase))
                     .Select(d => new
                     {

@@ -344,7 +344,6 @@ public partial class MainWindow : Window
     private readonly SmtcService _smtc = new();
     private DateTime _lastSmtcPlayPauseUtc = DateTime.MinValue;
     private AniSkipService.SkipTimestamps? _skipTimestamps;
-    private bool _nextPreloadedForSession;
     private string? _lastDirectStreamUrl;
     private string? _lastDirectStreamReferer;
     private int _directStreamRetryCount;
@@ -713,9 +712,11 @@ public partial class MainWindow : Window
             _pendingResumeMs = meta.ResumePositionMs;
             _tracksPopulatedForCurrentStream = false;
             _hasRenderedFirstFrame = false;
+            _lastDirectStreamUrl = null;
+            _lastDirectStreamReferer = null;
+            _directStreamRetryCount = 0;
             _spanishSubAutoSelected = false;
             _skipTimestamps = null;
-            _nextPreloadedForSession = false;
             _autoplayCancelledForSession = false;
             _autoplayTriggeredForSession = false;
             _nextEpisodePreloadedForSession = false;
@@ -1098,16 +1099,25 @@ public partial class MainWindow : Window
         });
     }
 
+    private string ResolveLocalMediaUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return url;
+        if (Uri.TryCreate(url, UriKind.Absolute, out _)) return url;
+        return _server.BaseUrl + (url.StartsWith('/') ? url : "/" + url);
+    }
+
     private void PlayDirectMediaInternal(string streamUrl, string? referer)
     {
         if (_libVlc is null || _mediaPlayer is null) return;
+
+        streamUrl = ResolveLocalMediaUrl(streamUrl);
 
         var oldMedia = _currentMedia;
         var oldInput = _currentStreamInput;
 
         var options = new List<string>
         {
-            ":network-caching=1500",
+            ":network-caching=3000",
             ":http-reconnect",
             ":http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         };
@@ -1299,18 +1309,6 @@ public partial class MainWindow : Window
             _discordRpc.UpdateWatching(dMeta.AnimeTitle, dMeta.EpisodeTag ?? dMeta.EpisodeTitle, dMeta.CoverImageUrl, pos, len);
         }
 
-        if (hasNext && len > 120_000 && remainingMs > 0 && remainingMs <= 120_000 && !_nextPreloadedForSession)
-        {
-            _nextPreloadedForSession = true;
-            if (_currentSessionMeta is { } nextMeta)
-            {
-                _ = _server.Streamer.PreloadNextEpisodeAsync(
-                    nextMeta.NextEpisodeTorrentUrl,
-                    nextMeta.NextEpisodeMagnetUri,
-                    nextMeta.NextEpisodeWebStreamPageUrl);
-            }
-        }
-
         UpdateSkipIntroOverlay(pos, len);
 
         if ((DateTime.UtcNow - _lastMouseActivityUtc).TotalSeconds > 2.5 &&
@@ -1475,6 +1473,8 @@ public partial class MainWindow : Window
     private async Task StartWebGlAnime4kSurfaceAsync(string streamUrl, double posSeconds, bool seamlessFromLibVlc)
     {
         if (!_isPlayerActive || string.IsNullOrWhiteSpace(streamUrl)) return;
+
+        streamUrl = ResolveLocalMediaUrl(streamUrl);
 
         await EnsureAnime4kSurfaceReadyAsync();
         if (!_isPlayerActive || !_webGlSurfaceReady || Anime4kWebView.CoreWebView2 is null) return;

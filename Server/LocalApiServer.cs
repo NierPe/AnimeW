@@ -32,7 +32,6 @@ public sealed partial class LocalApiServer : IAsyncDisposable
     public AnimeArtworkService Artwork { get; }
     public TorrentStreamService Streamer { get; }
     public FfmpegService Ffmpeg { get; }
-    public Aria2Service Aria { get; }
     public AutoUpdateService Updater { get; }
     public TelegramService Telegram { get; }
     public ModularScraperService ModularScrapers { get; }
@@ -63,40 +62,10 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-StreamPlayer/1.2");
 
-        var streamProxyHandler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.None,
-            AllowAutoRedirect = true,
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            MaxConnectionsPerServer = 32,
-            // Validar en el momento de conectar: cubre redirecciones y DNS rebinding.
-            ConnectCallback = async (connectCtx, ct) =>
-            {
-                var addresses = await Dns.GetHostAddressesAsync(connectCtx.DnsEndPoint.Host, ct);
-                var allowed = addresses.Where(a => !IsPrivateOrReservedAddress(a)).ToArray();
-                if (allowed.Length == 0)
-                {
-                    throw new HttpRequestException("El host del stream apunta a una red privada o reservada.");
-                }
-
-                var socket = new System.Net.Sockets.Socket(
-                    System.Net.Sockets.SocketType.Stream,
-                    System.Net.Sockets.ProtocolType.Tcp)
-                {
-                    NoDelay = true
-                };
-                try
-                {
-                    await socket.ConnectAsync(allowed, connectCtx.DnsEndPoint.Port, ct);
-                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            }
-        };
+        var streamProxyHandler = NetworkSafety.CreateGuardedHandler(
+            decompression: false,
+            connectTimeout: TimeSpan.FromSeconds(10),
+            maxConnectionsPerServer: 32);
         _streamProxyHttp = new HttpClient(streamProxyHandler)
         {
             Timeout = Timeout.InfiniteTimeSpan
@@ -109,7 +78,6 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         Artwork = new AnimeArtworkService(Store, _http);
         Streamer = new TorrentStreamService(Store, _http, ModularScrapers);
         Ffmpeg = new FfmpegService(Store);
-        Aria = new Aria2Service(Store);
         Updater = new AutoUpdateService(Store, _http);
     }
 
@@ -720,7 +688,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         app.MapGet("/api/downloads", () =>
         {
             Directory.CreateDirectory(Store.DownloadsDirectory);
-            var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v" };
+            var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v", ".ts" };
             var files = Directory.EnumerateFiles(Store.DownloadsDirectory)
                 .Where(f => videoExts.Contains(Path.GetExtension(f)))
                 .Select(f =>
@@ -875,9 +843,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         {
             return Results.Json(new
             {
-                hasAria2 = Aria.IsAvailable,
                 hasFfmpeg = Ffmpeg.IsAvailable,
-                ariaPath = ToolLocatorService.Aria2cPath,
                 ffmpegPath = ToolLocatorService.FfmpegPath,
                 ffprobePath = ToolLocatorService.FfprobePath
             });
@@ -1192,6 +1158,76 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             return Results.Empty;
         });
 
+        app.MapMethods("/api/hls-local/{sessionId}/{**rest}", ["GET", "HEAD"], async (string sessionId, string? rest, HttpContext ctx) =>
+        {
+            var hls = Streamer.GetHlsSession(sessionId);
+            if (hls is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            var ct = ctx.RequestAborted;
+            var sub = (rest ?? string.Empty).Trim('/');
+
+            if (sub.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+            {
+                var playlist = await hls.GetPlaylistAsync(sub, ct);
+                if (playlist is null)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                var bytes = Encoding.UTF8.GetBytes(playlist);
+                ctx.Response.ContentType = "application/vnd.apple.mpegurl";
+                ctx.Response.Headers.CacheControl = "no-store";
+                ctx.Response.ContentLength = bytes.Length;
+                if (!HttpMethods.IsHead(ctx.Request.Method))
+                {
+                    await ctx.Response.Body.WriteAsync(bytes, ct);
+                }
+                return;
+            }
+
+            var parts = sub.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 3 &&
+                string.Equals(parts[1], "seg", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(parts[2], out var segmentIndex))
+            {
+                var segmentPath = await hls.EnsureSegmentAsync(parts[0], segmentIndex, ct);
+                if (segmentPath is null)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                await Results.File(
+                    segmentPath,
+                    contentType: hls.GetSegmentContentType(parts[0]),
+                    enableRangeProcessing: true).ExecuteAsync(ctx);
+                return;
+            }
+
+            if (parts.Length == 2 && string.Equals(parts[1], "init", StringComparison.OrdinalIgnoreCase))
+            {
+                var initPath = await hls.EnsureInitAsync(parts[0], ct);
+                if (initPath is null)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                await Results.File(
+                    initPath,
+                    contentType: hls.GetSegmentContentType(parts[0]),
+                    enableRangeProcessing: true).ExecuteAsync(ctx);
+                return;
+            }
+
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+        });
+
         app.MapMethods("/api/proxy-stream/{sessionId}", ["GET", "HEAD"], async (string sessionId, HttpContext ctx) =>
         {
             var (targetUrl, referer) = Streamer.GetDirectStreamTarget();
@@ -1209,6 +1245,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                     ".mp4" => "video/mp4",
                     ".webm" => "video/webm",
                     ".mkv" => "video/x-matroska",
+                    ".ts" => "video/mp2t",
                     _ => "application/octet-stream"
                 };
                 await Results.File(targetUrl, contentType: mime, enableRangeProcessing: true).ExecuteAsync(ctx);
@@ -1410,7 +1447,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             return null;
 
         // Evitar SSRF: la URL viene de feeds scrapeados, no puede apuntar a la red interna.
-        if (!await IsSafePublicHttpUriAsync(imgUri, ct))
+        if (!await NetworkSafety.IsSafePublicHttpUriAsync(imgUri, ct))
             return null;
 
         var key = imgUri.ToString();
@@ -1510,75 +1547,11 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         return deployed;
     }
 
-    private static async Task<bool> IsSafePublicHttpUriAsync(Uri uri, CancellationToken ct)
-    {
-        if (!uri.IsAbsoluteUri)
-        {
-            return false;
-        }
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-        if (uri.IsLoopback)
-        {
-            return false;
-        }
-        if (IPAddress.TryParse(uri.DnsSafeHost, out var literal))
-        {
-            return !IsPrivateOrReservedAddress(literal);
-        }
-
-        try
-        {
-            var addresses = await Dns.GetHostAddressesAsync(uri.DnsSafeHost, ct);
-            return addresses.Length > 0 && addresses.All(a => !IsPrivateOrReservedAddress(a));
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool IsPrivateOrReservedAddress(IPAddress address)
-    {
-        if (address.IsIPv4MappedToIPv6)
-        {
-            address = address.MapToIPv4();
-        }
-        if (IPAddress.IsLoopback(address))
-        {
-            return true;
-        }
-
-        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-        {
-            var b = address.GetAddressBytes();
-            if (b[0] == 0 || b[0] == 10 || b[0] == 127) return true;
-            if (b[0] == 169 && b[1] == 254) return true;
-            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
-            if (b[0] == 192 && b[1] == 168) return true;
-            if (b[0] >= 224) return true;
-            return false;
-        }
-
-        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-        {
-            if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6Multicast) return true;
-            var b = address.GetAddressBytes();
-            if ((b[0] & 0xFE) == 0xFC) return true; // fc00::/7
-            if (address.Equals(IPAddress.IPv6Any)) return true;
-        }
-
-        return false;
-    }
-
 #if !ANDROID
     private async Task ProxyStreamWithHlsRewriteAsync(string targetUrl, string? referer, HttpContext ctx)
     {
         if (!Uri.TryCreate(targetUrl, UriKind.Absolute, out var targetUri) ||
-            !await IsSafePublicHttpUriAsync(targetUri, ctx.RequestAborted))
+            !await NetworkSafety.IsSafePublicHttpUriAsync(targetUri, ctx.RequestAborted))
         {
             ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
             await ctx.Response.WriteAsync("URL de stream no permitida.", ctx.RequestAborted);

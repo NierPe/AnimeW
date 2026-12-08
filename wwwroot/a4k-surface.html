@@ -324,7 +324,15 @@
         const hls = new window.Hls({
           startPosition: startSec > 0.3 ? startSec : -1,
           enableWorker: true,
-          maxBufferLength: 30
+          // El servidor local ya descarga los segmentos en paralelo; aquí solo
+          // mantenemos una ventana amplia para que el reproductor nunca espere.
+          maxBufferLength: 600,
+          maxMaxBufferLength: 600,
+          maxBufferSize: 200 * 1000 * 1000,
+          backBufferLength: 90,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6
         });
         hlsInstance = hls;
         hls.on(window.Hls.Events.MANIFEST_PARSED, () => {

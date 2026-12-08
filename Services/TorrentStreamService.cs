@@ -93,6 +93,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private int _directDownloadStarted;
     private int _torrentFinalizedToDownloads;
     private Task? _directDownloadTask;
+    private HlsSession? _hlsSession;
 
     private sealed class QueuedDownloadEntry
     {
@@ -110,6 +111,15 @@ public sealed class TorrentStreamService : IAsyncDisposable
     public event Action<bool, string?, double, int>? DownloadStateChanged;
 
     public (string? Url, string? Referer) GetDirectStreamTarget() => (_directStreamUrl, _directStreamReferer);
+
+    public HlsSession? GetHlsSession(string sessionId)
+    {
+        var session = _hlsSession;
+        return session is not null &&
+               string.Equals(session.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)
+            ? session
+            : null;
+    }
 
     public bool IsSavingAsDownload => _keepAsDownload;
     public string? ActiveFileFullPath => _activeFileFullPath;
@@ -321,7 +331,65 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 var isHlsStream = resolvedUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
                                   resolvedUrl.Contains("/hls", StringComparison.OrdinalIgnoreCase) ||
                                   resolvedUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
-                var playbackUrl = (!isHlsStream && _localServerPort > 0)
+
+                HlsSession? hlsSession = null;
+                if (isHlsStream && _localServerPort > 0)
+                {
+                    var cfg = await _store.GetConfigAsync();
+                    var hls = new HlsSession(
+                        _sessionId,
+                        resolvedUrl,
+                        referer,
+                        _store.CacheDirectory,
+                        Math.Clamp(cfg.HlsDownloadThreads, 2, 16));
+
+                    try
+                    {
+                        await hls.StartAsync(ct);
+                        hlsSession = hls;
+                    }
+                    catch (NotSupportedException)
+                    {
+                        // Stream en vivo: se usa el proxy en tiempo real de siempre.
+                        await hls.DisposeAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        await hls.DisposeAsync();
+                        _errorMessage = ex.Message;
+                    }
+                }
+
+                if (hlsSession is not null)
+                {
+                    _hlsSession = hlsSession;
+                    _store.EnforceCacheQuotaInBackground(excludeSessionId: _sessionId);
+
+                    if (request.DownloadOnly)
+                    {
+                        _keepAsDownload = true;
+                        if (Interlocked.Exchange(ref _directDownloadStarted, 1) == 0)
+                        {
+                            _directDownloadTask = Task.Run(() => RunHlsDownloadAsync(hlsSession, _sessionTitle));
+                        }
+                    }
+                    else
+                    {
+                        var playbackUrl = $"http://127.0.0.1:{_localServerPort}{hlsSession.RelativePlaybackPath}";
+                        DirectStreamReady?.Invoke(playbackUrl, $"{displayTitle} · {serverName}", referer);
+                    }
+                    return BuildStatusSnapshot();
+                }
+
+                if (request.DownloadOnly && isHlsStream)
+                {
+                    throw new InvalidOperationException(
+                        _errorMessage ?? "No se pudo preparar la descarga HLS de este episodio.");
+                }
+
+                // Fallback para HLS en vivo o cuando el motor local no pudo preparar la playlist.
+                _errorMessage = null;
+                var fallbackPlaybackUrl = (!isHlsStream && _localServerPort > 0)
                     ? $"http://127.0.0.1:{_localServerPort}/api/proxy-stream/{_sessionId}"
                     : resolvedUrl;
                 if (request.DownloadOnly)
@@ -334,7 +402,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 }
                 else
                 {
-                    DirectStreamReady?.Invoke(playbackUrl, $"{displayTitle} · {serverName}", referer);
+                    DirectStreamReady?.Invoke(fallbackPlaybackUrl, $"{displayTitle} · {serverName}", referer);
                 }
                 return BuildStatusSnapshot();
             }
@@ -793,6 +861,17 @@ public sealed class TorrentStreamService : IAsyncDisposable
     public void MarkCurrentSessionForDownload()
     {
         _keepAsDownload = true;
+        var hls = _hlsSession;
+        if (hls is not null)
+        {
+            if (Interlocked.Exchange(ref _directDownloadStarted, 1) == 0)
+            {
+                _directDownloadTask = Task.Run(() => RunHlsDownloadAsync(hls, _sessionTitle));
+            }
+            NotifyDownloadStateChanged();
+            return;
+        }
+
         if (_manager is null && !string.IsNullOrWhiteSpace(_directStreamUrl))
         {
             if (Interlocked.Exchange(ref _directDownloadStarted, 1) == 0)
@@ -980,9 +1059,18 @@ public sealed class TorrentStreamService : IAsyncDisposable
     {
         while (true)
         {
-            // Si hay una descarga iniciada desde el reproductor (activa o desacoplada) en curso, esperar a que termine antes de iniciar la cola
-            while (_keepAsDownload && BuildStatusSnapshot().Active && BuildStatusSnapshot().ActiveFileProgress < 99.9)
+            // Esperar a que termine cualquier descarga activa o la reproducción
+            // en curso: iniciar un elemento de la cola detiene la sesión actual.
+            while (true)
             {
+                var current = BuildStatusSnapshot();
+                var downloading = _keepAsDownload && current.Active && current.ActiveFileProgress < 99.9;
+                var playing = current.Active && !_keepAsDownload;
+                if (!downloading && !playing)
+                {
+                    break;
+                }
+
                 NotifyDownloadStateChanged();
                 await Task.Delay(500);
             }
@@ -1171,8 +1259,111 @@ public sealed class TorrentStreamService : IAsyncDisposable
         }
     }
 
+    private async Task RunHlsDownloadAsync(HlsSession hls, string title)
+    {
+        var sessionCt = _sessionCts?.Token ?? CancellationToken.None;
+        var wasDownloadOnly = _isDownloadOnlySession;
+
+        _directDownloadCts?.Cancel();
+        _directDownloadCts?.Dispose();
+        var dlCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCt);
+        _directDownloadCts = dlCts;
+        var ct = dlCts.Token;
+
+        using var progressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var progressLoop = Task.Run(async () =>
+        {
+            try
+            {
+                while (!progressCts.IsCancellationRequested)
+                {
+                    NotifyDownloadStateChanged();
+                    await Task.Delay(TimeSpan.FromSeconds(1), progressCts.Token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        try
+        {
+            var destination = await hls.FinalizeDownloadAsync(_store.DownloadsDirectory, title, ct);
+            _directDownloadPercent = 100;
+            _activeFileFullPath = destination;
+            _directDownloadSpeedBytes = 0;
+            _keepAsDownload = false;
+
+            if (_isDownloadOnlySession)
+            {
+                _isDownloadOnlySession = false;
+                _directStreamUrl = null;
+            }
+
+            // Si era una descarga pura, la caché ya no hace falta. Si el usuario
+            // sigue reproduciendo, la caché es la fuente de los segmentos.
+            if (wasDownloadOnly)
+            {
+                hls.DeleteCache();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _directDownloadSpeedBytes = 0;
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = ex.Message;
+            _directDownloadSpeedBytes = 0;
+        }
+        finally
+        {
+            progressCts.Cancel();
+            try { await progressLoop; } catch { }
+
+            _directDownloadPercent = Math.Min(_directDownloadPercent, 100);
+            if (ReferenceEquals(_directDownloadCts, dlCts))
+            {
+                _directDownloadCts = null;
+            }
+            dlCts.Dispose();
+            Interlocked.Exchange(ref _directDownloadStarted, 0);
+
+            // La sesión de descarga ya no sirve para reproducir: cerrarla para
+            // que el estado deje de mostrarse como activo.
+            if ((wasDownloadOnly || _isDownloadOnlySession) && ReferenceEquals(_hlsSession, hls))
+            {
+                await _sessionLock.WaitAsync();
+                try
+                {
+                    if (ReferenceEquals(_hlsSession, hls))
+                    {
+                        await StopCurrentUnlockedAsync();
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    _sessionLock.Release();
+                }
+            }
+
+            NotifyDownloadStateChanged();
+        }
+    }
+
     private async Task DownloadDirectStreamToDiskAsync(string url, string? referer, string title)
     {
+        if (url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+            url.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+            url.Contains(".urlset/", StringComparison.OrdinalIgnoreCase))
+        {
+            _errorMessage = "El stream es HLS; debe descargarse con el motor HLS.";
+            return;
+        }
+
         _directDownloadCts?.Cancel();
         _directDownloadCts?.Dispose();
         var dlCts = new CancellationTokenSource();
@@ -1317,10 +1508,10 @@ public sealed class TorrentStreamService : IAsyncDisposable
             File.Move(tempPath, destPath, overwrite: true);
             _directDownloadSpeedBytes = 0;
             _directDownloadPercent = 100.0;
+            _keepAsDownload = false;
             if (_isDownloadOnlySession)
             {
                 _directStreamUrl = null;
-                _keepAsDownload = false;
                 _isDownloadOnlySession = false;
             }
         }
@@ -1366,7 +1557,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
         var normTarget = NormalizeForMatch(title);
         if (string.IsNullOrWhiteSpace(normTarget)) return null;
 
-        var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v" };
+        var videoExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mp4", ".mkv", ".webm", ".avi", ".m4v", ".ts" };
         foreach (var file in Directory.EnumerateFiles(_store.DownloadsDirectory))
         {
             if (!videoExts.Contains(Path.GetExtension(file))) continue;
@@ -1412,6 +1603,13 @@ public sealed class TorrentStreamService : IAsyncDisposable
             await _sessionCts.CancelAsync();
             _sessionCts.Dispose();
             _sessionCts = null;
+        }
+
+        var hlsToDispose = _hlsSession;
+        _hlsSession = null;
+        if (hlsToDispose is not null)
+        {
+            try { await hlsToDispose.DisposeAsync(); } catch { }
         }
 
         await _streamLock.WaitAsync();
@@ -1487,6 +1685,30 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
     private StreamSessionStatus BuildStatusSnapshot()
     {
+        var hls = _hlsSession;
+        if (hls is not null)
+        {
+            var progress = hls.GetProgress();
+            return new StreamSessionStatus
+            {
+                Active = true,
+                SessionId = _sessionId,
+                Title = _sessionTitle,
+                State = !string.IsNullOrWhiteSpace(_errorMessage) ? "Error" : "Streaming",
+                HasMetadata = true,
+                Progress = 100,
+                ActiveFileProgress = progress.Percent,
+                IsSavingAsDownload = _keepAsDownload,
+                DownloadSpeedBytes = progress.SpeedBytesPerSecond,
+                StreamUrl = hls.RelativePlaybackPath,
+                IsHls = true,
+                HlsCachedSegments = progress.CompletedSegments,
+                HlsTotalSegments = progress.TotalSegments,
+                HlsCacheBytes = progress.DownloadedBytes,
+                ErrorMessage = _errorMessage
+            };
+        }
+
         var manager = _manager;
         if (manager is null)
         {
