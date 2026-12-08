@@ -116,6 +116,22 @@ public sealed partial class AnimeArtworkService
                 {
                     await FetchJikanFallbackBatchAsync(itemsWithoutCover, ct);
                 }
+
+                // Buscar banners horizontales en Kitsu cuando AniList no tenga bannerImage
+                var itemsWithoutBanner = items
+                    .Where(i => !string.IsNullOrWhiteSpace(i.AnimeTitle))
+                    .Select(i => i.AnimeTitle!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Where(k => _cache.TryGetValue(k, out var a) &&
+                                (string.IsNullOrWhiteSpace(a.BannerUrl) ||
+                                 string.Equals(a.BannerUrl, a.CoverUrl, StringComparison.OrdinalIgnoreCase) ||
+                                 a.BannerUrl.Contains("wallhaven.cc", StringComparison.OrdinalIgnoreCase)))
+                    .Take(10)
+                    .ToList();
+                if (itemsWithoutBanner.Count > 0 && !ct.IsCancellationRequested)
+                {
+                    await FetchKitsuBannersBatchAsync(itemsWithoutBanner, ct);
+                }
             }
 
             _ = SaveCacheToDiskAsync();
@@ -139,8 +155,14 @@ public sealed partial class AnimeArtworkService
         {
             item.AnimeTitle = art.DisplayTitle;
         }
-        item.CoverImageUrl = art.CoverUrl;
-        item.BannerImageUrl = !string.IsNullOrWhiteSpace(art.BannerUrl) ? art.BannerUrl : art.CoverUrl;
+        item.CoverImageUrl = art.CoverUrl ?? item.CoverImageUrl;
+        var cleanBanner = !string.IsNullOrWhiteSpace(art.HeroBannerUrl)
+            ? art.HeroBannerUrl
+            : (!string.IsNullOrWhiteSpace(art.BannerUrl) &&
+               !art.BannerUrl.Contains("wallhaven.cc", StringComparison.OrdinalIgnoreCase)
+                ? art.BannerUrl
+                : null);
+        item.BannerImageUrl = cleanBanner ?? art.CoverUrl ?? item.CoverImageUrl;
         item.AverageScore = art.AverageScore;
         item.Genres = art.Genres;
         item.Synopsis = art.Synopsis;
@@ -307,6 +329,10 @@ public sealed partial class AnimeArtworkService
                     var parsed = ParseMediaNode(key, mediaArr[0]);
                     if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.CoverUrl))
                     {
+                        if (_cache.TryGetValue(key, out var prev) && !string.IsNullOrWhiteSpace(prev.HeroBannerUrl))
+                        {
+                            parsed.HeroBannerUrl = prev.HeroBannerUrl;
+                        }
                         _cache[key] = parsed;
                         continue;
                     }
@@ -859,7 +885,7 @@ public sealed partial class AnimeArtworkService
                     SearchKey = title,
                     DisplayTitle = displayTitle,
                     CoverUrl = cover,
-                    BannerUrl = cover,
+                    BannerUrl = null,
                     AccentColor = "#F47521",
                     AverageScore = score,
                     Year = year,
@@ -877,5 +903,206 @@ public sealed partial class AnimeArtworkService
         });
 
         await Task.WhenAll(tasks);
+    }
+
+    private async Task FetchKitsuBannersBatchAsync(List<string> titles, CancellationToken ct)
+    {
+        using var sem = new SemaphoreSlim(4);
+        var tasks = titles.Select(async title =>
+        {
+            await sem.WaitAsync(ct);
+            try
+            {
+                var q = Uri.EscapeDataString(title);
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"https://kitsu.io/api/edge/anime?filter[text]={q}&page[limit]=2");
+                req.Headers.TryAddWithoutValidation("Accept", "application/vnd.api+json");
+                req.Headers.TryAddWithoutValidation("User-Agent", "AnimeW/2.5");
+                using var resp = await _http.SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode) return;
+
+                var json = await resp.Content.ReadAsStringAsync(ct);
+                using var doc = JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
+                    dataEl.ValueKind != JsonValueKind.Array ||
+                    dataEl.GetArrayLength() == 0)
+                {
+                    return;
+                }
+
+                string? bannerUrl = null;
+                foreach (var entry in dataEl.EnumerateArray())
+                {
+                    if (!entry.TryGetProperty("attributes", out var attr) || attr.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    if (attr.TryGetProperty("coverImage", out var covEl) && covEl.ValueKind == JsonValueKind.Object)
+                    {
+                        if (covEl.TryGetProperty("original", out var orig) && orig.ValueKind == JsonValueKind.String)
+                            bannerUrl = orig.GetString();
+                        if (string.IsNullOrWhiteSpace(bannerUrl) && covEl.TryGetProperty("large", out var lg) && lg.ValueKind == JsonValueKind.String)
+                            bannerUrl = lg.GetString();
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(bannerUrl))
+                        break;
+                }
+
+                if (!string.IsNullOrWhiteSpace(bannerUrl) && _cache.TryGetValue(title, out var existing))
+                {
+                    existing.BannerUrl = bannerUrl;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                sem.Release();
+            }
+        });
+
+        await Task.WhenAll(tasks);
+    }
+
+    public async Task<Dictionary<string, string>> ResolveHeroBannersHdAsync(List<string> titles, CancellationToken ct = default)
+    {
+        var cleanTitles = titles
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToList();
+
+        var needSearch = cleanTitles
+            .Where(t => !_cache.TryGetValue(t, out var a) || string.IsNullOrWhiteSpace(a.HeroBannerUrl))
+            .ToList();
+
+        if (needSearch.Count > 0)
+        {
+            using var sem = new SemaphoreSlim(3);
+            var tasks = needSearch.Select(async title =>
+            {
+                await sem.WaitAsync(ct);
+                try
+                {
+                    var found = await SearchWebHdBannerForAnimeAsync(title, ct);
+                    if (!string.IsNullOrWhiteSpace(found))
+                    {
+                        var proxied = $"/api/proxy-image?url={Uri.EscapeDataString(found)}";
+                        if (_cache.TryGetValue(title, out var existing))
+                        {
+                            existing.HeroBannerUrl = proxied;
+                        }
+                        else
+                        {
+                            _cache[title] = new AnimeArtworkInfo
+                            {
+                                SearchKey = title,
+                                DisplayTitle = title,
+                                HeroBannerUrl = proxied
+                            };
+                        }
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    sem.Release();
+                }
+            });
+
+            await Task.WhenAll(tasks);
+            _ = SaveCacheToDiskAsync();
+        }
+
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in cleanTitles)
+        {
+            if (_cache.TryGetValue(t, out var art) && !string.IsNullOrWhiteSpace(art.HeroBannerUrl))
+            {
+                result[t] = art.HeroBannerUrl;
+            }
+        }
+        return result;
+    }
+
+    private async Task<string?> SearchWebHdBannerForAnimeAsync(string rawTitle, CancellationToken ct)
+    {
+        var baseTitle = Regex.Replace(rawTitle, @"\s+", " ").Trim();
+        var q = Uri.EscapeDataString($"{baseTitle} anime");
+        var searchUrl = $"https://www.bing.com/images/search?q={q}&qft=+filterui:imagesize-large+filterui:aspect-wide";
+
+        using var searchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        searchCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, searchUrl);
+        req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        req.Headers.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9,es;q=0.8");
+        using var resp = await _http.SendAsync(req, searchCts.Token);
+        if (!resp.IsSuccessStatusCode) return null;
+
+        var html = await resp.Content.ReadAsStringAsync(searchCts.Token);
+        var matches = Regex.Matches(html, @"m=""(\{[^""]+\})""");
+        if (matches.Count == 0) return null;
+
+        var candidates = new List<(string Url, int Priority)>();
+        foreach (Match m in matches)
+        {
+            if (candidates.Count >= 8) break;
+            try
+            {
+                var decoded = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value);
+                using var doc = JsonDocument.Parse(decoded);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("murl", out var murlEl) || murlEl.ValueKind != JsonValueKind.String)
+                    continue;
+
+                var url = murlEl.GetString() ?? string.Empty;
+                if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (Regex.IsMatch(url, @"watermark|w_600|/cover/|/banner/|previews/|logo|avatar|tiktok|facebook|instagram", RegexOptions.IgnoreCase))
+                    continue;
+
+                var turl = root.TryGetProperty("turl", out var tEl) && tEl.ValueKind == JsonValueKind.String
+                    ? (tEl.GetString() ?? string.Empty)
+                    : string.Empty;
+
+                var prio = Regex.IsMatch(turl, @"HaEK|HaE7|HaEo|HaE8", RegexOptions.IgnoreCase) ? 0 : 1;
+                candidates.Add((url, prio));
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (var cand in candidates.OrderBy(c => c.Priority))
+        {
+            try
+            {
+                using var imgCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                imgCts.CancelAfter(TimeSpan.FromMilliseconds(2600));
+                using var imgReq = new HttpRequestMessage(HttpMethod.Get, cand.Url);
+                imgReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                using var imgResp = await _http.SendAsync(imgReq, HttpCompletionOption.ResponseHeadersRead, imgCts.Token);
+                if (!imgResp.IsSuccessStatusCode) continue;
+
+                var mediaType = imgResp.Content.Headers.ContentType?.MediaType ?? string.Empty;
+                if (!mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var bytes = await imgResp.Content.ReadAsByteArrayAsync(imgCts.Token);
+                if (bytes.Length >= 32_000)
+                {
+                    return cand.Url;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
     }
 }

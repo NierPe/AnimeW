@@ -38,6 +38,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
     public ModularScraperService ModularScrapers { get; }
     public Func<string?, Task<string?>>? PickDownloadsDirectoryAsync { get; set; }
     private readonly HttpClient _http;
+    private readonly HttpClient _streamProxyHttp;
     private readonly SemaphoreSlim _imageProxyGate = new(6, 6);
     private readonly ConcurrentDictionary<string, (byte[] Bytes, string ContentType)> _imageMemCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, List<CatalogItem> Items, int SourcesCount)> _azCatalogCache = new(StringComparer.Ordinal);
@@ -61,6 +62,22 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-StreamPlayer/1.2");
+
+        var streamProxyHandler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.None,
+            AllowAutoRedirect = true,
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+            MaxConnectionsPerServer = 32,
+            SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+            {
+                RemoteCertificateValidationCallback = (_, _, _, _) => true
+            }
+        };
+        _streamProxyHttp = new HttpClient(streamProxyHandler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
 
         Store = new SourceStoreService();
         Telegram = new TelegramService(Store);
@@ -478,6 +495,8 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 ?? new UpdateCheckResult(false, AutoUpdateService.CurrentVersion, null, string.Empty));
         });
 
+        app.MapGet("/api/update/progress", () => Results.Json(Updater.GetDownloadProgress()));
+
         app.MapPost("/api/update/check", async (CancellationToken ct) =>
         {
             try
@@ -611,7 +630,8 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                         fileName = fi.Name,
                         title = Path.GetFileNameWithoutExtension(fi.Name),
                         sizeDisplay = FeedDiscoveryService.FormatBytes(fi.Length),
-                        modifiedAt = fi.LastWriteTimeUtc
+                        modifiedAt = fi.LastWriteTimeUtc,
+                        isDownloading = Streamer.IsSavingAsDownload && string.Equals(Streamer.ActiveFileFullPath, fi.FullName, StringComparison.OrdinalIgnoreCase)
                     };
                 })
                 .OrderByDescending(x => x.modifiedAt)
@@ -633,17 +653,57 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             return Results.Json(new { ok = true });
         });
 
-        app.MapPost("/api/downloads/start", async (StartStreamRequest req, CancellationToken ct) =>
+        app.MapGet("/api/downloads/queue", () =>
+        {
+            return Results.Json(Streamer.GetDownloadQueueSnapshot());
+        });
+
+        app.MapPost("/api/downloads/start", (StartStreamRequest req) =>
         {
             try
             {
-                var status = await Streamer.StartSessionAsync(req with { DownloadOnly = true }, ct);
-                return Results.Json(status);
+                var snapshot = Streamer.EnqueueDownload(req);
+                return Results.Json(snapshot);
             }
             catch (Exception ex)
             {
                 return Results.BadRequest(new { error = ex.Message });
             }
+        });
+
+        app.MapPost("/api/downloads/enqueue-batch", (EnqueueBatchDownloadRequest req) =>
+        {
+            try
+            {
+                var snapshot = Streamer.EnqueueDownloadBatch(req.Items ?? []);
+                return Results.Json(snapshot);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/downloads/cancel", async (CancelDownloadRequest? req) =>
+        {
+            var snapshot = await Streamer.CancelDownloadAsync(req?.Id, req?.Title);
+            return Results.Json(new { ok = true, queue = snapshot });
+        });
+
+        app.MapPost("/api/downloads/open-folder", (PlayOfflineRequest? req) =>
+        {
+            Directory.CreateDirectory(Store.DownloadsDirectory);
+            var safeName = string.IsNullOrWhiteSpace(req?.FileName) ? null : Path.GetFileName(Uri.UnescapeDataString(req.FileName));
+            var fullPath = !string.IsNullOrWhiteSpace(safeName) ? Path.Combine(Store.DownloadsDirectory, safeName) : null;
+
+            var args = !string.IsNullOrWhiteSpace(fullPath) && File.Exists(fullPath)
+                ? $"/select,\"{fullPath}\""
+                : $"\"{Store.DownloadsDirectory}\"";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", args)
+            {
+                UseShellExecute = true
+            });
+            return Results.Json(new { ok = true, directory = Store.DownloadsDirectory });
         });
 
         app.MapPost("/api/downloads/delete", async (PlayOfflineRequest req) =>
@@ -752,6 +812,19 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             await Store.SaveLastSourceAsync(req.Url.Trim());
             var cfg = await Store.GetConfigAsync();
             return Results.Json(cfg);
+        });
+
+        app.MapPost("/api/anime/hero-banners", async (ResolveHeroBannersRequest req, CancellationToken ct) =>
+        {
+            try
+            {
+                var banners = await Artwork.ResolveHeroBannersHdAsync(req.Titles ?? [], ct);
+                return Results.Json(new { banners });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
         });
 
         app.MapPost("/api/anime/episodes", async (FetchAnimeEpisodesRequest req, CancellationToken ct) =>
@@ -1353,7 +1426,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             reqMsg.Headers.TryAddWithoutValidation("Range", rangeVal.ToString());
         }
 
-        using var resp = await _http.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ctx.RequestAborted);
+        using var resp = await _streamProxyHttp.SendAsync(reqMsg, HttpCompletionOption.ResponseHeadersRead, ctx.RequestAborted);
         var contentType = resp.Content.Headers.ContentType?.ToString() ?? string.Empty;
         var finalUri = resp.RequestMessage?.RequestUri ?? new Uri(targetUrl);
         var isM3u8 = finalUri.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||
@@ -1454,9 +1527,11 @@ public sealed partial class LocalApiServer : IAsyncDisposable
         List<CatalogItem> deduped;
         int sourcesCount;
 
+        var isUnfilteredAll = string.IsNullOrWhiteSpace(letter) || string.Equals(letter, "ALL", StringComparison.OrdinalIgnoreCase);
         if (_azCatalogCache.TryGetValue(cacheKey, out var cached) &&
             cached.Items.Count > 0 &&
-            (DateTimeOffset.UtcNow - cached.CachedAt) < TimeSpan.FromMinutes(5))
+            (DateTimeOffset.UtcNow - cached.CachedAt) < TimeSpan.FromMinutes(5) &&
+            (!isUnfilteredAll || !string.IsNullOrWhiteSpace(q) || Discovery.AnimeAv1.FullCatalogCachedCount <= cached.Items.Count))
         {
             deduped = cached.Items;
             sourcesCount = cached.SourcesCount;
@@ -1490,6 +1565,12 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                 }
             }
 
+            if (string.IsNullOrWhiteSpace(sourceUrl) &&
+                !sourceUrls.Any(s => Uri.TryCreate(s, UriKind.Absolute, out var u) && AnimeAv1Service.IsAnimeAv1Uri(u)))
+            {
+                sourceUrls.Add("https://animeav1.com");
+            }
+
             var hasAnimeAv1 = sourceUrls.Any(s => Uri.TryCreate(s, UriKind.Absolute, out var u) && AnimeAv1Service.IsAnimeAv1Uri(u));
             var directItemTasks = new List<Task<List<CatalogItem>>>();
 
@@ -1502,7 +1583,7 @@ public sealed partial class LocalApiServer : IAsyncDisposable
                         try
                         {
                             using var av1Cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            av1Cts.CancelAfter(TimeSpan.FromSeconds(14));
+                            av1Cts.CancelAfter(TimeSpan.FromSeconds(25));
                             return await Discovery.AnimeAv1.FetchAlphabeticalAsync(srcUri, letter, q, av1Cts.Token);
                         }
                         catch

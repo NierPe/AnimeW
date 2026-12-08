@@ -40,6 +40,7 @@ public sealed class AnimeArtworkInfo
     public string DisplayTitle { get; set; } = string.Empty;
     public string? CoverUrl { get; set; }
     public string? BannerUrl { get; set; }
+    public string? HeroBannerUrl { get; set; }
     public string AccentColor { get; set; } = "#6366F1";
     public int? Year { get; set; }
     public int? AverageScore { get; set; }
@@ -203,6 +204,7 @@ public sealed class StreamSessionStatus
     public bool HasMetadata { get; set; }
     public double Progress { get; set; }
     public double ActiveFileProgress { get; set; }
+    public bool IsSavingAsDownload { get; set; }
     public long DownloadSpeedBytes { get; set; }
     public long UploadSpeedBytes { get; set; }
     public int Seeds { get; set; }
@@ -237,6 +239,8 @@ public sealed record FetchAnimeEpisodesRequest(
     string? AnimeTitle = null,
     string? CoverImageUrl = null);
 
+public sealed record ResolveHeroBannersRequest(List<string> Titles);
+
 public sealed record AddSourceRequest(string Name, string Url);
 
 public sealed record SelectSourceRequest(string Url);
@@ -254,6 +258,16 @@ public sealed record UpdateLibraryStatusRequest(string AnimeTitle, string Status
 public sealed record ToggleWatchedEpisodeRequest(string AnimeTitle, string EpisodeTag);
 
 public sealed record UpdateCheckResult(bool UpdateFound, string CurrentVersion, string? LatestVersion, string Message);
+
+public sealed record UpdateProgressSnapshot(
+    bool Downloading,
+    string Stage,
+    double ProgressPercent,
+    long DownloadedBytes,
+    long TotalBytes,
+    double SpeedBytesPerSecond,
+    string? Filename = null,
+    string? Error = null);
 
 public sealed record StartStreamRequest(
     string? Title,
@@ -349,5 +363,28 @@ public sealed class StoryboardResult
     public int ThumbHeight { get; set; }
     public int TotalFrames { get; set; }
     public double DurationSeconds { get; set; }
+}
+
+public sealed record CancelDownloadRequest(string? Id = null, string? Title = null);
+
+public sealed record EnqueueBatchDownloadRequest(List<StartStreamRequest> Items);
+
+public sealed class DownloadQueueItemDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string? AnimeTitle { get; set; }
+    public string? EpisodeTag { get; set; }
+    public string State { get; set; } = "queued";
+    public double Progress { get; set; }
+    public long DownloadSpeedBytes { get; set; }
+    public int Seeds { get; set; }
+}
+
+public sealed class DownloadQueueSnapshot
+{
+    public DownloadQueueItemDto? Active { get; set; }
+    public List<DownloadQueueItemDto> Queued { get; set; } = [];
+    public int TotalCount => (Active is not null ? 1 : 0) + Queued.Count;
 }
 

@@ -10,6 +10,7 @@ using Android.Content.PM;
 using Android.Content.Res;
 using Android.Graphics;
 using Android.Graphics.Drawables;
+using Android.Media;
 using Android.OS;
 using Android.Text;
 using Android.Util;
@@ -61,8 +62,11 @@ public class MainActivity : Activity
     private TextView? _osdEpisodeSub;
     private TextView? _playerTimeCurrent;
     private TextView? _playerTimeTotal;
-    private Button? _bottomPlayPauseBtn;
+    private ImageButton? _bottomPlayPauseBtn;
+    private Bitmap? _playIconBmp;
+    private Bitmap? _pauseIconBmp;
     private Button? _nextEpisodeBtn;
+    private CircularDownloadProgressView? _saveChapterBtn;
     private SeekBar? _seekBar;
     private TextView? _gestureHudText;
     private TextView? _tapCenterAnimView;
@@ -78,6 +82,10 @@ public class MainActivity : Activity
     private long _lastSavedHistoryMs;
     private DateTimeOffset _lastUserInteraction = DateTimeOffset.UtcNow;
     private CancellationTokenSource? _artworkLoadCts;
+    private FrameLayout? _startupSplashOverlay;
+    private MediaPlayer? _startupPlayer;
+    private long _splashShownAtMs;
+    private bool _splashDismissed;
 
     private Handler? _uiHandler;
     private Java.Lang.Runnable? _telemetryRunnable;
@@ -133,6 +141,11 @@ public class MainActivity : Activity
 
             SetContentView(_rootLayout);
             ConfigureSystemBarsAndInsets(_rootLayout);
+            if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            {
+                OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(0, new BackInvokedCallback(this));
+            }
+            ShowStartupSplashAndPlaySound();
 
             _webView.LoadDataWithBaseURL(
                 null,
@@ -160,7 +173,9 @@ public class MainActivity : Activity
             srv.Streamer.StreamReady += OnStreamReady;
             srv.Streamer.DirectStreamReady += OnDirectStreamReady;
             srv.Streamer.SessionFailed += OnSessionFailed;
+            srv.Streamer.DownloadStateChanged += OnDownloadStateChanged;
             srv.Updater.AndroidApkReadyToInstall += apkPath => RunOnUiThread(() => InstallDownloadedApk(apkPath));
+            srv.OpenDownloadsFolder = dir => RunOnUiThread(() => OpenAndroidDownloadsFolder(dir));
 
             await srv.StartAsync().ConfigureAwait(false);
             _server = srv;
@@ -287,9 +302,182 @@ public class MainActivity : Activity
         settings.MixedContentMode = MixedContentHandling.AlwaysAllow;
         settings.AllowFileAccess = true;
 
-        wv.SetWebViewClient(new AnimeWebViewClient());
+        wv.SetWebViewClient(new AnimeWebViewClient(this));
         wv.SetWebChromeClient(new WebChromeClient());
         return wv;
+    }
+
+    private void ShowStartupSplashAndPlaySound()
+    {
+        if (_rootLayout is null || _startupSplashOverlay is not null) return;
+        var density = Resources?.DisplayMetrics?.Density ?? 2.5f;
+        _splashShownAtMs = SystemClock.ElapsedRealtime();
+        _splashDismissed = false;
+
+        var overlay = new FrameLayout(this)
+        {
+            Clickable = true,
+            Focusable = true
+        };
+        overlay.SetBackgroundColor(Color.ParseColor("#07090E"));
+
+        // Resplandor radial naranja sutil detrás del logo
+        var glowSize = (int)(320 * density);
+        var glowView = new View(this);
+        var glowDrawable = new GradientDrawable();
+        glowDrawable.SetShape(ShapeType.Oval);
+        glowDrawable.SetGradientType(GradientType.RadialGradient);
+        glowDrawable.SetGradientRadius(glowSize / 2f);
+        glowDrawable.SetColors([Color.Argb(105, 244, 117, 33), Color.Argb(32, 244, 117, 33), Color.Transparent]);
+        glowView.Background = glowDrawable;
+        glowView.Alpha = 0f;
+        glowView.ScaleX = 0.65f;
+        glowView.ScaleY = 0.65f;
+        overlay.AddView(glowView, new FrameLayout.LayoutParams(glowSize, glowSize) { Gravity = GravityFlags.Center });
+
+        var centerBox = new LinearLayout(this)
+        {
+            Orientation = Orientation.Vertical
+        };
+        centerBox.SetGravity(GravityFlags.CenterHorizontal);
+
+        // Logo oficial AnimeW desde Assets (fallback al ícono launcher)
+        var logoView = new ImageView(this);
+        logoView.SetScaleType(ImageView.ScaleType.FitCenter);
+        try
+        {
+            using var s = Assets?.Open("wwwroot/assets/animew-logo.png");
+            if (s is not null)
+            {
+                var bmp = BitmapFactory.DecodeStream(s);
+                if (bmp is not null) logoView.SetImageBitmap(bmp);
+            }
+        }
+        catch
+        {
+            logoView.SetImageResource(Resource.Drawable.ic_launcher_foreground);
+        }
+
+        logoView.Alpha = 0f;
+        logoView.ScaleX = 0.72f;
+        logoView.ScaleY = 0.72f;
+        logoView.TranslationY = 18 * density;
+        centerBox.AddView(logoView, new LinearLayout.LayoutParams((int)(230 * density), (int)(74 * density)));
+
+        var subText = new TextView(this)
+        {
+            Text = "Tu universo anime",
+            TextSize = 12f
+        };
+        subText.SetTextColor(Color.Argb(185, 228, 228, 231));
+        subText.Gravity = GravityFlags.CenterHorizontal;
+        subText.Alpha = 0f;
+        var subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            TopMargin = (int)(8 * density)
+        };
+        centerBox.AddView(subText, subLp);
+
+        // Barra fina animada de carga en naranja
+        var trackW = (int)(136 * density);
+        var trackH = Math.Max(3, (int)(3 * density));
+        var barTrack = new FrameLayout(this)
+        {
+            Background = MakeRoundedBg("#1E2028", 99, density)
+        };
+        var barFill = new View(this)
+        {
+            Background = MakeRoundedBg("#F47521", 99, density),
+            PivotX = 0f,
+            ScaleX = 0.04f
+        };
+        barTrack.AddView(barFill, new FrameLayout.LayoutParams(trackW, trackH));
+        barTrack.Alpha = 0f;
+        var barLp = new LinearLayout.LayoutParams(trackW, trackH)
+        {
+            TopMargin = (int)(20 * density)
+        };
+        centerBox.AddView(barTrack, barLp);
+
+        overlay.AddView(centerBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Center
+        });
+
+        _startupSplashOverlay = overlay;
+        _rootLayout.AddView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        // Animaciones de entrada suaves
+        glowView.Animate()?.Alpha(1f).ScaleX(1.18f).ScaleY(1.18f).SetDuration(1100)?.Start();
+        logoView.Animate()?
+            .Alpha(1f)
+            .ScaleX(1f)
+            .ScaleY(1f)
+            .TranslationY(0f)
+            .SetDuration(650)?
+            .SetInterpolator(new global::Android.Views.Animations.OvershootInterpolator(1.25f))?
+            .Start();
+        subText.Animate()?.Alpha(1f).SetStartDelay(220)?.SetDuration(480)?.Start();
+        barTrack.Animate()?.Alpha(1f).SetStartDelay(260)?.SetDuration(300)?.Start();
+        barFill.Animate()?.ScaleX(1f).SetStartDelay(260)?.SetDuration(1350)?.Start();
+
+        // Sonido armónico nativo al iniciar
+        try
+        {
+            var player = MediaPlayer.Create(this, Resource.Raw.startup_chime);
+            if (player is not null)
+            {
+                player.SetVolume(0.75f, 0.75f);
+                player.Completion += (_, _) =>
+                {
+                    try { player.Release(); } catch { }
+                    if (ReferenceEquals(_startupPlayer, player)) _startupPlayer = null;
+                };
+                _startupPlayer = player;
+                player.Start();
+            }
+        }
+        catch
+        {
+        }
+
+        // Seguridad: nunca dejar bloqueado el splash más de 5 segundos
+        _uiHandler?.PostDelayed(() => DismissStartupSplash(forceNow: true), 5000);
+    }
+
+    private void DismissStartupSplash(bool forceNow = false)
+    {
+        if (_splashDismissed || _startupSplashOverlay is null) return;
+        var elapsed = SystemClock.ElapsedRealtime() - _splashShownAtMs;
+        const long minSplashMs = 1650;
+        if (!forceNow && elapsed < minSplashMs)
+        {
+            _uiHandler?.PostDelayed(() => DismissStartupSplash(forceNow: true), minSplashMs - elapsed);
+            return;
+        }
+
+        _splashDismissed = true;
+        var overlay = _startupSplashOverlay;
+        overlay.Animate()?
+            .Alpha(0f)
+            .ScaleX(1.04f)
+            .ScaleY(1.04f)
+            .SetDuration(340)?
+            .WithEndAction(new Java.Lang.Runnable(() =>
+            {
+                try
+                {
+                    _rootLayout?.RemoveView(overlay);
+                }
+                catch
+                {
+                }
+                if (ReferenceEquals(_startupSplashOverlay, overlay))
+                {
+                    _startupSplashOverlay = null;
+                }
+            }))?
+            .Start();
     }
 
     private void EnsurePlayerOverlayBuilt()
@@ -313,6 +501,11 @@ public class MainActivity : Activity
 
         _videoView.Prepared += (_, _) =>
         {
+            if (!_isPlayerVisible)
+            {
+                try { _videoView.StopPlayback(); } catch { }
+                return;
+            }
             _isVideoPlayingReady = true;
             if (_bufferingCard is not null) _bufferingCard.Visibility = ViewStates.Gone;
             if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Visible;
@@ -324,7 +517,7 @@ public class MainActivity : Activity
             }
 
             _videoView.Start();
-            if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "⏸";
+            _bottomPlayPauseBtn?.SetImageBitmap(_pauseIconBmp);
         };
 
         _videoView.Completion += (_, _) =>
@@ -335,7 +528,7 @@ public class MainActivity : Activity
             }
             else
             {
-                if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "▶";
+                _bottomPlayPauseBtn?.SetImageBitmap(_playIconBmp);
                 if (_osdContainer is not null) _osdContainer.Visibility = ViewStates.Visible;
             }
         };
@@ -407,8 +600,21 @@ public class MainActivity : Activity
         rotateBtn.ContentDescription = "Girar pantalla";
         rotateBtn.Click += (_, _) => ToggleOrientation();
 
+        _saveChapterBtn = new CircularDownloadProgressView(this, density)
+        {
+            ContentDescription = "Descargar capítulo"
+        };
+        _saveChapterBtn.Click += (_, _) =>
+        {
+            _lastUserInteraction = DateTimeOffset.UtcNow;
+            if (_server is null || _saveChapterBtn.IsDownloading) return;
+            _server.Streamer.MarkCurrentSessionForDownload();
+            _saveChapterBtn.SetDownloadState(true, 0.0);
+        };
+
         topBar.AddView(backBtn, new LinearLayout.LayoutParams(Dp(34), Dp(34)));
         topBar.AddView(titleStack, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
+        topBar.AddView(_saveChapterBtn, new LinearLayout.LayoutParams(Dp(34), Dp(34)) { RightMargin = Dp(8) });
         topBar.AddView(rotateBtn, new LinearLayout.LayoutParams(Dp(34), Dp(34)));
 
         _osdContainer.AddView(topBar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
@@ -468,13 +674,47 @@ public class MainActivity : Activity
         var bottomRewBtn = MakeMinimalOsdButton("−10s", "#14FFFFFF", null, density);
         bottomRewBtn.Click += (_, _) => SeekRelativeMs(-10000);
 
-        _bottomPlayPauseBtn = MakeMinimalOsdButton("⏸", "#14FFFFFF", null, density, 13f);
+        _playIconBmp = MakeVectorBitmap((canvas, paint, s) =>
+        {
+            paint.SetStyle(Paint.Style.Fill);
+            var p = new global::Android.Graphics.Path();
+            p.MoveTo(s * 0.36f, s * 0.26f);
+            p.LineTo(s * 0.72f, s * 0.50f);
+            p.LineTo(s * 0.36f, s * 0.74f);
+            p.Close();
+            canvas.DrawPath(p, paint);
+        }, 32f, density);
+        _pauseIconBmp = MakeVectorBitmap((canvas, paint, s) =>
+        {
+            paint.StrokeWidth = Math.Max(2.2f, 2.2f * density);
+            canvas.DrawLine(s * 0.38f, s * 0.28f, s * 0.38f, s * 0.72f, paint);
+            canvas.DrawLine(s * 0.62f, s * 0.28f, s * 0.62f, s * 0.72f, paint);
+        }, 32f, density);
+
+        _bottomPlayPauseBtn = new ImageButton(this);
+        _bottomPlayPauseBtn.SetImageBitmap(_pauseIconBmp);
+        _bottomPlayPauseBtn.SetScaleType(ImageView.ScaleType.CenterInside);
+        _bottomPlayPauseBtn.SetPadding(0, 0, 0, 0);
+        _bottomPlayPauseBtn.Background = MakeRoundedBg("#14FFFFFF", 16f, density);
         _bottomPlayPauseBtn.Click += (_, _) => TogglePlayPause();
 
         var bottomFwdBtn = MakeMinimalOsdButton("+10s", "#14FFFFFF", null, density);
         bottomFwdBtn.Click += (_, _) => SeekRelativeMs(10000);
 
-        var bottomRotateBtn = MakeMinimalOsdButton("⛶", "#14FFFFFF", null, density, 13f);
+        var bottomRotateBtn = MakeVectorIconButton((canvas, paint, s) =>
+        {
+            var m = s * 0.28f;
+            var len = s * 0.14f;
+            var r = s - m;
+            canvas.DrawLine(m, m, m + len, m, paint);
+            canvas.DrawLine(m, m, m, m + len, paint);
+            canvas.DrawLine(r, m, r - len, m, paint);
+            canvas.DrawLine(r, m, r, m + len, paint);
+            canvas.DrawLine(m, r, m + len, r, paint);
+            canvas.DrawLine(m, r, m, r - len, paint);
+            canvas.DrawLine(r, r, r - len, r, paint);
+            canvas.DrawLine(r, r, r, r - len, paint);
+        }, 32f, "#14FFFFFF", density);
         bottomRotateBtn.Click += (_, _) =>
         {
             _lastUserInteraction = DateTimeOffset.UtcNow;
@@ -482,11 +722,11 @@ public class MainActivity : Activity
         };
 
         cmdLeft.AddView(bottomRewBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
-        cmdLeft.AddView(_bottomPlayPauseBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
+        cmdLeft.AddView(_bottomPlayPauseBtn, new LinearLayout.LayoutParams(Dp(32), Dp(32)) { RightMargin = Dp(6) });
         cmdLeft.AddView(bottomFwdBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
-        cmdLeft.AddView(bottomRotateBtn);
+        cmdLeft.AddView(bottomRotateBtn, new LinearLayout.LayoutParams(Dp(32), Dp(32)));
 
-        _nextEpisodeBtn = MakeMinimalOsdButton("⏭ Siguiente", "#E6F47521", "#FF9F43", density);
+        _nextEpisodeBtn = MakeMinimalOsdButton("Siguiente", "#E6F47521", "#FF9F43", density);
         _nextEpisodeBtn.Visibility = ViewStates.Gone;
         _nextEpisodeBtn.Click += async (_, _) => await PlayNextEpisodeAsync();
 
@@ -623,7 +863,7 @@ public class MainActivity : Activity
                                 var targetVol = Math.Clamp((int)Math.Round(startVolume + deltaRatio * maxVol), 0, maxVol);
                                 amMove.SetStreamVolume(global::Android.Media.Stream.Music, targetVol, 0);
                                 var pct = (int)Math.Round(targetVol * 100.0 / maxVol);
-                                ShowGestureHud($"🔊 {pct}%");
+                                ShowGestureHud($"Volumen {pct}%");
                             }
                         }
                         else if (Window is not null)
@@ -635,7 +875,7 @@ public class MainActivity : Activity
                                 lp.ScreenBrightness = targetBright;
                                 Window.Attributes = lp;
                                 var pct = (int)Math.Round(targetBright * 100.0);
-                                ShowGestureHud($"☀ {pct}%");
+                                ShowGestureHud($"Brillo {pct}%");
                             }
                         }
                     }
@@ -763,7 +1003,7 @@ public class MainActivity : Activity
         _rootLayout.AddView(_playerOverlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
     }
 
-    private ImageButton MakeVectorIconButton(Action<Canvas, Paint, float> drawIcon, float sizeDp, string bgHex, float density)
+    private Bitmap MakeVectorBitmap(Action<Canvas, Paint, float> drawIcon, float sizeDp, float density)
     {
         var px = (int)Math.Round(sizeDp * density);
         var bmp = Bitmap.CreateBitmap(px, px, Bitmap.Config.Argb8888!);
@@ -777,6 +1017,12 @@ public class MainActivity : Activity
             paint.StrokeJoin = Paint.Join.Round;
             drawIcon(canvas, paint, px);
         }
+        return bmp;
+    }
+
+    private ImageButton MakeVectorIconButton(Action<Canvas, Paint, float> drawIcon, float sizeDp, string bgHex, float density)
+    {
+        var bmp = MakeVectorBitmap(drawIcon, sizeDp, density);
 
         var btn = new ImageButton(this);
         btn.SetImageBitmap(bmp);
@@ -875,6 +1121,9 @@ public class MainActivity : Activity
                 if (_osdEpisodeSub is not null) _osdEpisodeSub.Text = epSub;
                 if (_nextEpisodeBtn is not null)
                     _nextEpisodeBtn.Visibility = meta.HasNextEpisode ? ViewStates.Visible : ViewStates.Gone;
+
+                var alreadyDownloaded = _server?.Streamer.FindExistingDownloadedFile(meta.EpisodeTitle) is not null;
+                _saveChapterBtn?.SetDownloadState(alreadyDownloaded, alreadyDownloaded ? 100.0 : 0.0);
 
                 if (_loadingPosterImg is not null) _loadingPosterImg.SetImageBitmap(null);
                 if (_loadingBackdropImg is not null) _loadingBackdropImg.SetImageBitmap(null);
@@ -991,9 +1240,9 @@ public class MainActivity : Activity
         {
             try
             {
+                if (!_isPlayerVisible) return;
                 EnsurePlayerOverlayBuilt();
                 _activePlaybackUrl = streamUrl;
-                _isPlayerVisible = true;
 
                 if (_osdEpisodeSub is not null && !string.IsNullOrWhiteSpace(title))
                 {
@@ -1108,16 +1357,29 @@ public class MainActivity : Activity
 
             try
             {
-                if (!_isVideoPlayingReady && _server is not null)
+                if (_server is not null)
                 {
                     var st = _server.Streamer.GetStatus();
-                    if (st.Active && st.DownloadSpeedBytes > 0 && _loadingStatusText is not null)
+                    if (!_isVideoPlayingReady && st.Active && st.DownloadSpeedBytes > 0 && _loadingStatusText is not null)
                     {
                         var mbps = st.DownloadSpeedBytes / (1024.0 * 1024.0);
                         _loadingStatusText.Text = $"Cargando P2P · {mbps:0.0} MB/s · {st.Seeds} seeds ({st.ActiveFileProgress:0}%)";
                     }
+
+                    if (_saveChapterBtn is not null)
+                    {
+                        if (_server.Streamer.IsSavingAsDownload)
+                        {
+                            _saveChapterBtn.SetDownloadState(true, st.ActiveFileProgress);
+                        }
+                        else if (_saveChapterBtn.IsDownloading && _server.Streamer.FindExistingDownloadedFile(_currentMeta?.EpisodeTitle) is null)
+                        {
+                            _saveChapterBtn.SetDownloadState(false, 0.0);
+                        }
+                    }
                 }
-                else if (_videoView is { Duration: > 0 } vv)
+
+                if (_isVideoPlayingReady && _videoView is { Duration: > 0 } vv)
                 {
                     var pos = vv.CurrentPosition;
                     var len = vv.Duration;
@@ -1202,7 +1464,18 @@ public class MainActivity : Activity
 
         if (_server is not null)
         {
-            try { await _server.Streamer.StopSessionAsync(); } catch { }
+            try
+            {
+                if (_server.Streamer.IsSavingAsDownload && _server.Streamer.GetStatus().ActiveFileProgress < 99.9)
+                {
+                    await _server.Streamer.DetachPlaybackToBackgroundDownloadAsync();
+                }
+                else
+                {
+                    await _server.Streamer.StopSessionAsync();
+                }
+            }
+            catch { }
             RunOnUiThread(() => _webView?.EvaluateJavascript("window.refreshAppConfig && window.refreshAppConfig()", null));
         }
     }
@@ -1224,21 +1497,31 @@ public class MainActivity : Activity
 
         if (keyCode == Keycode.Back)
         {
-            if (_isPlayerVisible)
-            {
-                _ = ClosePlayerAsync();
-                return true;
-            }
-            if (_webView is not null)
-            {
-                // Si algún modal/drawer o barra de búsqueda expandida está abierto en JS, cerrarlo primero con botón Atrás!
-                _webView.EvaluateJavascript(
-                    "(function(){var ids=['metaDetailsDrawer','settingsModal','randomPickerModal','welcomeModal','updatePromptModal','remoteControlModal'];for(var i=0;i<ids.length;i++){var m=document.getElementById(ids[i]);if(m&&!m.classList.contains('hidden')){m.classList.add('hidden');return 'closed';}}var sf=document.getElementById('searchForm');if(sf&&sf.classList.contains('expanded')){sf.classList.remove('expanded');document.querySelector('.topbar')?.classList.remove('search-open');return 'closed';}return 'none';})()",
-                    new BackJsCallback(this));
-                return true;
-            }
+            return HandleBackNavigation();
         }
         return base.OnKeyDown(keyCode, e);
+    }
+
+    private sealed class BackInvokedCallback(MainActivity activity) : Java.Lang.Object, global::Android.Window.IOnBackInvokedCallback
+    {
+        public void OnBackInvoked() => activity.RunOnUiThread(() => activity.HandleBackNavigation());
+    }
+
+    private bool HandleBackNavigation()
+    {
+        if (_isPlayerVisible)
+        {
+            _ = ClosePlayerAsync();
+            return true;
+        }
+        if (_webView is not null)
+        {
+            _webView.EvaluateJavascript(
+                "(function(){ if (window.animewHandleAndroidBack) return window.animewHandleAndroidBack(); return 'exit'; })()",
+                new BackJsCallback(this));
+            return true;
+        }
+        return false;
     }
 
     private sealed class BackJsCallback(MainActivity activity) : Java.Lang.Object, IValueCallback
@@ -1246,7 +1529,7 @@ public class MainActivity : Activity
         public void OnReceiveValue(Java.Lang.Object? value)
         {
             var str = value?.ToString()?.Trim('"');
-            if (str == "closed") return;
+            if (str == "handled" || str == "closed") return;
             if (activity._webView is { } wv && wv.CanGoBack())
             {
                 wv.GoBack();
@@ -1311,12 +1594,73 @@ public class MainActivity : Activity
     {
         base.OnDestroy();
         _artworkLoadCts?.Cancel();
+        try
+        {
+            _startupPlayer?.Stop();
+            _startupPlayer?.Release();
+            _startupPlayer = null;
+        }
+        catch
+        {
+        }
         _remoteController?.Dispose();
         _videoView?.StopPlayback();
         if (_server is not null)
         {
             _ = _server.DisposeAsync().AsTask();
         }
+    }
+
+    private void OpenAndroidDownloadsFolder(string dir)
+    {
+        try
+        {
+            var intent = new Intent(global::Android.App.DownloadManager.ActionViewDownloads);
+            intent.AddFlags(ActivityFlags.NewTask);
+            StartActivity(intent);
+        }
+        catch
+        {
+            Toast.MakeText(this, $"Carpeta: {dir}", ToastLength.Long)?.Show();
+        }
+    }
+
+    private DateTimeOffset _lastNotifUpdateUtc = DateTimeOffset.MinValue;
+    private bool _fgDownloadServiceActive;
+
+    private void OnDownloadStateChanged(bool isDownloading, string? title, double progressPct, int queuedCount)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (isDownloading && _fgDownloadServiceActive && (now - _lastNotifUpdateUtc).TotalMilliseconds < 1200)
+        {
+            return;
+        }
+        _lastNotifUpdateUtc = now;
+
+        try
+        {
+            if (isDownloading)
+            {
+                _fgDownloadServiceActive = true;
+                var intent = new Intent(this, typeof(DownloadForegroundService));
+                intent.SetAction(DownloadForegroundService.ActionUpdate);
+                intent.PutExtra(DownloadForegroundService.ExtraTitle, title ?? "Capítulo");
+                intent.PutExtra(DownloadForegroundService.ExtraProgress, (int)Math.Clamp(Math.Round(progressPct), 0, 100));
+                intent.PutExtra(DownloadForegroundService.ExtraQueued, queuedCount);
+                if (OperatingSystem.IsAndroidVersionAtLeast(26))
+                    StartForegroundService(intent);
+                else
+                    StartService(intent);
+            }
+            else if (_fgDownloadServiceActive)
+            {
+                _fgDownloadServiceActive = false;
+                var intent = new Intent(this, typeof(DownloadForegroundService));
+                intent.SetAction(DownloadForegroundService.ActionStop);
+                StartService(intent);
+            }
+        }
+        catch { }
     }
 
     private void InstallDownloadedApk(string apkPath)
@@ -1406,14 +1750,14 @@ public class MainActivity : Activity
         if (_videoView.IsPlaying)
         {
             _videoView.Pause();
-            if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "▶";
-            PlayTapBurstAnimation(_tapCenterAnimView, "⏸");
+            _bottomPlayPauseBtn?.SetImageBitmap(_playIconBmp);
+            PlayTapBurstAnimation(_tapCenterAnimView, "Pausado");
         }
         else
         {
             _videoView.Start();
-            if (_bottomPlayPauseBtn is not null) _bottomPlayPauseBtn.Text = "⏸";
-            PlayTapBurstAnimation(_tapCenterAnimView, "▶");
+            _bottomPlayPauseBtn?.SetImageBitmap(_pauseIconBmp);
+            PlayTapBurstAnimation(_tapCenterAnimView, "Play");
         }
     }
 
@@ -1431,11 +1775,11 @@ public class MainActivity : Activity
             if (_playerTimeCurrent is not null) _playerTimeCurrent.Text = FormatMs(target);
             if (deltaMs >= 0)
             {
-                PlayTapBurstAnimation(_tapRightAnimView, "+10s\n⏩");
+                PlayTapBurstAnimation(_tapRightAnimView, "+10s");
             }
             else
             {
-                PlayTapBurstAnimation(_tapLeftAnimView, "-10s\n⏪");
+                PlayTapBurstAnimation(_tapLeftAnimView, "-10s");
             }
         }
     }
@@ -1482,11 +1826,123 @@ public class MainActivity : Activity
         }
     }
 
-    private sealed class AnimeWebViewClient : WebViewClient
+    private sealed class AnimeWebViewClient(MainActivity activity) : WebViewClient
     {
         public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request)
         {
             return false;
+        }
+
+        public override void OnPageFinished(WebView? view, string? url)
+        {
+            base.OnPageFinished(view, url);
+            if (!string.IsNullOrWhiteSpace(url) &&
+                (url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                 url.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase)))
+            {
+                activity.DismissStartupSplash();
+            }
+        }
+    }
+
+    private sealed class CircularDownloadProgressView : global::Android.Views.View
+    {
+        private readonly float _density;
+        private readonly Paint _bgPaint = new(PaintFlags.AntiAlias);
+        private readonly Paint _iconPaint = new(PaintFlags.AntiAlias);
+        private readonly Paint _trackPaint = new(PaintFlags.AntiAlias);
+        private readonly Paint _arcPaint = new(PaintFlags.AntiAlias);
+        private readonly Paint _textPaint = new(PaintFlags.AntiAlias);
+        private readonly RectF _arcRect = new();
+
+        public bool IsDownloading { get; private set; }
+        public double ProgressPercent { get; private set; }
+
+        public CircularDownloadProgressView(global::Android.Content.Context context, float density) : base(context)
+        {
+            _density = density;
+            Clickable = true;
+            Focusable = true;
+
+            _bgPaint.SetStyle(Paint.Style.Fill);
+            _bgPaint.Color = Color.ParseColor("#1EFFFFFF");
+
+            _iconPaint.SetStyle(Paint.Style.Stroke);
+            _iconPaint.Color = Color.White;
+            _iconPaint.StrokeWidth = Math.Max(2f, 1.9f * density);
+            _iconPaint.StrokeCap = Paint.Cap.Round;
+            _iconPaint.StrokeJoin = Paint.Join.Round;
+
+            _trackPaint.SetStyle(Paint.Style.Stroke);
+            _trackPaint.Color = Color.ParseColor("#33FFFFFF");
+            _trackPaint.StrokeWidth = Math.Max(2.2f, 2.4f * density);
+
+            _arcPaint.SetStyle(Paint.Style.Stroke);
+            _arcPaint.Color = Color.ParseColor("#FF9F43");
+            _arcPaint.StrokeWidth = Math.Max(2.2f, 2.4f * density);
+            _arcPaint.StrokeCap = Paint.Cap.Round;
+
+            _textPaint.SetStyle(Paint.Style.Fill);
+            _textPaint.Color = Color.White;
+            _textPaint.TextAlign = Paint.Align.Center;
+            _textPaint.SetTypeface(Typeface.DefaultBold);
+        }
+
+        public void SetDownloadState(bool isDownloading, double progressPercent)
+        {
+            var clamped = Math.Clamp(progressPercent, 0.0, 100.0);
+            if (IsDownloading == isDownloading && Math.Abs(ProgressPercent - clamped) < 0.2)
+                return;
+
+            IsDownloading = isDownloading;
+            ProgressPercent = clamped;
+            Invalidate();
+        }
+
+        protected override void OnDraw(Canvas canvas)
+        {
+            base.OnDraw(canvas);
+            var w = Width;
+            var h = Height;
+            var s = Math.Min(w, h);
+            if (s <= 0) return;
+
+            var cx = w / 2f;
+            var cy = h / 2f;
+            var outerR = s / 2f;
+
+            canvas.DrawCircle(cx, cy, outerR, _bgPaint);
+
+            if (!IsDownloading)
+            {
+                // Icono de descarga: flecha abajo + barra inferior
+                canvas.DrawLine(cx, s * 0.24f, cx, s * 0.60f, _iconPaint);
+                canvas.DrawLine(s * 0.34f, s * 0.47f, cx, s * 0.61f, _iconPaint);
+                canvas.DrawLine(s * 0.66f, s * 0.47f, cx, s * 0.61f, _iconPaint);
+                canvas.DrawLine(s * 0.28f, s * 0.74f, s * 0.72f, s * 0.74f, _iconPaint);
+                return;
+            }
+
+            var pad = Math.Max(2.5f * _density, _arcPaint.StrokeWidth / 2f + 1.5f);
+            var ringR = outerR - pad;
+            _arcRect.Set(cx - ringR, cy - ringR, cx + ringR, cy + ringR);
+
+            canvas.DrawCircle(cx, cy, ringR, _trackPaint);
+
+            var isDone = ProgressPercent >= 99.9;
+            _arcPaint.Color = Color.ParseColor(isDone ? "#10B981" : "#FF9F43");
+            if (ProgressPercent > 0.1)
+            {
+                var sweep = (float)(Math.Clamp(ProgressPercent, 0.0, 100.0) * 3.6);
+                canvas.DrawArc(_arcRect, -90f, sweep, false, _arcPaint);
+            }
+
+            var pctInt = Math.Clamp((int)Math.Round(ProgressPercent), 0, 100);
+            _textPaint.Color = Color.ParseColor(isDone ? "#6EE7B7" : "#F8FAFC");
+            _textPaint.TextSize = (pctInt >= 100 ? 7.8f : 9.0f) * _density;
+            var fm = _textPaint.GetFontMetrics();
+            var textY = fm is not null ? cy - (fm.Ascent + fm.Descent) / 2f : cy + (_textPaint.TextSize * 0.35f);
+            canvas.DrawText($"{pctInt}%", cx, textY, _textPaint);
         }
     }
 }

@@ -551,11 +551,31 @@ public sealed class SourceStoreService
         }
     }
 
+    private static AppConfig CreateDefaultConfig()
+    {
+        const string defaultUrl = "https://animeav1.com/";
+        return new AppConfig
+        {
+            LastSourceUrl = defaultUrl,
+            HasSeenWelcome = true,
+            SavedSources =
+            [
+                new SavedSource
+                {
+                    Name = "AnimeAV1",
+                    Url = defaultUrl,
+                    AddedAt = DateTimeOffset.UtcNow,
+                    LastUsedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        };
+    }
+
     private async Task<AppConfig> LoadInternalAsync()
     {
         if (!File.Exists(_configPath))
         {
-            var initial = new AppConfig();
+            var initial = CreateDefaultConfig();
             await SaveInternalAsync(initial);
             return initial;
         }
@@ -563,13 +583,28 @@ public sealed class SourceStoreService
         try
         {
             await using var fs = File.OpenRead(_configPath);
-            var cfg = await JsonSerializer.DeserializeAsync<AppConfig>(fs, JsonOptions) ?? new AppConfig();
+            var cfg = await JsonSerializer.DeserializeAsync<AppConfig>(fs, JsonOptions) ?? CreateDefaultConfig();
+            if (cfg.SavedSources.Count == 0 &&
+                string.IsNullOrWhiteSpace(cfg.LastSourceUrl))
+            {
+                const string defaultUrl = "https://animeav1.com/";
+                cfg.LastSourceUrl = defaultUrl;
+                cfg.HasSeenWelcome = true;
+                cfg.SavedSources.Add(new SavedSource
+                {
+                    Name = "AnimeAV1",
+                    Url = defaultUrl,
+                    AddedAt = DateTimeOffset.UtcNow,
+                    LastUsedAt = DateTimeOffset.UtcNow
+                });
+                await SaveInternalAsync(cfg);
+            }
             ApplyEffectiveDownloadsDir(cfg);
             return cfg;
         }
         catch
         {
-            return new AppConfig();
+            return CreateDefaultConfig();
         }
     }
 

@@ -4,6 +4,11 @@ using AnimeW.Models;
 using AnimeW.Server;
 using AnimeW.Services;
 
+if (args.Contains("--downloads-test"))
+{
+    return await RunDownloadQueueTestsAsync();
+}
+
 if (args.Contains("--serve"))
 {
     await using var liveServer = new LocalApiServer();
@@ -301,4 +306,214 @@ static async Task<bool> ProbeRemoteStreamAsync(string streamUrl, string? referer
     await proc.WaitForExitAsync();
     Console.WriteLine($"  [ffprobe] exit={proc.ExitCode} out='{stdout.Trim()}' err='{(stderr.Length > 120 ? stderr[..120] : stderr).Trim()}'");
     return proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout);
+}
+
+static async Task<int> RunDownloadQueueTestsAsync()
+{
+    var p = 0;
+    var f = 0;
+    void Check(bool cond, string label)
+    {
+        if (cond) { p++; Console.WriteLine($"[PASS] {label}"); }
+        else { f++; Console.WriteLine($"[FAIL] {label}"); }
+    }
+
+    // 1. Mock local HTTP Range server (3 MB test payload with slight delay so we can test queue + cancel)
+    const int payloadSize = 3 * 1024 * 1024;
+    var payload = new byte[payloadSize];
+    for (var i = 0; i < payload.Length; i++) payload[i] = (byte)(i % 251);
+
+    var mockListener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    mockListener.Start();
+    var mockPort = ((System.Net.IPEndPoint)mockListener.LocalEndpoint).Port;
+    using var mockCts = new CancellationTokenSource();
+    _ = Task.Run(async () =>
+    {
+        while (!mockCts.IsCancellationRequested)
+        {
+            try
+            {
+                var client = await mockListener.AcceptTcpClientAsync(mockCts.Token);
+                _ = Task.Run(async () =>
+                {
+                    using (client)
+                    await using (var ns = client.GetStream())
+                    {
+                        var buf = new byte[4096];
+                        var n = await ns.ReadAsync(buf, mockCts.Token);
+                        if (n <= 0) return;
+                        var reqText = System.Text.Encoding.ASCII.GetString(buf, 0, n);
+                        var slow = reqText.Contains("/slow", StringComparison.OrdinalIgnoreCase);
+
+                        long start = 0, end = payloadSize - 1;
+                        var isRange = false;
+                        var m = System.Text.RegularExpressions.Regex.Match(reqText, @"Range:\s*bytes=(\d+)-(\d*)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            isRange = true;
+                            start = long.Parse(m.Groups[1].Value);
+                            end = string.IsNullOrEmpty(m.Groups[2].Value) ? payloadSize - 1 : Math.Min(payloadSize - 1, long.Parse(m.Groups[2].Value));
+                        }
+
+                        var len = end - start + 1;
+                        var header = isRange
+                            ? $"HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{payloadSize}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                            : $"HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n";
+                        var hBytes = System.Text.Encoding.ASCII.GetBytes(header);
+                        await ns.WriteAsync(hBytes, mockCts.Token);
+
+                        var pos = (int)start;
+                        var remaining = (int)len;
+                        while (remaining > 0 && !mockCts.IsCancellationRequested)
+                        {
+                            var chunk = Math.Min(remaining, 32 * 1024);
+                            await ns.WriteAsync(payload.AsMemory(pos, chunk), mockCts.Token);
+                            pos += chunk;
+                            remaining -= chunk;
+                            if (slow) await Task.Delay(35, mockCts.Token);
+                        }
+                    }
+                });
+            }
+            catch { break; }
+        }
+    });
+
+    await using var srv = new LocalApiServer();
+    var playbackFired = 0;
+    var fgStarted = false;
+    var fgStopped = false;
+    srv.Streamer.DirectStreamReady += (_, _, _) => Interlocked.Increment(ref playbackFired);
+    srv.Streamer.StreamReady += (_, _) => Interlocked.Increment(ref playbackFired);
+    srv.Streamer.DownloadStateChanged += (active, _, _, _) =>
+    {
+        if (active) fgStarted = true;
+        else if (fgStarted) fgStopped = true;
+    };
+
+    await srv.StartAsync();
+    using var apiHttp = new HttpClient { BaseAddress = new Uri(srv.BaseUrl), Timeout = TimeSpan.FromSeconds(15) };
+
+    var testPrefix = $"TestAnime_{Guid.NewGuid():N}";
+    var ep1Title = $"{testPrefix} — Ep. 1";
+    var ep2Title = $"{testPrefix} — Ep. 2";
+    var ep3Title = $"{testPrefix} — Ep. 3";
+
+    try
+    {
+        // Enqueue 3 episodes sequentially via API
+        var r1 = await apiHttp.PostAsJsonAsync("/api/downloads/start", new StartStreamRequest(ep1Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/slow1.mp4", DownloadOnly: true));
+        Check(r1.IsSuccessStatusCode, "POST /api/downloads/start Ep 1 succeeds");
+        await Task.Delay(120);
+
+        var r2 = await apiHttp.PostAsJsonAsync("/api/downloads/start", new StartStreamRequest(ep2Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/slow2.mp4", DownloadOnly: true));
+        var r3 = await apiHttp.PostAsJsonAsync("/api/downloads/start", new StartStreamRequest(ep3Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/fast3.mp4", DownloadOnly: true));
+        Check(r2.IsSuccessStatusCode && r3.IsSuccessStatusCode, "POST /api/downloads/start Ep 2 & Ep 3 succeed");
+
+        var qSnap = await apiHttp.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+        Check(qSnap?.Active is not null && qSnap.Active.Title == ep1Title, $"Ep 1 is active (got '{qSnap?.Active?.Title}')");
+        Check(qSnap?.Queued.Count == 2 && qSnap.Queued[0].Title == ep2Title && qSnap.Queued[1].Title == ep3Title,
+            $"Ep 2 and Ep 3 are queued in order (count={qSnap?.Queued.Count})");
+
+        // Cancel ONLY queued Ep 2 -> Ep 1 must keep downloading and Ep 3 must stay queued
+        var ep2Id = qSnap!.Queued[0].Id;
+        var cancelEp2Resp = await apiHttp.PostAsJsonAsync("/api/downloads/cancel", new CancelDownloadRequest(Id: ep2Id));
+        Check(cancelEp2Resp.IsSuccessStatusCode, "Cancel queued Ep 2 succeeds");
+
+        var qAfterCancel2 = await apiHttp.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+        Check(qAfterCancel2?.Active?.Title == ep1Title && qAfterCancel2.Queued.Count == 1 && qAfterCancel2.Queued[0].Title == ep3Title,
+            "Cancelling Ep 2 leaves Ep 1 active and Ep 3 queued");
+
+        // Cancel ONLY active Ep 1 -> Ep 3 must automatically start and finish!
+        var ep1Id = qAfterCancel2!.Active!.Id;
+        var cancelEp1Resp = await apiHttp.PostAsJsonAsync("/api/downloads/cancel", new CancelDownloadRequest(Id: ep1Id));
+        Check(cancelEp1Resp.IsSuccessStatusCode, "Cancel active Ep 1 succeeds");
+
+        // Wait up to 15s for Ep 3 to complete
+        string? ep3Path = null;
+        for (var i = 0; i < 60; i++)
+        {
+            ep3Path = srv.Streamer.FindExistingDownloadedFile(ep3Title);
+            var qNow = await apiHttp.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+            if (ep3Path is not null && qNow?.Active is null && (qNow?.Queued.Count ?? 0) == 0)
+                break;
+            await Task.Delay(250);
+        }
+
+        Check(ep3Path is not null && File.Exists(ep3Path) && new FileInfo(ep3Path).Length == payloadSize,
+            $"Ep 3 downloaded completely via 8-connection range download ({(ep3Path is not null && File.Exists(ep3Path) ? new FileInfo(ep3Path).Length : 0)} bytes)");
+
+        var ep1File = srv.Streamer.FindExistingDownloadedFile(ep1Title);
+        Check(ep1File is null, "Cancelled Ep 1 left no completed file");
+
+        // Re-requesting already downloaded Ep 3 with DownloadOnly must NOT trigger playback!
+        await srv.Streamer.StartSessionAsync(new StartStreamRequest(ep3Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/fast3.mp4", DownloadOnly: true));
+        Check(playbackFired == 0, $"No ghost playback events fired during downloads (fired={playbackFired})");
+        Check(fgStarted && fgStopped, $"DownloadStateChanged fired start ({fgStarted}) and stop ({fgStopped}) for ForegroundService");
+
+        // Batch enqueue (season download): Ep 3 already downloaded (should be skipped), Ep 1 & Ep 10 must NOT collide!
+        var ep4Title = $"{testPrefix} — Ep. 1";
+        var ep5Title = $"{testPrefix} — Ep. 10";
+        var batchResp = await apiHttp.PostAsJsonAsync("/api/downloads/enqueue-batch", new EnqueueBatchDownloadRequest([
+            new StartStreamRequest(ep3Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/fast3.mp4", DownloadOnly: true),
+            new StartStreamRequest(ep4Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/fast4.mp4", DownloadOnly: true),
+            new StartStreamRequest(ep5Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/fast5.mp4", DownloadOnly: true)
+        ]));
+        Check(batchResp.IsSuccessStatusCode, "POST /api/downloads/enqueue-batch succeeds");
+
+        string? ep4Path = null, ep5Path = null;
+        for (var i = 0; i < 80; i++)
+        {
+            ep4Path = srv.Streamer.FindExistingDownloadedFile(ep4Title);
+            ep5Path = srv.Streamer.FindExistingDownloadedFile(ep5Title);
+            var qNow = await apiHttp.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+            if (ep4Path is not null && ep5Path is not null && qNow?.Active is null && (qNow?.Queued.Count ?? 0) == 0)
+                break;
+            await Task.Delay(250);
+        }
+        Check(ep4Path is not null && new FileInfo(ep4Path).Length == payloadSize && ep5Path is not null && new FileInfo(ep5Path).Length == payloadSize,
+            "Batch enqueue downloaded Ep 1 & Ep 10 without substring collision and skipped already-downloaded Ep 3");
+        Check(playbackFired == 0, $"No ghost playback events fired during batch download (fired={playbackFired})");
+
+        // Player-detached download + concurrent queue addition: neither must stomp the other!
+        var ep6Title = $"{testPrefix} — Ep. 6";
+        var ep7Title = $"{testPrefix} — Ep. 7";
+        await srv.Streamer.StartSessionAsync(new StartStreamRequest(ep6Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/slow6.mp4", DownloadOnly: false));
+        srv.Streamer.MarkCurrentSessionForDownload();
+        await srv.Streamer.DetachPlaybackToBackgroundDownloadAsync();
+        await Task.Delay(120);
+        await apiHttp.PostAsJsonAsync("/api/downloads/start", new StartStreamRequest(ep7Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/fast7.mp4", DownloadOnly: true));
+
+        string? ep6Path = null, ep7Path = null;
+        for (var i = 0; i < 100; i++)
+        {
+            ep6Path = srv.Streamer.FindExistingDownloadedFile(ep6Title);
+            ep7Path = srv.Streamer.FindExistingDownloadedFile(ep7Title);
+            var qNow = await apiHttp.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+            if (ep6Path is not null && ep7Path is not null && qNow?.Active is null && (qNow?.Queued.Count ?? 0) == 0)
+                break;
+            await Task.Delay(250);
+        }
+        Check(ep6Path is not null && new FileInfo(ep6Path).Length == payloadSize && ep7Path is not null && new FileInfo(ep7Path).Length == payloadSize,
+            "Detached player download (Ep 6) and queued Ep 7 both completed without stomping each other");
+
+        foreach (var extra in new[] { ep4Title, ep5Title, ep6Title, ep7Title })
+        {
+            var fPath = srv.Streamer.FindExistingDownloadedFile(extra);
+            if (fPath is not null && File.Exists(fPath)) { try { File.Delete(fPath); } catch { } }
+        }
+    }
+    finally
+    {
+        mockCts.Cancel();
+        mockListener.Stop();
+        foreach (var t in new[] { ep1Title, ep2Title, ep3Title })
+        {
+            var fPath = srv.Streamer.FindExistingDownloadedFile(t);
+            if (fPath is not null && File.Exists(fPath)) { try { File.Delete(fPath); } catch { } }
+        }
+    }
+
+    Console.WriteLine($"\nDownload Queue Test Summary: {p} passed, {f} failed.");
+    return f > 0 ? 1 : 0;
 }

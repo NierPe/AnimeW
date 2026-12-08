@@ -2,6 +2,34 @@
   const LIGHT_KEYWORDS_REGEX = /\b(?:x265|hevc|h\.?265|av1|ligero)\b/i;
   let catalogFetchToken = 0;
 
+  function escHtml(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+  }
+
+  const HI_PATHS = {
+    alert: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+    star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+    heart: '<path d="M19.5 12.572l-7.5 7.428-7.5-7.428A5 5 0 1 1 12 6.006a5 5 0 1 1 7.5 6.572z"/>',
+    play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    check: '<path d="M20 6L9 17l-5-5"/>',
+    close: '<path d="M18 6L6 18M6 6l12 12"/>',
+    circle: '<circle cx="12" cy="12" r="8"/>',
+    flash: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    feather: '<path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/><line x1="17.5" y1="15" x2="9" y2="15"/>',
+    database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+    up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+    download: '<path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+    box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68V4a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.2.64.77 1.09 1.44 1.12H21a2 2 0 1 1 0 4h-.09c-.67.03-1.24.48-1.51 1z"/>'
+  };
+
+  function hi(name, cls = "hi-icon") {
+    return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${HI_PATHS[name] || ""}</svg>`;
+  }
+
   const state = {
     config: {
       lastSourceUrl: "",
@@ -96,6 +124,7 @@
     metaBadgesRow: document.getElementById("metaBadgesRow"),
     metaSynopsis: document.getElementById("metaSynopsis"),
     toggleLibraryBtn: document.getElementById("toggleLibraryBtn"),
+    downloadSeasonBtn: document.getElementById("downloadSeasonBtn"),
     metaStreamsSubtitle: document.getElementById("metaStreamsSubtitle"),
     metaEpisodePills: document.getElementById("metaEpisodePills"),
     metaStreamsList: document.getElementById("metaStreamsList"),
@@ -166,6 +195,56 @@
     return data;
   }
 
+  window.animewHandleAndroidBack = function () {
+    const modalIds = [
+      "mobileCardMenuSheet",
+      "mobileAccountSheet",
+      "metaDetailsDrawer",
+      "settingsModal",
+      "randomPickerModal",
+      "welcomeModal",
+      "updatePromptModal",
+      "remoteControlModal"
+    ];
+    for (const id of modalIds) {
+      const m = document.getElementById(id);
+      if (m && !m.classList.contains("hidden")) {
+        m.classList.add("hidden");
+        return "handled";
+      }
+    }
+
+    const sf = document.getElementById("searchForm");
+    if (sf && sf.classList.contains("expanded")) {
+      sf.classList.remove("expanded");
+      document.querySelector(".topbar")?.classList.remove("search-open");
+      return "handled";
+    }
+
+    if (state.currentSearchText && state.currentSearchText.trim()) {
+      state.currentSearchText = "";
+      if (el.mainSearchInput) el.mainSearchInput.value = "";
+      updateSearchVisualState(false);
+      renderCatalogView();
+      return "handled";
+    }
+
+    if (Array.isArray(state.navHistory) && state.navHistory.length > 0) {
+      const prev = state.navHistory.pop();
+      if (prev && prev !== state.activeNav) {
+        switchNavigation(prev, { isBack: true });
+        return "handled";
+      }
+    }
+
+    if (state.activeNav && state.activeNav !== "board") {
+      switchNavigation("board", { isBack: true });
+      return "handled";
+    }
+
+    return "exit";
+  };
+
   // Expuesto para que MainWindow refresque "Continuar Viendo" al volver del reproductor nativo
   window.refreshAppConfig = async () => {
     try {
@@ -186,7 +265,7 @@
       el.alertBanner.textContent = "";
       return;
     }
-    el.alertBanner.textContent = `⚠ ${msg}`;
+    el.alertBanner.innerHTML = `${hi("alert")} ${escHtml(msg)}`;
     el.alertBanner.classList.remove("hidden");
   }
 
@@ -264,8 +343,17 @@
 
   function switchNavigation(navName, options = {}) {
     const prevNav = state.activeNav;
+    if (!options.isBack && prevNav && prevNav !== navName) {
+      if (!Array.isArray(state.navHistory)) state.navHistory = [];
+      state.navHistory.push(prevNav);
+      if (state.navHistory.length > 20) state.navHistory.shift();
+    }
     state.activeNav = navName;
-    const awSubViews = new Set(["downloads", "nsfw"]);
+    if (navName !== "downloads" && state.downloadsPollTimer) {
+      clearTimeout(state.downloadsPollTimer);
+      state.downloadsPollTimer = null;
+    }
+    const awSubViews = new Set(["nsfw"]);
     for (const b of el.railBtns) {
       b.classList.toggle("active", b.dataset.nav === navName);
     }
@@ -441,7 +529,7 @@
       if (item.averageScore) {
         const sc = document.createElement("span");
         sc.className = "poster-score-pill";
-        sc.textContent = `★ ${item.averageScore}%`;
+        sc.innerHTML = `${hi("star")} ${item.averageScore}%`;
         wrap.appendChild(sc);
       }
 
@@ -459,7 +547,7 @@
 
       const sb = document.createElement("div");
       sb.className = "stremio-poster-sub";
-      sb.textContent = inLib ? `♥ En biblioteca · ${dayLabel}` : dayLabel;
+      sb.innerHTML = inLib ? `${hi("heart")} En biblioteca · ${escHtml(dayLabel)}` : escHtml(dayLabel);
 
       foot.append(nm, sb);
       card.append(wrap, foot);
@@ -497,7 +585,7 @@
 
       const delBtn = document.createElement("button");
       delBtn.className = "continue-remove-btn";
-      delBtn.textContent = "✕";
+      delBtn.innerHTML = hi("close");
       delBtn.title = "Quitar de Continuar Viendo";
       delBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
@@ -516,7 +604,7 @@
       const meta = document.createElement("div");
       meta.className = "continue-meta";
       const epPart = cw.episodeTag ? `${cw.episodeTag} · ` : "";
-      meta.textContent = `▶ ${epPart}${formatMsToClock(cw.positionMs)} / ${formatMsToClock(cw.durationMs)}`;
+      meta.innerHTML = `${hi("play")} ${escHtml(epPart)}${formatMsToClock(cw.positionMs)} / ${formatMsToClock(cw.durationMs)}`;
 
       const barTrack = document.createElement("div");
       barTrack.className = "continue-bar-track";
@@ -581,7 +669,7 @@
     const norm = (s) => (s || "").toLowerCase().replace(/\b(ep|episodio)\b/g, "").replace(/[^a-z0-9]+/g, "");
     const target = norm(title);
     if (!target) return null;
-    return state.downloads.find((d) => norm(d.title) === target || norm(d.title).includes(target) || target.includes(norm(d.title))) || null;
+    return state.downloads.find((d) => norm(d.title) === target) || null;
   }
 
   function resolveSafeCoverUrl(url) {
@@ -607,16 +695,284 @@
     return null;
   }
 
-  async function renderDownloadsView() {
-    if (!el.downloadsGrid) return;
-    await refreshDownloads();
-    const downloads = state.downloads || [];
-    if (el.downloadsCountBadge) {
-      el.downloadsCountBadge.textContent = `${downloads.length} capítulo${downloads.length === 1 ? "" : "s"}`;
+  function formatDownloadSpeed(bytesPerSec) {
+    const bps = Number(bytesPerSec) || 0;
+    if (bps <= 0) return "";
+    if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+    if (bps >= 1024) return `${Math.round(bps / 1024)} KiB/s`;
+    return `${Math.round(bps)} B/s`;
+  }
+
+  function extractSeriesAndEpFromDownloadTitle(rawTitle) {
+    const clean = (rawTitle || "").replace(/^\[[^\]]+\]\s*/, "").trim();
+    const epMatch = clean.match(/\s*(?:—|-|–)?\s*(?:Ep\.?|Episodio|Cap\.?|E)\s*0*(\d+(?:\.\d+)?)\b.*$/i)
+      || clean.match(/\s*(?:—|-|–)?\s*S\d+\s*E0*(\d+(?:\.\d+)?)\b.*$/i)
+      || clean.match(/\s+(?:-|–)\s*0*(\d+(?:\.\d+)?)\b.*$/);
+    if (epMatch && epMatch.index > 0) {
+      return {
+        animeTitle: clean.slice(0, epMatch.index).trim(),
+        episodeTag: `Ep. ${epMatch[1]}`,
+        episodeNum: parseFloat(epMatch[1]) || 0
+      };
     }
+    return {
+      animeTitle: clean || "Descarga",
+      episodeTag: "Capítulo",
+      episodeNum: Number.MAX_SAFE_INTEGER
+    };
+  }
+
+  function findSeriesMetadataForTitle(animeTitle) {
+    const target = (animeTitle || "").toLowerCase().trim();
+    if (!target) return null;
+    const match = (state.items || []).find((it) => {
+      const a = (it.animeTitle || it.title || "").toLowerCase().trim();
+      return a && (a === target || a.includes(target) || target.includes(a));
+    });
+    return match || null;
+  }
+
+  function openDownloadedSeriesModal(grp) {
+    const ref = findSeriesMetadataForTitle(grp.animeTitle);
+    const streams = grp.episodes.map((dl) => ({
+      title: dl.title,
+      episodeTag: dl._epTag || "Capítulo",
+      releaseGroup: "Offline",
+      sizeDisplay: dl.sizeDisplay || "",
+      publishedDisplay: "Descargado",
+      offlineFileName: dl.fileName,
+      animeTitle: grp.animeTitle
+    }));
+
+    state.activeMetaSeries = {
+      animeTitle: grp.animeTitle,
+      coverImageUrl: grp.coverImageUrl || ref?.coverImageUrl || findCoverForTitle(grp.animeTitle) || null,
+      bannerImageUrl: ref?.bannerImageUrl || ref?.coverImageUrl || grp.coverImageUrl || null,
+      averageScore: ref?.averageScore || null,
+      year: ref?.year || null,
+      genres: ref?.genres || [],
+      synopsis: ref?.synopsis || "Capítulos descargados disponibles para ver sin conexión.",
+      isOfflineDownloadsModal: true,
+      streams
+    };
+    state.activeMetaEpisodeFilter = "ALL";
+    renderMetaDetailsModal();
+    el.metaDetailsDrawer.classList.remove("hidden");
+  }
+
+  async function renderDownloadsView(isPollTick = false) {
+    if (!el.downloadsGrid) return;
+    if (state.downloadsPollTimer) {
+      clearTimeout(state.downloadsPollTimer);
+      state.downloadsPollTimer = null;
+    }
+
+    const [, queueSnap] = await Promise.all([
+      refreshDownloads(),
+      api("/api/downloads/queue").catch(() => null)
+    ]);
+
+    if (queueSnap) {
+      applyQueueSnapshot(queueSnap);
+    }
+
+    const activeSec = document.getElementById("activeDownloadsSection");
+    const activeList = document.getElementById("activeDownloadsList");
+    const completedHeading = document.getElementById("completedDownloadsHeading");
+
+    const activeItem = queueSnap?.active || null;
+    const isActivelyDownloading = Boolean(activeItem);
+    const queuedWaiting = Array.isArray(queueSnap?.queued) ? queueSnap.queued : [];
+
+    const allFiles = state.downloads || [];
+    const completedDownloads = allFiles.filter((d) => !d.isDownloading);
+
+    const sig = [
+      isActivelyDownloading ? `1:${activeItem.id}:${activeItem.title || ""}` : "0",
+      queuedWaiting.map((q) => `${q.id}:${q.title}`).join("|"),
+      completedDownloads.map((d) => d.fileName).join("|")
+    ].join("::");
+
+    const pct = Math.max(0, Math.min(100, Number(activeItem?.progress ?? 0)));
+    const rounded = Math.round(pct);
+    const speedStr = formatDownloadSpeed(activeItem?.downloadSpeedBytes);
+    const metaParts = [];
+    if (speedStr) metaParts.push(speedStr);
+    if (activeItem?.seeds > 0) metaParts.push(`${activeItem.seeds} seeds`);
+    metaParts.push(`${pct.toFixed(1)}%`);
+    if (queuedWaiting.length > 0) {
+      metaParts.push(`+${queuedWaiting.length} en cola`);
+    }
+
+    if (isPollTick && sig === state.downloadsRenderSig) {
+      if (isActivelyDownloading) {
+        const subEl = document.getElementById("activeDlSubText");
+        const barFill = document.getElementById("activeDlBarFill");
+        const ring = document.getElementById("activeDlRing");
+        if (subEl) subEl.textContent = metaParts.join(" · ");
+        if (barFill) barFill.style.width = `${pct.toFixed(1)}%`;
+        if (ring) {
+          setQuickDownloadRing(ring, pct);
+          ring.title = `Descargando: ${rounded}%`;
+        }
+      }
+      if ((isActivelyDownloading || queuedWaiting.length > 0) && state.activeNav === "downloads") {
+        state.downloadsPollTimer = setTimeout(() => {
+          if (state.activeNav === "downloads") renderDownloadsView(true);
+        }, 900);
+      }
+      return;
+    }
+
+    state.downloadsRenderSig = sig;
+
+    if (activeSec && activeList) {
+      activeList.innerHTML = "";
+      if (isActivelyDownloading) {
+        activeSec.classList.remove("hidden");
+
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:14px;background:rgba(255,159,67,0.08);border:1px solid rgba(255,159,67,0.32);";
+
+        const thumb = document.createElement("div");
+        thumb.style.cssText = `width:46px;height:62px;border-radius:8px;overflow:hidden;flex-shrink:0;background:${gradientForTitle(activeItem.title)};`;
+        const cover = findCoverForTitle(activeItem.title);
+        if (cover) {
+          const img = document.createElement("img");
+          img.src = cover;
+          img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
+          img.addEventListener("error", () => img.remove());
+          thumb.appendChild(img);
+        }
+
+        const info = document.createElement("div");
+        info.style.cssText = "flex:1;min-width:0;";
+        const titleEl = document.createElement("div");
+        titleEl.style.cssText = "font-size:14px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+        titleEl.textContent = activeItem.title || "Descargando capítulo...";
+
+        const subEl = document.createElement("div");
+        subEl.id = "activeDlSubText";
+        subEl.style.cssText = "font-size:12px;color:#ffb066;margin-top:3px;";
+        subEl.textContent = metaParts.join(" · ");
+
+        const barTrack = document.createElement("div");
+        barTrack.style.cssText = "margin-top:8px;height:6px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;";
+        const barFill = document.createElement("div");
+        barFill.id = "activeDlBarFill";
+        barFill.style.cssText = `height:100%;width:${pct.toFixed(1)}%;background:linear-gradient(90deg,#f47521,#ff9f43);border-radius:999px;transition:width 0.35s ease;`;
+        barTrack.appendChild(barFill);
+
+        info.append(titleEl, subEl, barTrack);
+
+        const ring = document.createElement("div");
+        ring.id = "activeDlRing";
+        ring.style.cssText = "width:42px;height:42px;flex-shrink:0;";
+        setQuickDownloadRing(ring, pct);
+        ring.title = `Descargando: ${rounded}%`;
+
+        const cancelDlBtn = document.createElement("button");
+        cancelDlBtn.type = "button";
+        cancelDlBtn.className = "btn btn-secondary btn-icon-circle cancel-dl-btn";
+        cancelDlBtn.title = "Cancelar esta descarga";
+        cancelDlBtn.style.cssText = "width:34px;height:34px;flex-shrink:0;color:#f87171;border-color:rgba(248,113,113,0.35);background:rgba(239,68,68,0.10);";
+        cancelDlBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14" stroke="#cbd5e1" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.72"/>
+          <path d="M4.5 19.5L19.5 4.5" stroke="#0b0f17" stroke-width="3.6" stroke-linecap="round" fill="none"/>
+          <path d="M4.5 19.5L19.5 4.5" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+        </svg>`;
+        cancelDlBtn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          cancelDlBtn.disabled = true;
+          try {
+            const res = await api("/api/downloads/cancel", {
+              method: "POST",
+              body: JSON.stringify({ id: activeItem.id, title: activeItem.title })
+            });
+            if (res?.queue) applyQueueSnapshot(res.queue);
+            await renderDownloadsView();
+          } catch (err) {
+            cancelDlBtn.disabled = false;
+            showAlert("No se pudo cancelar: " + err.message);
+          }
+        });
+
+        row.append(thumb, info, ring, cancelDlBtn);
+        activeList.appendChild(row);
+      }
+
+      if (queuedWaiting.length > 0) {
+        activeSec.classList.remove("hidden");
+        queuedWaiting.forEach((qItem, idx) => {
+          const qRow = document.createElement("div");
+          qRow.style.cssText = "display:flex;align-items:center;gap:12px;padding:9px 14px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.10);";
+
+          const qThumb = document.createElement("div");
+          qThumb.style.cssText = `width:36px;height:48px;border-radius:6px;overflow:hidden;flex-shrink:0;background:${gradientForTitle(qItem.title)};`;
+          const qCover = findCoverForTitle(qItem.title);
+          if (qCover) {
+            const qImg = document.createElement("img");
+            qImg.src = qCover;
+            qImg.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
+            qImg.addEventListener("error", () => qImg.remove());
+            qThumb.appendChild(qImg);
+          }
+
+          const qInfo = document.createElement("div");
+          qInfo.style.cssText = "flex:1;min-width:0;";
+          const qTitle = document.createElement("div");
+          qTitle.style.cssText = "font-size:13px;font-weight:600;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+          qTitle.textContent = qItem.title || "Episodio en cola";
+          const qSub = document.createElement("div");
+          qSub.style.cssText = "font-size:11.5px;color:#94a3b8;margin-top:2px;";
+          qSub.textContent = `En cola (#${idx + (isActivelyDownloading ? 2 : 1)}) · Esperando turno`;
+          qInfo.append(qTitle, qSub);
+
+          const removeQBtn = document.createElement("button");
+          removeQBtn.type = "button";
+          removeQBtn.className = "btn btn-secondary btn-icon-circle cancel-dl-btn";
+          removeQBtn.title = "Quitar de la cola";
+          removeQBtn.style.cssText = "width:30px;height:30px;flex-shrink:0;color:#f87171;border-color:rgba(248,113,113,0.3);background:rgba(239,68,68,0.08);font-size:12px;";
+          removeQBtn.innerHTML = hi("close");
+          removeQBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            removeQBtn.disabled = true;
+            try {
+              const res = await api("/api/downloads/cancel", {
+                method: "POST",
+                body: JSON.stringify({ id: qItem.id, title: qItem.title })
+              });
+              if (res?.queue) applyQueueSnapshot(res.queue);
+              await renderDownloadsView();
+            } catch (err) {
+              removeQBtn.disabled = false;
+              showAlert("No se pudo quitar de la cola: " + err.message);
+            }
+          });
+
+          qRow.append(qThumb, qInfo, removeQBtn);
+          activeList.appendChild(qRow);
+        });
+      } else if (!isActivelyDownloading) {
+        activeSec.classList.add("hidden");
+      }
+    }
+
+    if (completedHeading) {
+      completedHeading.classList.toggle("hidden", !(isActivelyDownloading && completedDownloads.length > 0));
+    }
+
+    if (el.downloadsCountBadge) {
+      if (isActivelyDownloading) {
+        el.downloadsCountBadge.textContent = `1 descargando · ${completedDownloads.length} descargado${completedDownloads.length === 1 ? "" : "s"}`;
+      } else {
+        el.downloadsCountBadge.textContent = `${completedDownloads.length} capítulo${completedDownloads.length === 1 ? "" : "s"}`;
+      }
+    }
+
     el.downloadsGrid.innerHTML = "";
 
-    if (downloads.length === 0) {
+    if (completedDownloads.length === 0 && !isActivelyDownloading) {
       const addBtn = document.createElement("button");
       addBtn.type = "button";
       addBtn.className = "btn btn-secondary";
@@ -634,38 +990,63 @@
       return;
     }
 
-    for (const dl of downloads) {
+    for (const dl of completedDownloads) {
+      const parsed = extractSeriesAndEpFromDownloadTitle(dl.title);
+      dl._epTag = parsed.episodeTag;
+      dl._epNum = parsed.episodeNum;
+    }
+
+    const groupMap = new Map();
+    for (const dl of completedDownloads) {
+      const parsed = extractSeriesAndEpFromDownloadTitle(dl.title);
+      const key = parsed.animeTitle.toLowerCase().trim();
+      if (!groupMap.has(key)) {
+        groupMap.set(key, {
+          animeTitle: parsed.animeTitle,
+          coverImageUrl: findCoverForTitle(parsed.animeTitle) || findCoverForTitle(dl.title),
+          episodes: []
+        });
+      }
+      groupMap.get(key).episodes.push(dl);
+    }
+
+    const seriesGroups = Array.from(groupMap.values());
+    for (const grp of seriesGroups) {
+      grp.episodes.sort((a, b) => (a._epNum ?? 0) - (b._epNum ?? 0));
+
       const card = document.createElement("div");
       card.className = "stremio-poster-card";
 
       const wrap = document.createElement("div");
       wrap.className = "stremio-poster-wrap";
-      wrap.style.background = gradientForTitle(dl.title);
+      wrap.style.background = gradientForTitle(grp.animeTitle);
 
-      const cover = findCoverForTitle(dl.title);
-      if (cover) {
+      if (grp.coverImageUrl) {
         const img = document.createElement("img");
-        img.src = cover;
+        img.src = grp.coverImageUrl;
         img.addEventListener("error", () => img.remove());
         wrap.appendChild(img);
       }
 
+      const epCount = grp.episodes.length;
       const badge = document.createElement("span");
       badge.className = "poster-streams-count";
       badge.style.display = "inline-flex";
       badge.style.alignItems = "center";
       badge.style.gap = "4px";
-      badge.innerHTML = `<svg class="glow-icon-sm" style="width:12px;height:12px;stroke:#fff;" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M4 19h16"/></svg> Capítulo descargado`;
+      badge.innerHTML = `<svg class="glow-icon-sm" style="width:12px;height:12px;stroke:#fff;" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M4 19h16"/></svg> ${epCount} capítulo${epCount === 1 ? "" : "s"}`;
       wrap.appendChild(badge);
 
       const foot = document.createElement("div");
       foot.className = "stremio-poster-footer";
       const nm = document.createElement("div");
-      nm.className = `stremio-poster-name ${fontClassForTitle(dl.title)}`;
-      nm.textContent = dl.title;
+      nm.className = `stremio-poster-name ${fontClassForTitle(grp.animeTitle)}`;
+      nm.textContent = grp.animeTitle;
       const sb = document.createElement("div");
       sb.className = "stremio-poster-sub";
-      sb.textContent = `${dl.sizeDisplay} · Sin conexión`;
+      sb.textContent = epCount === 1
+        ? `${grp.episodes[0].sizeDisplay} · Sin conexión`
+        : `${epCount} episodios · Sin conexión`;
 
       const dlActions = document.createElement("div");
       dlActions.className = "card-actions";
@@ -675,58 +1056,69 @@
       playOffBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg><span>Ver</span>`;
       playOffBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await api("/api/downloads/play", {
-          method: "POST",
-          body: JSON.stringify({ fileName: dl.fileName })
-        });
+        if (epCount === 1) {
+          await api("/api/downloads/play", {
+            method: "POST",
+            body: JSON.stringify({ fileName: grp.episodes[0].fileName })
+          });
+        } else {
+          openDownloadedSeriesModal(grp);
+        }
+      });
+
+      const openFolderBtn = document.createElement("button");
+      openFolderBtn.type = "button";
+      openFolderBtn.className = "btn btn-secondary btn-icon-circle";
+      openFolderBtn.title = "Abrir carpeta donde se descargó";
+      openFolderBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></svg>`;
+      openFolderBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await api("/api/downloads/open-folder", {
+            method: "POST",
+            body: JSON.stringify({ fileName: grp.episodes[0].fileName })
+          });
+        } catch (err) {
+          showAlert("No se pudo abrir la carpeta: " + err.message);
+        }
       });
 
       const delOffBtn = document.createElement("button");
       delOffBtn.type = "button";
-      delOffBtn.className = "btn btn-secondary btn-xs btn-lib-active";
-      delOffBtn.title = "Borrar de descargados";
+      delOffBtn.className = "btn btn-secondary btn-icon-circle btn-lib-active";
+      delOffBtn.title = epCount === 1 ? "Borrar de descargados" : "Ver capítulos para borrar";
       delOffBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
       delOffBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
-        await deleteDownloadedFile(dl.fileName);
-        renderDownloadsView();
+        if (epCount === 1) {
+          await deleteDownloadedFile(grp.episodes[0].fileName);
+          renderDownloadsView();
+        } else {
+          openDownloadedSeriesModal(grp);
+        }
       });
 
-      const keepBtn = document.createElement("button");
-      keepBtn.type = "button";
-      const isProtected = (state.config?.protectedOfflineFiles || []).some(
-        (f) => f.toLowerCase() === (dl.fileName || "").toLowerCase()
-      );
-      keepBtn.className = `btn btn-ghost btn-xs ${isProtected ? "btn-lib-active" : ""}`;
-      keepBtn.title = isProtected ? "Protegido contra auto-limpieza" : "Conservar (no borrar al auto-limpiar)";
-      keepBtn.textContent = isProtected ? "🔒" : "🔓";
-      keepBtn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        state.config = await api("/api/downloads/protect", {
-          method: "POST",
-          body: JSON.stringify({ fileName: dl.fileName })
-        });
-        renderDownloadsView();
-      });
-
-      dlActions.append(playOffBtn, keepBtn, delOffBtn);
+      dlActions.append(playOffBtn, openFolderBtn, delOffBtn);
       foot.append(nm, sb, dlActions);
       card.append(wrap, foot);
-      card.addEventListener("click", async () => {
-        await api("/api/downloads/play", {
-          method: "POST",
-          body: JSON.stringify({ fileName: dl.fileName })
-        });
-      });
+      card.addEventListener("click", () => openDownloadedSeriesModal(grp));
       el.downloadsGrid.appendChild(card);
+    }
+
+    if ((isActivelyDownloading || queuedWaiting.length > 0) && state.activeNav === "downloads") {
+      state.downloadsPollTimer = setTimeout(() => {
+        if (state.activeNav === "downloads") {
+          renderDownloadsView(true);
+        }
+      }, 900);
     }
   }
 
   const LIB_STATUS_LABELS = {
-    watching: "▶ Viendo",
-    plan: "⏳ Pendiente",
-    completed: "✓ Completado",
-    favorite: "★ Favorito"
+    watching: `${hi("play")} Viendo`,
+    plan: `${hi("clock")} Pendiente`,
+    completed: `${hi("check")} Completado`,
+    favorite: `${hi("star")} Favorito`
   };
 
   function isEpisodeWatched(animeTitle, episodeTagOrTitle) {
@@ -788,7 +1180,7 @@
       if (entry.averageScore) {
         const sc = document.createElement("span");
         sc.className = "poster-score-pill";
-        sc.textContent = `★ ${entry.averageScore}%`;
+        sc.innerHTML = `${hi("star")} ${entry.averageScore}%`;
         wrap.appendChild(sc);
       }
 
@@ -875,23 +1267,27 @@
         if (!effectiveUrl || effectiveUrl.toLowerCase() === "all") {
           effectiveUrl = poolSources[0]?.url || effectiveUrl;
         }
-        if (!effectiveUrl) return;
+        if (!effectiveUrl && !lead.webStreamPageUrl) return;
 
         const data = await api("/api/anime/episodes", {
           method: "POST",
           body: JSON.stringify({
             webStreamPageUrl: lead.webStreamPageUrl || null,
-            sourceUrl: effectiveUrl,
+            sourceUrl: effectiveUrl || lead.webStreamPageUrl,
             animeTitle,
             coverImageUrl: lead.coverImageUrl || null
           })
         });
 
         const cleanTarget = animeTitle.trim().toLowerCase();
-        const matched = (data.items || []).filter(
+        const rawItems = data.items || [];
+        let matched = rawItems.filter(
           (i) => (i.animeTitle || i.title || "").trim().toLowerCase().includes(cleanTarget) ||
                  cleanTarget.includes((i.animeTitle || i.title || "").trim().toLowerCase())
         );
+        if (matched.length === 0 && rawItems.length > 0 && lead.webStreamPageUrl) {
+          matched = rawItems;
+        }
 
         if (matched.length > 0) {
           animeEpisodesCache.set(cacheKey, { ts: Date.now(), items: matched });
@@ -964,7 +1360,7 @@
       const sp = document.createElement("span");
       sp.className = "meta-pill";
       sp.style.color = "#fde68a";
-      sp.textContent = `★ ${meta.averageScore}%`;
+      sp.innerHTML = `${hi("star")} ${meta.averageScore}%`;
       el.metaBadgesRow.appendChild(sp);
     }
     if (meta.year) {
@@ -986,7 +1382,8 @@
       (x) => x.animeTitle.toLowerCase() === meta.animeTitle.toLowerCase()
     );
     const inLib = Boolean(libEntry);
-    el.toggleLibraryBtn.textContent = inLib ? "♥ Guardado en Mi Biblioteca" : "+ Añadir a Mi Biblioteca";
+    el.toggleLibraryBtn.innerHTML = inLib ? `${hi("heart")} Guardado en Mi Biblioteca` : "+ Añadir a Mi Biblioteca";
+    updateSeasonDownloadButtonState();
 
     if (el.metaLibraryStatusGroup) {
       el.metaLibraryStatusGroup.classList.toggle("hidden", !inLib);
@@ -1017,7 +1414,7 @@
       const wp = document.createElement("span");
       wp.className = "meta-pill";
       wp.style.color = "#6ee7b7";
-      wp.textContent = `✓ ${watchedCountInSeries} visto${watchedCountInSeries === 1 ? "" : "s"}`;
+      wp.innerHTML = `${hi("check")} ${watchedCountInSeries} visto${watchedCountInSeries === 1 ? "" : "s"}`;
       el.metaBadgesRow.appendChild(wp);
     }
 
@@ -1037,7 +1434,7 @@
       const p = document.createElement("button");
       p.type = "button";
       p.className = "ep-pill" + (state.activeMetaEpisodeFilter === ep ? " active" : "") + (epWatched ? " watched" : "");
-      p.textContent = epWatched ? `✓ ${ep}` : ep;
+      p.innerHTML = epWatched ? `${hi("check")} ${escHtml(ep)}` : escHtml(ep);
       p.addEventListener("click", () => {
         state.activeMetaEpisodeFilter = ep;
         renderMetaDetailsModal();
@@ -1103,7 +1500,7 @@
       const resLabel = /\b2160p|4k\b/i.test(st.title) ? "4K UHD"
         : /\b1080p\b/i.test(st.title) ? "1080p FHD"
         : /\b720p\b/i.test(st.title) ? "720p HD" : "Video";
-      res.textContent = resLabel + (st.isLightweight ? " · 🪶 x265" : "");
+      res.innerHTML = escHtml(resLabel) + (st.isLightweight ? ` · ${hi("feather")} x265` : "");
       provCol.append(grp, res);
 
       const descCol = document.createElement("div");
@@ -1115,11 +1512,11 @@
       const metrics = document.createElement("div");
       metrics.className = "stream-metrics";
       const seedBadge = st.seeders != null
-        ? (st.seeders >= 100 ? `⚡ ▲ ${st.seeders} Seeds (Muy rápido)`
-          : st.seeders >= 25 ? `🟢 ▲ ${st.seeders} Seeds (Rápido)`
-          : `▲ ${st.seeders} Seeds`)
+        ? (st.seeders >= 100 ? `${hi("flash")} ${hi("up")} ${st.seeders} Seeds (Muy rápido)`
+          : st.seeders >= 25 ? `${hi("up")} ${st.seeders} Seeds (Rápido)`
+          : `${hi("up")} ${st.seeders} Seeds`)
         : st.webStreamPageUrl ? "Stream Web" : "P2P Directo";
-      metrics.textContent = `💾 ${st.sizeDisplay}   ·   ${seedBadge}   ·   🕒 ${st.publishedDisplay}`;
+      metrics.innerHTML = `${hi("database")} ${escHtml(st.sizeDisplay)}   ·   ${seedBadge}   ·   ${hi("clock")} ${escHtml(st.publishedDisplay)}`;
       descCol.append(rawName, metrics);
 
       const playBtn = document.createElement("button");
@@ -1127,10 +1524,17 @@
       playBtn.className = "btn btn-primary btn-sm";
       playBtn.style.flexShrink = "0";
       playBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg> Reproducir`;
-      const playEpisode = (e) => {
+      const playEpisode = async (e) => {
         if (e) e.stopPropagation();
         el.metaDetailsDrawer.classList.add("hidden");
-        startStreamingItem(st);
+        if (st.offlineFileName) {
+          await api("/api/downloads/play", {
+            method: "POST",
+            body: JSON.stringify({ fileName: st.offlineFileName })
+          });
+        } else {
+          startStreamingItem(st);
+        }
       };
       playBtn.addEventListener("click", playEpisode);
       row.addEventListener("click", playEpisode);
@@ -1141,7 +1545,7 @@
       watchedBtn.type = "button";
       watchedBtn.className = "watched-ep-badge" + (watchedNow ? " is-watched" : "");
       watchedBtn.title = watchedNow ? "Marcar como no visto" : "Marcar como visto";
-      watchedBtn.textContent = watchedNow ? "✓ Visto" : "○ Visto";
+      watchedBtn.innerHTML = watchedNow ? `${hi("check")} Visto` : `${hi("circle")} Visto`;
       watchedBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
         state.config = await api("/api/history/watched", {
@@ -1171,13 +1575,41 @@
         delDlBtn.addEventListener("click", async (e) => {
           e.stopPropagation();
           await deleteDownloadedFile(dlMatch.fileName);
+          if (meta.isOfflineDownloadsModal) {
+            meta.streams = meta.streams.filter((s) => s.offlineFileName !== dlMatch.fileName);
+            if (meta.streams.length === 0) {
+              el.metaDetailsDrawer.classList.add("hidden");
+            } else {
+              renderMetaDetailsModal();
+            }
+            if (state.activeNav === "downloads") renderDownloadsView();
+            return;
+          }
           renderMetaDetailsModal();
           renderCatalogView();
         });
 
-        row.append(provCol, descCol, watchedBtn, dlBadge, delDlBtn, playBtn);
+        if (meta.isOfflineDownloadsModal) {
+          const folderModalBtn = document.createElement("button");
+          folderModalBtn.type = "button";
+          folderModalBtn.className = "btn btn-secondary btn-icon-circle";
+          folderModalBtn.title = "Abrir carpeta";
+          folderModalBtn.style.flexShrink = "0";
+          folderModalBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" fill="none"/></svg>`;
+          folderModalBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            await api("/api/downloads/open-folder", {
+              method: "POST",
+              body: JSON.stringify({ fileName: dlMatch.fileName })
+            });
+          });
+          row.append(provCol, descCol, watchedBtn, folderModalBtn, delDlBtn, playBtn);
+        } else {
+          row.append(provCol, descCol, watchedBtn, dlBadge, delDlBtn, playBtn);
+        }
       } else {
-        row.append(provCol, descCol, watchedBtn, playBtn);
+        const epDlBtn = createQuickDownloadButton(st);
+        row.append(provCol, descCol, watchedBtn, epDlBtn, playBtn);
       }
       el.metaStreamsList.appendChild(row);
     }
@@ -1224,7 +1656,7 @@
 
           const yearEl = document.createElement("div");
           yearEl.className = "suggest-year";
-          yearEl.textContent = (anime.year ? `${anime.year}` : "Anime") + (anime.averageScore ? ` · ★ ${anime.averageScore}%` : "");
+          yearEl.innerHTML = escHtml(anime.year ? `${anime.year}` : "Anime") + (anime.averageScore ? ` · ${hi("star")} ${anime.averageScore}%` : "");
 
           textWrap.append(titleEl, yearEl);
           left.append(img, textWrap);
@@ -1244,7 +1676,7 @@
           const btnX265 = document.createElement("button");
           btnX265.type = "button";
           btnX265.className = "btn btn-primary btn-sm";
-          btnX265.textContent = "🪶 x265";
+          btnX265.innerHTML = `${hi("feather")} x265`;
           btnX265.addEventListener("click", (ev) => {
             ev.stopPropagation();
             triggerSearchWithTitle(anime.displayTitle, true);
@@ -1360,7 +1792,7 @@
 
       const multiName = document.createElement("div");
       multiName.className = "saved-source-name";
-      multiName.textContent = "⚡ Usar todas las fuentes a la vez";
+      multiName.innerHTML = `${hi("flash")} Usar todas las fuentes a la vez`;
 
       const multiDesc = document.createElement("div");
       multiDesc.className = "saved-source-url";
@@ -1420,7 +1852,7 @@
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn btn-danger btn-sm";
-      delBtn.textContent = "✕";
+      delBtn.innerHTML = hi("close");
       delBtn.addEventListener("click", async () => {
         state.config = await api(`/api/config/sources/${encodeURIComponent(src.id)}`, { method: "DELETE" });
         renderSettingsSourcesList();
@@ -1446,7 +1878,8 @@
         el.librarySection.classList.add("hidden");
         el.emptyState.classList.add("hidden");
         el.loadingState.classList.add("hidden");
-        el.noResultsText.textContent = "Sin fuente +18 configurada. Agrega https://tiohentai.com/ en ⚙ Opciones para ver contenido +18 aquí.";
+      document.body.classList.remove("is-loading-screen");
+        el.noResultsText.textContent = "Sin fuente +18 configurada. Agrega https://tiohentai.com/ en Opciones para ver contenido +18 aquí.";
         el.noResultsState.classList.remove("hidden");
         return;
       }
@@ -1460,6 +1893,7 @@
         el.librarySection.classList.add("hidden");
         el.noResultsState.classList.add("hidden");
         el.loadingState.classList.add("hidden");
+      document.body.classList.remove("is-loading-screen");
         el.emptyState.classList.remove("hidden");
         return;
       }
@@ -1472,6 +1906,7 @@
     el.librarySection.classList.add("hidden");
     el.catalogSection.classList.add("hidden");
     el.loadingState.classList.remove("hidden");
+    document.body.classList.add("is-loading-screen");
 
     const queryText = state.currentSearchText.trim();
     const genreSlug = (state.activeGenre || "").trim();
@@ -1535,10 +1970,10 @@
           ? `Resultados para "${queryText}"`
           : (data.feedTitle && !data.feedTitle.includes(" + ") ? data.feedTitle : "Subidas recientes");
         if (data.lightweightMode) {
-          el.activeModePill.textContent = "🪶 Modo Ligero x265/HEVC · Más recientes";
+          el.activeModePill.innerHTML = `${hi("feather")} Modo Ligero x265/HEVC · Más recientes`;
           el.activeModePill.classList.add("light-pill");
         } else {
-          el.activeModePill.textContent = "⚡ Priorizando más recientes";
+          el.activeModePill.innerHTML = `${hi("flash")} Priorizando más recientes`;
           el.activeModePill.classList.remove("light-pill");
         }
 
@@ -1589,6 +2024,7 @@
       }
     } finally {
       el.loadingState.classList.add("hidden");
+      document.body.classList.remove("is-loading-screen");
       updateSearchVisualState(false);
     }
   }
@@ -1662,14 +2098,14 @@
     for (const src of sfwSources) {
       const opt = document.createElement("option");
       opt.value = src.url;
-      opt.textContent = `🌐 ${formatSourceLabel(src.name || src.url)}`;
+      opt.textContent = formatSourceLabel(src.name || src.url);
       el.homeSourceSelect.appendChild(opt);
     }
 
     if (sfwSources.length > 1) {
       const allOpt = document.createElement("option");
       allOpt.value = "all";
-      allOpt.textContent = "⚡ Todas (Inicio: 1ª)";
+      allOpt.textContent = "Todas (Inicio: 1ª)";
       el.homeSourceSelect.appendChild(allOpt);
     }
 
@@ -1680,11 +2116,177 @@
     if (!match && active && active.toLowerCase() !== "all" && !isAdultSourceUrl(active)) {
       const customOpt = document.createElement("option");
       customOpt.value = active;
-      customOpt.textContent = `🌐 ${formatSourceLabel(active)}`;
+      customOpt.textContent = formatSourceLabel(active);
       el.homeSourceSelect.insertBefore(customOpt, el.homeSourceSelect.firstChild);
       match = customOpt;
     }
     el.homeSourceSelect.value = match ? match.value : sfwSources[0].url;
+  }
+
+  function setQuickDownloadRing(btn, pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const rounded = Math.round(clamped);
+    const isDone = clamped >= 99.9;
+    const r = 13;
+    const c = 2 * Math.PI * r;
+    const offset = c * (1 - clamped / 100);
+    const strokeColor = isDone ? "#10b981" : "#ff9f43";
+    const textColor = isDone ? "#6ee7b7" : "#f8fafc";
+    const fontSize = rounded >= 100 ? "7.5" : "8.5";
+
+    btn.classList.add("is-downloading-ring");
+    btn.style.padding = "0";
+    btn.title = isDone ? "Capítulo descargado (100%)" : `Descargando: ${clamped.toFixed(0)}%`;
+    btn.innerHTML = `<svg viewBox="0 0 32 32" style="width:100%;height:100%;display:block;">
+      <circle cx="16" cy="16" r="${r}" fill="rgba(0,0,0,0.28)" stroke="rgba(255,255,255,0.2)" stroke-width="2.4"></circle>
+      <circle cx="16" cy="16" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="2.4" stroke-linecap="round"
+              stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"
+              transform="rotate(-90 16 16)"></circle>
+      <text x="16" y="16" text-anchor="middle" dominant-baseline="central"
+            fill="${textColor}" font-size="${fontSize}" font-weight="700">${rounded}%</text>
+    </svg>`;
+  }
+
+  const QUICK_DL_DEFAULT_ICON = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
+
+  function normDownloadTitle(t) {
+    return (t || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  }
+
+  function isTitleMatchingActiveDownload(title) {
+    if (!state.activeDownload || !title) return false;
+    const a = normDownloadTitle(title);
+    const b = normDownloadTitle(state.activeDownload.title);
+    return Boolean(a && b && a === b);
+  }
+
+  function isTitleInDownloadQueue(title) {
+    if (!title || !Array.isArray(state.seasonQueue) || state.seasonQueue.length === 0) return false;
+    const a = normDownloadTitle(title);
+    if (!a) return false;
+    return state.seasonQueue.some((q) => {
+      const b = normDownloadTitle(q.title);
+      return Boolean(b && a === b);
+    });
+  }
+
+  function syncQuickDownloadButtonsInDom() {
+    for (const btn of document.querySelectorAll("button[data-dl-title]")) {
+      const title = btn.dataset.dlTitle || "";
+      if (findDownloadedMatch(title)) {
+        setQuickDownloadRing(btn, 100);
+        btn.disabled = true;
+      } else if (isTitleMatchingActiveDownload(title)) {
+        setQuickDownloadRing(btn, state.activeDownload.progress || 0);
+        btn.disabled = true;
+      } else if (isTitleInDownloadQueue(title)) {
+        setQuickDownloadRing(btn, 0);
+        btn.title = "En cola de descarga";
+        btn.disabled = true;
+      } else if (btn.classList.contains("is-downloading-ring")) {
+        btn.disabled = false;
+        btn.style.padding = "";
+        btn.classList.remove("is-downloading-ring");
+        btn.innerHTML = QUICK_DL_DEFAULT_ICON;
+        btn.title = "Descargar este capítulo";
+      }
+    }
+  }
+
+  function applyQueueSnapshot(snap) {
+    if (!snap) return;
+    state.activeDownload = snap.active
+      ? { id: snap.active.id, title: snap.active.title, progress: Number(snap.active.progress ?? 0) }
+      : null;
+    state.seasonQueue = Array.isArray(snap.queued) ? snap.queued : [];
+    state.seasonQueueRunning = Boolean(snap.active || state.seasonQueue.length > 0);
+    syncQuickDownloadButtonsInDom();
+    updateSeasonDownloadButtonState();
+  }
+
+  function ensureGlobalDownloadTracker() {
+    if (state.globalDlPollTimer) return;
+    const tick = async () => {
+      state.globalDlPollTimer = null;
+      const prevActiveId = state.activeDownload?.id || null;
+      try {
+        const snap = await api("/api/downloads/queue");
+        applyQueueSnapshot(snap);
+        const nowActiveId = state.activeDownload?.id || null;
+        if (prevActiveId && prevActiveId !== nowActiveId) {
+          await refreshDownloads();
+          syncQuickDownloadButtonsInDom();
+          if (state.activeNav === "downloads") renderDownloadsView();
+        }
+        if (snap && (snap.active || (Array.isArray(snap.queued) && snap.queued.length > 0))) {
+          state.globalDlPollTimer = setTimeout(tick, 750);
+          return;
+        }
+      } catch {
+        // ignore transient errors
+      }
+      await refreshDownloads();
+      syncQuickDownloadButtonsInDom();
+    };
+    state.globalDlPollTimer = setTimeout(tick, 750);
+  }
+
+  function createQuickDownloadButton(lead) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-secondary btn-icon-circle";
+    btn.dataset.dlTitle = lead.title || "";
+    btn.title = "Descargar este capítulo";
+    btn.innerHTML = QUICK_DL_DEFAULT_ICON;
+
+    if (findDownloadedMatch(lead.title)) {
+      setQuickDownloadRing(btn, 100);
+      btn.disabled = true;
+      return btn;
+    }
+
+    if (isTitleMatchingActiveDownload(lead.title)) {
+      setQuickDownloadRing(btn, state.activeDownload.progress || 0);
+      btn.disabled = true;
+      ensureGlobalDownloadTracker();
+    } else if (isTitleInDownloadQueue(lead.title)) {
+      setQuickDownloadRing(btn, 0);
+      btn.title = "En cola de descarga";
+      btn.disabled = true;
+    }
+
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (btn.disabled) return;
+      await enqueueDownloadItem(lead);
+    });
+    return btn;
+  }
+
+  async function enqueueDownloadItem(lead) {
+    if (!lead || findDownloadedMatch(lead.title) || isTitleMatchingActiveDownload(lead.title) || isTitleInDownloadQueue(lead.title)) {
+      return;
+    }
+
+    try {
+      const snap = await api("/api/downloads/start", {
+        method: "POST",
+        body: JSON.stringify({
+          title: lead.title,
+          torrentUrl: lead.torrentUrl || null,
+          magnetUri: lead.magnetUri || null,
+          webStreamPageUrl: lead.webStreamPageUrl || null,
+          directStreamUrl: lead.directStreamUrl || null,
+          animeTitle: lead.animeTitle || null,
+          episodeTag: lead.episodeTag || null
+        })
+      });
+      applyQueueSnapshot(snap);
+      ensureGlobalDownloadTracker();
+      if (state.activeNav === "downloads") renderDownloadsView();
+    } catch (err) {
+      showAlert("No se pudo añadir a descargas: " + err.message);
+    }
   }
 
   function renderCatalogView() {
@@ -1839,7 +2441,7 @@
       if (lead.averageScore) {
         const sc = document.createElement("span");
         sc.className = "poster-score-pill";
-        sc.textContent = `★ ${lead.averageScore}%`;
+        sc.innerHTML = `${hi("star")} ${lead.averageScore}%`;
         wrap.appendChild(sc);
       }
 
@@ -1883,7 +2485,7 @@
       const sb = document.createElement("div");
       sb.className = "stremio-poster-sub";
       const subBase = lead.episodeTag ? `${lead.episodeTag} · ${lead.publishedDisplay}` : lead.publishedDisplay;
-      sb.textContent = isSearching && lead.releaseGroup ? `🌐 ${lead.releaseGroup} · ${subBase}` : subBase;
+      sb.innerHTML = isSearching && lead.releaseGroup ? `${hi("globe")} ${escHtml(lead.releaseGroup)} · ${escHtml(subBase)}` : escHtml(subBase);
 
       const posterActions = document.createElement("div");
       posterActions.className = "card-actions";
@@ -1909,36 +2511,7 @@
         openAllEpisodesForAnime(lead);
       });
 
-      const quickDlBtn = document.createElement("button");
-      quickDlBtn.type = "button";
-      quickDlBtn.className = "btn btn-secondary btn-icon-circle";
-      quickDlBtn.title = "Descargar este capítulo";
-      quickDlBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
-      quickDlBtn.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        quickDlBtn.disabled = true;
-        quickDlBtn.style.color = "#ff9f43";
-        try {
-          await api("/api/downloads/start", {
-            method: "POST",
-            body: JSON.stringify({
-              title: lead.title,
-              torrentUrl: lead.torrentUrl || null,
-              magnetUri: lead.magnetUri || null,
-              webStreamPageUrl: lead.webStreamPageUrl || null,
-              directStreamUrl: lead.directStreamUrl || null,
-              animeTitle: lead.animeTitle || null,
-              episodeTag: lead.episodeTag || null
-            })
-          });
-          await refreshDownloads();
-          quickDlBtn.title = "Descarga iniciada";
-        } catch (err) {
-          showAlert("No se pudo descargar: " + err.message);
-          quickDlBtn.disabled = false;
-          quickDlBtn.style.color = "";
-        }
-      });
+      const quickDlBtn = createQuickDownloadButton(lead);
 
       const quickLibBtn = createQuickLibraryButton({
         animeTitle: lead.animeTitle || lead.title,
@@ -2033,7 +2606,7 @@
 
     const timeBadge = document.createElement("span");
     timeBadge.className = "time-badge";
-    timeBadge.textContent = `🕒 ${item.publishedDisplay}`;
+    timeBadge.innerHTML = `${hi("clock")} ${escHtml(item.publishedDisplay)}`;
     posterTop.appendChild(timeBadge);
 
     const badgeCluster = document.createElement("div");
@@ -2100,13 +2673,13 @@
     const stats = document.createElement("div");
     stats.className = "card-stats";
     const sizeSpan = document.createElement("span");
-    sizeSpan.textContent = `📦 ${item.sizeDisplay}`;
+    sizeSpan.innerHTML = `${hi("box")} ${escHtml(item.sizeDisplay)}`;
 
     const peersSpan = document.createElement("span");
     if (item.seeders != null) {
       peersSpan.className = item.seeders > 0 ? "seeds-good" : "";
-      const fastPrefix = item.seeders >= 100 ? "⚡ " : "";
-      peersSpan.textContent = `${fastPrefix}▲ ${item.seeders}` + (item.leechers != null ? ` · ▼ ${item.leechers}` : "");
+      const fastPrefix = item.seeders >= 100 ? `${hi("flash")} ` : "";
+      peersSpan.innerHTML = `${fastPrefix}${hi("up")} ${item.seeders}` + (item.leechers != null ? ` · ${item.leechers}` : "");
     } else {
       peersSpan.textContent = "P2P Directo";
     }
@@ -2223,6 +2796,71 @@
     if (e.target === el.metaDetailsDrawer) el.metaDetailsDrawer.classList.add("hidden");
   });
 
+  function updateSeasonDownloadButtonState() {
+    if (!el.downloadSeasonBtn) return;
+    const meta = state.activeMetaSeries;
+    if (meta?.isOfflineDownloadsModal) {
+      el.downloadSeasonBtn.classList.add("hidden");
+      return;
+    }
+    el.downloadSeasonBtn.classList.remove("hidden");
+    const queuedCount = (state.activeDownload ? 1 : 0) + (Array.isArray(state.seasonQueue) ? state.seasonQueue.length : 0);
+    if (queuedCount > 0 && meta && state.seasonQueueTitle === meta.animeTitle) {
+      el.downloadSeasonBtn.disabled = true;
+      el.downloadSeasonBtn.innerHTML = `${hi("download")} Descargando temporada (${queuedCount} pendientes)...`;
+      return;
+    }
+    el.downloadSeasonBtn.disabled = false;
+    el.downloadSeasonBtn.innerHTML = `${hi("download")} Descargar temporada completa`;
+  }
+
+  async function startSeasonDownload(meta) {
+    if (!meta || !Array.isArray(meta.streams) || meta.streams.length === 0) return;
+    await refreshDownloads();
+
+    const byEp = new Map();
+    for (const st of meta.streams) {
+      const key = (st.episodeTag || st.title || "").trim().toLowerCase();
+      if (!byEp.has(key)) byEp.set(key, st);
+    }
+
+    const uniqueEps = Array.from(byEp.values()).sort((a, b) => {
+      const na = parseFloat((a.episodeTag || "").replace(/[^0-9.]/g, "")) || 0;
+      const nb = parseFloat((b.episodeTag || "").replace(/[^0-9.]/g, "")) || 0;
+      return na - nb;
+    });
+
+    const pending = uniqueEps.filter((ep) => !findDownloadedMatch(ep.title));
+    if (pending.length === 0) {
+      showAlert("Todos los episodios disponibles de esta temporada ya están descargados.");
+      return;
+    }
+
+    try {
+      state.seasonQueueTitle = meta.animeTitle;
+      const snap = await api("/api/downloads/enqueue-batch", {
+        method: "POST",
+        body: JSON.stringify({
+          items: pending.map((ep) => ({
+            title: ep.title,
+            torrentUrl: ep.torrentUrl || null,
+            magnetUri: ep.magnetUri || null,
+            webStreamPageUrl: ep.webStreamPageUrl || null,
+            directStreamUrl: ep.directStreamUrl || null,
+            animeTitle: ep.animeTitle || meta.animeTitle || null,
+            episodeTag: ep.episodeTag || null
+          }))
+        })
+      });
+      applyQueueSnapshot(snap);
+      ensureGlobalDownloadTracker();
+      if (state.activeNav === "downloads") renderDownloadsView();
+    } catch (err) {
+      state.seasonQueueTitle = "";
+      showAlert("No se pudo encolar la temporada: " + err.message);
+    }
+  }
+
   el.toggleLibraryBtn.addEventListener("click", async () => {
     const meta = state.activeMetaSeries;
     if (!meta) return;
@@ -2241,6 +2879,14 @@
     });
     renderMetaDetailsModal();
   });
+
+  if (el.downloadSeasonBtn) {
+    el.downloadSeasonBtn.addEventListener("click", async () => {
+      const meta = state.activeMetaSeries;
+      if (!meta || state.seasonQueueRunning) return;
+      await startSeasonDownload(meta);
+    });
+  }
 
   // Eventos buscador (lupa expandible animada)
   function openSearchBar(focusInput = true) {
@@ -2688,12 +3334,64 @@
   }
 
   let updatePromptDismissed = false;
+  let updateProgressPollTimer = null;
+
+  function formatUpdateBytes(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+    return `${b} B`;
+  }
+
+  function renderUpdateDownloadProgress(prog) {
+    const wrap = document.getElementById("updateProgressWrap");
+    const fill = document.getElementById("updateProgressBarFill");
+    const sizeEl = document.getElementById("updateProgressSize");
+    const speedEl = document.getElementById("updateProgressSpeed");
+    const pctEl = document.getElementById("updateProgressPct");
+    if (!wrap || !prog) return;
+
+    wrap.classList.remove("hidden");
+    const pct = Math.max(0, Math.min(100, Number(prog.progressPercent) || 0));
+    const dl = Number(prog.downloadedBytes) || 0;
+    const total = Number(prog.totalBytes) || 0;
+    const speed = Number(prog.speedBytesPerSecond) || 0;
+
+    if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+    if (pctEl) pctEl.textContent = `${pct.toFixed(0)}%`;
+    if (sizeEl) {
+      sizeEl.textContent = total > 0
+        ? `${formatUpdateBytes(dl)} / ${formatUpdateBytes(total)}`
+        : formatUpdateBytes(dl);
+    }
+    if (speedEl) {
+      speedEl.textContent = speed > 0 ? `${formatUpdateBytes(speed)}/s` : (prog.stage === "installing" || prog.stage === "ready" ? "Instalando..." : "Conectando...");
+    }
+    if (el.updatePromptStatus) {
+      if (prog.stage === "installing" || prog.stage === "ready") {
+        el.updatePromptStatus.textContent = "Descarga completada. Abriendo instalador...";
+      } else if (prog.filename) {
+        el.updatePromptStatus.textContent = `Descargando ${prog.filename}...`;
+      }
+    }
+  }
+
+  function stopUpdateProgressPolling() {
+    if (updateProgressPollTimer) {
+      clearInterval(updateProgressPollTimer);
+      updateProgressPollTimer = null;
+    }
+  }
+
   function showUpdatePrompt(res) {
     if (!el.updatePromptModal || !res || !res.updateFound) return;
+    stopUpdateProgressPolling();
     if (el.updatePromptText) {
       el.updatePromptText.textContent = `Encontramos una actualización en GitHub (v${res.latestVersion || "nueva"}). Tu versión actual es v${res.currentVersion}. ¿Deseas actualizar ahora?`;
     }
     if (el.updatePromptStatus) el.updatePromptStatus.textContent = "";
+    document.getElementById("updateProgressWrap")?.classList.add("hidden");
     if (el.confirmUpdateNowBtn) {
       el.confirmUpdateNowBtn.disabled = false;
       el.confirmUpdateNowBtn.textContent = "Actualizar ahora";
@@ -2704,6 +3402,7 @@
   if (el.dismissUpdateBtn && el.updatePromptModal) {
     el.dismissUpdateBtn.addEventListener("click", () => {
       updatePromptDismissed = true;
+      stopUpdateProgressPolling();
       el.updatePromptModal.classList.add("hidden");
     });
   }
@@ -2711,15 +3410,33 @@
   if (el.confirmUpdateNowBtn) {
     el.confirmUpdateNowBtn.addEventListener("click", async () => {
       el.confirmUpdateNowBtn.disabled = true;
-      el.confirmUpdateNowBtn.textContent = "Actualizando...";
-      if (el.updatePromptStatus) el.updatePromptStatus.textContent = "Descargando e instalando actualización desde GitHub...";
+      el.confirmUpdateNowBtn.textContent = "Descargando...";
+      if (el.updatePromptStatus) el.updatePromptStatus.textContent = "Conectando con GitHub...";
+      renderUpdateDownloadProgress({ progressPercent: 0, downloadedBytes: 0, totalBytes: 0, speedBytesPerSecond: 0, stage: "downloading" });
+
+      stopUpdateProgressPolling();
+      updateProgressPollTimer = setInterval(async () => {
+        try {
+          const prog = await api("/api/update/progress");
+          if (prog && (prog.downloading || prog.stage === "installing" || prog.stage === "ready")) {
+            renderUpdateDownloadProgress(prog);
+          }
+        } catch {}
+      }, 250);
+
       try {
         const res = await api("/api/update/install", { method: "POST" });
+        try {
+          const finalProg = await api("/api/update/progress");
+          if (finalProg) renderUpdateDownloadProgress(finalProg);
+        } catch {}
         if (el.updatePromptStatus) el.updatePromptStatus.textContent = res.message || "Actualización iniciada.";
       } catch (err) {
         if (el.updatePromptStatus) el.updatePromptStatus.textContent = `Error al actualizar: ${err.message}`;
         el.confirmUpdateNowBtn.disabled = false;
         el.confirmUpdateNowBtn.textContent = "Reintentar";
+      } finally {
+        stopUpdateProgressPolling();
       }
     });
   }
@@ -2899,7 +3616,7 @@
     }
 
     if (newMatches.length > 0) {
-      showAlert(`🔔 Nuevos capítulos en tu Biblioteca: ${newMatches.join(" · ")}`);
+      showAlert(`Nuevos capítulos en tu Biblioteca: ${newMatches.join(" · ")}`);
     }
   }
 
@@ -2941,7 +3658,7 @@
         renderSettingsSourcesList();
         renderLibraryView();
         await fetchAndRenderCatalog();
-        showAlert("✅ Respaldo importado correctamente.");
+        showAlert("Respaldo importado correctamente.");
       } catch (err) {
         showAlert("Error importando respaldo: " + err.message);
       }
@@ -2980,7 +3697,7 @@
       const url = btn.dataset.url;
       if (!url) return;
       btn.disabled = true;
-      btn.textContent = "Agregada ✓";
+      btn.innerHTML = `Agregada ${hi("check")}`;
       state.config = await api("/api/config/sources", {
         method: "POST",
         body: JSON.stringify({ name, url })
@@ -3204,7 +3921,7 @@
   function syncMobileChrome(navName) {
     const bottomNav = document.getElementById("mobileBottomNav");
     if (bottomNav) {
-      const accountViews = new Set(["downloads", "playlists", "nsfw"]);
+      const accountViews = new Set(["playlists", "nsfw"]);
       for (const btn of bottomNav.querySelectorAll(".mobile-nav-btn")) {
         const target = btn.dataset.mobileNav;
         const isActive = target === navName || (target === "account" && accountViews.has(navName));
@@ -3225,8 +3942,12 @@
     }
 
     if (el.topbar) {
+      const searchOpen = el.topbar.classList.contains("search-open");
+      const isHome = navName === "board" || navName === "nsfw";
       const scrolled = window.scrollY > 36;
-      el.topbar.classList.toggle("mobile-solid", !hasHero || scrolled);
+      const shouldFade = isHome && !searchOpen && scrolled;
+      el.topbar.classList.toggle("mobile-scrolled-fade", shouldFade);
+      el.topbar.classList.toggle("mobile-solid", !hasHero && !shouldFade);
     }
   }
 
@@ -3266,6 +3987,42 @@
       })
     });
     return isAnimeInLibrary(title);
+  }
+
+  function resolveHeroBannersForMap(heroImgByTitle) {
+    const pendingHdTitles = [];
+    for (const [title, entry] of heroImgByTitle.entries()) {
+      if (!entry.lead.bannerImageUrl || !entry.lead.bannerImageUrl.startsWith("/api/proxy-image?url=")) {
+        pendingHdTitles.push(title);
+      }
+    }
+    if (pendingHdTitles.length === 0) return;
+
+    api("/api/anime/hero-banners", {
+      method: "POST",
+      body: JSON.stringify({ titles: pendingHdTitles })
+    }).then((res) => {
+      const banners = res?.banners || {};
+      for (const [title, entry] of heroImgByTitle.entries()) {
+        const hdUrl = banners[title];
+        if (hdUrl) {
+          entry.lead.bannerImageUrl = hdUrl;
+          entry.img.style.display = "";
+          entry.img.style.opacity = "1";
+          entry.img.src = hdUrl;
+        } else if (!entry.img.src && entry.fallback) {
+          entry.img.style.opacity = "1";
+          setImgWithFallback(entry.img, entry.fallback, entry.fallback);
+        }
+      }
+    }).catch(() => {
+      for (const entry of heroImgByTitle.values()) {
+        if (!entry.img.src && entry.fallback) {
+          entry.img.style.opacity = "1";
+          setImgWithFallback(entry.img, entry.fallback, entry.fallback);
+        }
+      }
+    });
   }
 
   function renderMobileHeroCarousel(groups) {
@@ -3317,9 +4074,17 @@
 
       const bgImg = document.createElement("img");
       bgImg.className = "mobile-hero-bg";
-      bgImg.alt = lead.animeTitle || lead.title || "Anime";
-      const coverSrc = lead.bannerImageUrl || lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title);
-      setImgWithFallback(bgImg, coverSrc, lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title));
+      const animeName = lead.animeTitle || lead.title || "Anime";
+      bgImg.alt = animeName;
+      const fallbackCover = findCoverForTitle(animeName) || lead.bannerImageUrl || "";
+      const preferredPoster = resolveSafeCoverUrl(lead.coverImageUrl) || lead.coverImageUrl || fallbackCover;
+      bgImg.addEventListener("load", () => {
+        if (bgImg.naturalWidth > 0 && bgImg.naturalHeight > 0) {
+          const ratio = bgImg.naturalWidth / bgImg.naturalHeight;
+          bgImg.classList.toggle("is-landscape", ratio > 1.3);
+        }
+      });
+      setImgWithFallback(bgImg, preferredPoster, fallbackCover);
 
       const scrim = document.createElement("div");
       scrim.className = "mobile-hero-scrim";
@@ -3336,7 +4101,7 @@
       metaEl.className = "mobile-hero-meta";
       const badgeEl = document.createElement("span");
       badgeEl.className = "mobile-hero-age-badge";
-      badgeEl.textContent = lead.averageScore ? `★ ${lead.averageScore}%` : "HD";
+      badgeEl.innerHTML = lead.averageScore ? `${hi("star")} ${lead.averageScore}%` : "HD";
       metaEl.appendChild(badgeEl);
 
       const genresText = Array.isArray(lead.genres) && lead.genres.length > 0
@@ -3624,6 +4389,7 @@
 
     const slides = [];
     const bars = [];
+    const heroImgByTitle = new Map();
 
     const goToSlide = (idx) => {
       desktopHeroIndex = ((idx % groups.length) + groups.length) % groups.length;
@@ -3648,11 +4414,22 @@
       const slide = document.createElement("div");
       slide.className = "desktop-hero-slide" + (idx === desktopHeroIndex ? " active" : "");
 
+      const mediaWrap = document.createElement("div");
+      mediaWrap.className = "desktop-hero-media-wrap";
+
       const bgImg = document.createElement("img");
       bgImg.className = "desktop-hero-bg";
-      bgImg.alt = lead.animeTitle || lead.title || "Anime";
-      const coverSrc = lead.bannerImageUrl || lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title);
-      setImgWithFallback(bgImg, coverSrc, lead.coverImageUrl || findCoverForTitle(lead.animeTitle || lead.title));
+      const animeName = lead.animeTitle || lead.title || "Anime";
+      bgImg.alt = animeName;
+      const rawBanner = lead.bannerImageUrl || lead.coverImageUrl || findCoverForTitle(animeName) || "";
+      const isTinyThumb = /\/thumbnails\//i.test(rawBanner);
+      if (!isTinyThumb) {
+        setImgWithFallback(bgImg, rawBanner, lead.coverImageUrl || findCoverForTitle(animeName));
+      } else {
+        bgImg.style.opacity = "0";
+      }
+      mediaWrap.appendChild(bgImg);
+      heroImgByTitle.set(animeName, { img: bgImg, lead, fallback: rawBanner });
 
       const scrim = document.createElement("div");
       scrim.className = "desktop-hero-scrim";
@@ -3669,7 +4446,7 @@
       metaEl.className = "desktop-hero-meta";
       const badgeEl = document.createElement("span");
       badgeEl.className = "desktop-hero-badge";
-      badgeEl.textContent = lead.averageScore ? `★ ${lead.averageScore}%` : "HD";
+      badgeEl.innerHTML = lead.averageScore ? `${hi("star")} ${lead.averageScore}%` : "HD";
       metaEl.appendChild(badgeEl);
 
       const genresText = Array.isArray(lead.genres) && lead.genres.length > 0
@@ -3723,7 +4500,7 @@
 
       actionsEl.append(playBtn, bmBtn);
       content.append(titleEl, metaEl, descEl, actionsEl);
-      slide.append(bgImg, scrim, content);
+      slide.append(mediaWrap, scrim, content);
       container.appendChild(slide);
       slides.push(slide);
     });
@@ -3769,6 +4546,8 @@
       container.appendChild(indicators);
       restartAutoAdvance();
     }
+
+    resolveHeroBannersForMap(heroImgByTitle);
   }
 
   function createDesktopCrCard(group) {
@@ -3842,36 +4621,7 @@
       openAllEpisodesForAnime(lead);
     });
 
-    const quickDlBtn = document.createElement("button");
-    quickDlBtn.type = "button";
-    quickDlBtn.className = "btn btn-secondary btn-icon-circle";
-    quickDlBtn.title = "Descargar este capítulo";
-    quickDlBtn.innerHTML = `<svg class="glow-icon-sm" viewBox="0 0 24 24"><path d="M12 4.5v10m0 0-3.5-3.5m3.5 3.5 3.5-3.5M5 18.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
-    quickDlBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      quickDlBtn.disabled = true;
-      quickDlBtn.style.color = "#ff9f43";
-      try {
-        await api("/api/downloads/start", {
-          method: "POST",
-          body: JSON.stringify({
-            title: lead.title,
-            torrentUrl: lead.torrentUrl || null,
-            magnetUri: lead.magnetUri || null,
-            webStreamPageUrl: lead.webStreamPageUrl || null,
-            directStreamUrl: lead.directStreamUrl || null,
-            animeTitle: lead.animeTitle || null,
-            episodeTag: lead.episodeTag || null
-          })
-        });
-        await refreshDownloads();
-        quickDlBtn.title = "Descarga iniciada";
-      } catch (err) {
-        showAlert("No se pudo descargar: " + err.message);
-        quickDlBtn.disabled = false;
-        quickDlBtn.style.color = "";
-      }
-    });
+    const quickDlBtn = createQuickDownloadButton(lead);
 
     const libBtn = createQuickLibraryButton({
       animeTitle: seriesTitle,
@@ -4042,24 +4792,7 @@
         if (!activeMobileMenuTarget) return;
         const { lead } = activeMobileMenuTarget;
         closeMenu();
-        try {
-          await api("/api/downloads/start", {
-            method: "POST",
-            body: JSON.stringify({
-              title: lead.title,
-              torrentUrl: lead.torrentUrl || null,
-              magnetUri: lead.magnetUri || null,
-              webStreamPageUrl: lead.webStreamPageUrl || null,
-              directStreamUrl: lead.directStreamUrl || null,
-              animeTitle: lead.animeTitle || null,
-              episodeTag: lead.episodeTag || null
-            })
-          });
-          await refreshDownloads();
-          showAlert("Descarga iniciada en segundo plano.");
-        } catch (err) {
-          showAlert("No se pudo descargar: " + err.message);
-        }
+        await enqueueDownloadItem(lead);
       });
     }
 
@@ -4158,6 +4891,7 @@
         el.welcomeModal.classList.remove("hidden");
       }
       await fetchAndRenderCatalog();
+      ensureGlobalDownloadTracker();
     } catch (err) {
       showAlert("Error conectando con el motor local: " + err.message);
     }

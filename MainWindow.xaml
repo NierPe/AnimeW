@@ -344,7 +344,14 @@
                                     ClickMode="Press"
                                     Visibility="Collapsed"
                                     Click="OnCancelAutoplayClick">
-                                <TextBlock Text="✕ Cancelar" Foreground="#CBD5E1" VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="11" Height="11" Margin="0,0,6,0">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M18,6 L6,18 M6,6 L18,18" Stroke="#CBD5E1" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock Text="Cancelar" Foreground="#CBD5E1" VerticalAlignment="Center" />
+                                </StackPanel>
                             </Button>
                             <Button x:Name="NextEpisodeOverlayBtn"
                                     Style="{StaticResource PrimaryButtonStyle}"
@@ -525,7 +532,7 @@
                                         BorderBrush="#475569"
                                         ToolTip="Activar/desactivar Anime4K WebGL en reproducción normal"
                                         Click="OnAnime4kToggleClick">
-                                    <TextBlock x:Name="NormalAnime4kBtnText" Text="✨ Anime4K: OFF" VerticalAlignment="Center" Foreground="#CBD5E1" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="NormalAnime4kBtnText" Text="Anime4K: OFF" VerticalAlignment="Center" Foreground="#CBD5E1" FontWeight="SemiBold" />
                                 </Button>
 
                                 <StackPanel x:Name="EpisodePickerGroup" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,4,0">
@@ -579,7 +586,11 @@
                                         Padding="6,2"
                                         ClickMode="Press"
                                         Click="OnPlayerGearClick">
-                                    <TextBlock Text="✕" Foreground="#94A3B8" FontSize="12" FontWeight="Bold" />
+                                    <Viewbox Width="11" Height="11">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M18,6 L6,18 M6,6 L18,18" Stroke="#94A3B8" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
                                 </Button>
                             </Grid>
 
@@ -968,17 +979,34 @@
                             <Button x:Name="SaveChapterBtn"
                                     Style="{StaticResource MinimalGhostButtonStyle}"
                                     Margin="0,0,4,0"
+                                    ToolTipService.ShowOnDisabled="True"
                                     ToolTip="Guardar este capítulo en tu carpeta de descargas mientras lo ves"
                                     Click="OnSaveChapterClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="16" Height="16">
+                                <Grid Width="28" Height="28">
+                                    <Viewbox x:Name="SaveChapterIcon" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
                                             <Path Data="M12,4 V14 M8,10.5 L12,14.5 L16,10.5 M5,18.5 H19"
                                                   Stroke="#E2E8F0" StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
-                                    <TextBlock x:Name="SaveChapterLabel" Text="Descargar" Visibility="Collapsed" />
-                                </StackPanel>
+                                    <Grid x:Name="SaveChapterProgressRing" Width="28" Height="28" Visibility="Collapsed">
+                                        <Ellipse Width="25.4" Height="25.4"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                 Stroke="#33FFFFFF" StrokeThickness="2.4" Fill="#1A000000" />
+                                        <Path x:Name="SaveChapterProgressArc"
+                                              Width="28" Height="28"
+                                              Stroke="#FF9F43" StrokeThickness="2.4"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                              Fill="Transparent" />
+                                        <TextBlock x:Name="SaveChapterPctText"
+                                                   Text="0%"
+                                                   FontSize="8.2"
+                                                   FontWeight="Bold"
+                                                   Foreground="#F8FAFC"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </Grid>
                             </Button>
                             <Button x:Name="FullscreenBtn"
                                     Style="{StaticResource MinimalGhostButtonStyle}"

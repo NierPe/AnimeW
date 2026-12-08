@@ -259,14 +259,16 @@ public partial class MainWindow : Window
         const int APPCOMMAND_MEDIA_STOP = 13;
         const int APPCOMMAND_MEDIA_PLAY_PAUSE = 14;
 
-        if (msg == WM_APPCOMMAND && _isPlayerActive && _mediaPlayer is not null)
+        if (msg == WM_APPCOMMAND && _isPlayerActive)
         {
             var cmd = ((int)lParam.ToInt64() >> 16) & 0x0FFF;
             switch (cmd)
             {
                 case APPCOMMAND_MEDIA_PLAY_PAUSE:
-                    if (_mediaPlayer.IsPlaying) _mediaPlayer.Pause();
-                    else _mediaPlayer.Play();
+                    if ((DateTime.UtcNow - _lastSmtcPlayPauseUtc).TotalMilliseconds > 220)
+                    {
+                        TogglePlayPause();
+                    }
                     handled = true;
                     break;
                 case APPCOMMAND_MEDIA_NEXTTRACK:
@@ -277,11 +279,11 @@ public partial class MainWindow : Window
                     handled = true;
                     break;
                 case APPCOMMAND_MEDIA_PREVIOUSTRACK:
-                    _mediaPlayer.Time = Math.Max(0, _mediaPlayer.Time - 10_000);
+                    SeekRelativeMs(-10_000);
                     handled = true;
                     break;
                 case APPCOMMAND_MEDIA_STOP:
-                    _mediaPlayer.Pause();
+                    SetPlaybackPaused(true);
                     handled = true;
                     break;
             }
@@ -339,6 +341,8 @@ public partial class MainWindow : Window
     private int _savedVolumeBeforeMute = 90;
     private readonly AniSkipService _aniSkip = new(new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(8) });
     private readonly DiscordRpcService _discordRpc = new();
+    private readonly SmtcService _smtc = new();
+    private DateTime _lastSmtcPlayPauseUtc = DateTime.MinValue;
     private AniSkipService.SkipTimestamps? _skipTimestamps;
     private bool _nextPreloadedForSession;
     private string? _lastDirectStreamUrl;
@@ -450,10 +454,9 @@ public partial class MainWindow : Window
             });
             _tray.PlayPauseRequested += () => Dispatcher.BeginInvoke(() =>
             {
-                if (_isPlayerActive && _mediaPlayer is not null)
+                if (_isPlayerActive)
                 {
-                    if (_mediaPlayer.IsPlaying) _mediaPlayer.Pause();
-                    else _mediaPlayer.Play();
+                    TogglePlayPause();
                 }
             });
             _tray.ExitRequested += () => Dispatcher.BeginInvoke(() => Close());
@@ -469,14 +472,17 @@ public partial class MainWindow : Window
             if (mainHwnd != IntPtr.Zero)
             {
                 System.Windows.Interop.HwndSource.FromHwnd(mainHwnd)?.AddHook(MainWindowWndProc);
+                InitializeSmtc(mainHwnd);
             }
 
             var webViewDataDir = Path.Combine(_server.Store.DataDirectory, "webview2");
             Directory.CreateDirectory(webViewDataDir);
 
+            var webViewOpts = new CoreWebView2EnvironmentOptions("--disable-features=HardwareMediaKeyHandling");
             var env = await CoreWebView2Environment.CreateAsync(
                 browserExecutableFolder: null,
-                userDataFolder: webViewDataDir);
+                userDataFolder: webViewDataDir,
+                options: webViewOpts);
             _webViewEnv = env;
 
             await BrowserView.EnsureCoreWebView2Async(env);
@@ -526,6 +532,7 @@ public partial class MainWindow : Window
                 PauseIconPath.Visibility = Visibility.Visible;
                 PlayIconPath.Visibility = Visibility.Collapsed;
                 BroadcastRemoteState();
+                SyncSmtcState(forceTimeline: true);
             });
         };
 
@@ -537,6 +544,7 @@ public partial class MainWindow : Window
                 PauseIconPath.Visibility = Visibility.Collapsed;
                 PlayIconPath.Visibility = Visibility.Visible;
                 BroadcastRemoteState();
+                SyncSmtcState(forceTimeline: true);
             });
         };
 
@@ -611,6 +619,7 @@ public partial class MainWindow : Window
                     {
                         TimelineSlider.Value = Math.Clamp((double)args.Time / len * 1000.0, 0, 1000);
                     }
+                    SyncSmtcState();
                 }
 
                 if (!_tracksPopulatedForCurrentStream && args.Time > 300)
@@ -678,7 +687,7 @@ public partial class MainWindow : Window
             BufferingCard.Visibility = Visibility.Visible;
                 BufferingHeadline.Visibility = Visibility.Visible;
                 BufferingDetail.Visibility = Visibility.Visible;
-                BufferingHeadline.Text = "⚠ Error al reproducir el video";
+                BufferingHeadline.Text = "Error al reproducir el video";
                 BufferingDetail.Text = "El servidor devolvió un formato no válido o cerró la conexión.";
             });
         };
@@ -695,6 +704,12 @@ public partial class MainWindow : Window
             _isPlayerActive = true;
             _currentSessionMeta = meta;
             BroadcastRemoteState();
+            _smtc.UpdateMetadata(
+                meta.AnimeTitle,
+                string.IsNullOrWhiteSpace(meta.EpisodeTitle) ? meta.EpisodeTag : meta.EpisodeTitle,
+                meta.CoverImageUrl,
+                meta.HasNextEpisode);
+            SyncSmtcState(forceTimeline: true);
             _pendingResumeMs = meta.ResumePositionMs;
             _tracksPopulatedForCurrentStream = false;
             _hasRenderedFirstFrame = false;
@@ -721,7 +736,7 @@ public partial class MainWindow : Window
             _animatedPulseRatio = 0.08;
 
             var alreadyDownloaded = _server.Streamer.FindExistingDownloadedFile(meta.EpisodeTitle) is not null;
-            SaveChapterLabel.Text = alreadyDownloaded ? "✓ Descargado" : "Descargar";
+            UpdateSaveChapterProgressVisual(alreadyDownloaded, alreadyDownloaded ? 100.0 : 0.0);
             SaveChapterBtn.IsEnabled = !alreadyDownloaded;
 
             PlayerEpisodeTitle.Text = meta.EpisodeTitle;
@@ -1136,7 +1151,7 @@ public partial class MainWindow : Window
             BufferingCard.Visibility = Visibility.Visible;
             BufferingHeadline.Visibility = Visibility.Visible;
             BufferingDetail.Visibility = Visibility.Visible;
-            BufferingHeadline.Text = "⚠ No se pudo iniciar el capítulo";
+            BufferingHeadline.Text = "No se pudo iniciar el capítulo";
             BufferingDetail.Text = error;
         });
     }
@@ -1168,9 +1183,12 @@ public partial class MainWindow : Window
 
         if (_server.Streamer.IsSavingAsDownload)
         {
-            SaveChapterLabel.Text = status.ActiveFileProgress >= 99.9
-                ? "✓ Descargado"
-                : $"{status.ActiveFileProgress:0}%";
+            UpdateSaveChapterProgressVisual(true, status.ActiveFileProgress);
+        }
+        else if (!SaveChapterBtn.IsEnabled && _server.Streamer.FindExistingDownloadedFile(PlayerEpisodeTitle.Text) is null)
+        {
+            UpdateSaveChapterProgressVisual(false, 0.0);
+            SaveChapterBtn.IsEnabled = true;
         }
 
         if (BufferingCard.Visibility == Visibility.Visible)
@@ -1578,6 +1596,7 @@ public partial class MainWindow : Window
                     TimelineSlider.Value = Math.Clamp((double)_webGlCurrentMs / _webGlDurationMs * 1000.0, 0, 1000);
                 }
                 UpdatePlayPauseIcon(!paused);
+                SyncSmtcState();
 
                 if ((DateTime.UtcNow - _lastHistorySaveUtc).TotalSeconds >= 5.0 && _webGlDurationMs > 10_000)
                 {
@@ -1600,6 +1619,7 @@ public partial class MainWindow : Window
                 var paused = root.TryGetProperty("paused", out var pEl) && pEl.ValueKind == System.Text.Json.JsonValueKind.True;
                 _webGlPaused = paused;
                 UpdatePlayPauseIcon(!paused);
+                SyncSmtcState(forceTimeline: true);
             }
             else if (type == "ended")
             {
@@ -1664,6 +1684,7 @@ public partial class MainWindow : Window
         _telemetryTimer.Stop();
         _cursorPollTimer.Stop();
         BroadcastRemoteState();
+        SyncSmtcState(forceTimeline: true);
 
         // 1. Ocultar inmediatamente todas las capas de video, barras flotantes y buffering para que no se queden pegadas
         PlayerTopBar.BeginAnimation(OpacityProperty, null);
@@ -1735,7 +1756,14 @@ public partial class MainWindow : Window
                 mp?.Stop();
                 if (!keepStreamSession)
                 {
-                    await _server.Streamer.StopSessionAsync();
+                    if (_server.Streamer.IsSavingAsDownload && _server.Streamer.GetStatus().ActiveFileProgress < 99.9)
+                    {
+                        await _server.Streamer.DetachPlaybackToBackgroundDownloadAsync();
+                    }
+                    else
+                    {
+                        await _server.Streamer.StopSessionAsync();
+                    }
                 }
                 oldMedia?.Dispose();
                 oldInput?.Dispose();
@@ -2089,7 +2117,7 @@ public partial class MainWindow : Window
     {
         if (AudioTrackCombo.Items.Count <= 1)
         {
-            ShowHudToast("🔊 Este capítulo tiene una sola pista de audio");
+            ShowHudToast("Este capítulo tiene una sola pista de audio");
             return;
         }
         CycleAudioTrack();
@@ -2100,7 +2128,7 @@ public partial class MainWindow : Window
     {
         if (SubtitleTrackCombo.Items.Count <= 1)
         {
-            ShowHudToast("💬 No hay pistas opcionales (puedes cargar un .SRT/.ASS)");
+            ShowHudToast("No hay pistas opcionales (puedes cargar un .SRT/.ASS)");
             return;
         }
         CycleSubtitleTrack();
@@ -2197,7 +2225,7 @@ public partial class MainWindow : Window
         var mutedColor = Color.FromRgb(148, 163, 184);
         Anime4kLabel.Text = _anime4kEnabled ? "ON" : "OFF";
         Anime4kLabel.Foreground = new SolidColorBrush(_anime4kEnabled ? activeColor : mutedColor);
-        NormalAnime4kBtnText.Text = _anime4kEnabled ? "✨ Anime4K: ON" : "✨ Anime4K: OFF";
+        NormalAnime4kBtnText.Text = _anime4kEnabled ? "Anime4K: ON" : "Anime4K: OFF";
         NormalAnime4kBtnText.Foreground = new SolidColorBrush(_anime4kEnabled ? Color.FromRgb(224, 242, 254) : Color.FromRgb(203, 213, 225));
         NormalAnime4kBtn.BorderBrush = new SolidColorBrush(_anime4kEnabled ? activeColor : Color.FromRgb(71, 85, 105));
     }
@@ -2272,7 +2300,7 @@ public partial class MainWindow : Window
             }
         }
 
-        ShowHudToast(_anime4kEnabled ? "✨ Anime4K WebGL: ACTIVADO" : "Anime4K WebGL: DESACTIVADO");
+        ShowHudToast(_anime4kEnabled ? "Anime4K WebGL: ACTIVADO" : "Anime4K WebGL: DESACTIVADO");
     }
 
     private void OnSpeedCycleClick(object sender, RoutedEventArgs e)
@@ -2287,7 +2315,7 @@ public partial class MainWindow : Window
             _ = Anime4kWebView.CoreWebView2.ExecuteScriptAsync($"window.a4kSetRate && window.a4kSetRate({rateStr});");
         }
         SpeedLabel.Text = $"{rate:0.##}x";
-        ShowHudToast($"⚡ Velocidad: {rate:0.##}x");
+        ShowHudToast($"Velocidad: {rate:0.##}x");
         _ = _server.Store.SavePlayerVolumeAndSpeedAsync(null, rate);
     }
 
@@ -2325,11 +2353,11 @@ public partial class MainWindow : Window
             var fullPath = Path.Combine(targetDir, fileName);
 
             var ok = _mediaPlayer.TakeSnapshot(0, fullPath, 0, 0);
-            ShowHudToast(ok ? $"📸 Captura guardada en Imágenes\\AnimeW\\{fileName}" : "⚠ No se pudo capturar el fotograma actual");
+            ShowHudToast(ok ? $"Captura guardada en Imágenes\\AnimeW\\{fileName}" : "No se pudo capturar el fotograma actual");
         }
         catch (Exception ex)
         {
-            ShowHudToast($"⚠ Error en captura: {ex.Message}");
+            ShowHudToast($"Error en captura: {ex.Message}");
         }
     }
 
@@ -2495,10 +2523,83 @@ public partial class MainWindow : Window
 
     private void OnSaveChapterClick(object sender, RoutedEventArgs e)
     {
+        if (!SaveChapterBtn.IsEnabled) return;
         _server.Streamer.MarkCurrentSessionForDownload();
-        SaveChapterLabel.Text = "0%";
+        UpdateSaveChapterProgressVisual(true, 0.0);
         SaveChapterBtn.IsEnabled = false;
         Focus();
+    }
+
+    private void UpdateSaveChapterProgressVisual(bool isSaving, double progressPct)
+    {
+        if (!isSaving)
+        {
+            SaveChapterIcon.Visibility = Visibility.Visible;
+            SaveChapterProgressRing.Visibility = Visibility.Collapsed;
+            SaveChapterBtn.ToolTip = "Guardar este capítulo en tu carpeta de descargas mientras lo ves";
+            return;
+        }
+
+        SaveChapterIcon.Visibility = Visibility.Collapsed;
+        SaveChapterProgressRing.Visibility = Visibility.Visible;
+
+        var clamped = Math.Clamp(progressPct, 0.0, 100.0);
+        var rounded = (int)Math.Round(clamped);
+        var isDone = clamped >= 99.9;
+
+        SaveChapterPctText.Text = $"{rounded}%";
+        SaveChapterPctText.FontSize = rounded >= 100 ? 7.2 : 8.2;
+        SaveChapterBtn.ToolTip = isDone
+            ? "Capítulo descargado (100%)"
+            : $"Descargando capítulo: {clamped:0.0}%";
+
+        var arcColor = isDone
+            ? Color.FromRgb(0x10, 0xB9, 0x81)
+            : Color.FromRgb(0xFF, 0x9F, 0x43);
+        SaveChapterProgressArc.Stroke = new SolidColorBrush(arcColor);
+        SaveChapterPctText.Foreground = new SolidColorBrush(isDone
+            ? Color.FromRgb(0x6E, 0xE7, 0xB7)
+            : Color.FromRgb(0xF8, 0xFA, 0xFC));
+
+        const double cx = 14.0;
+        const double cy = 14.0;
+        const double r = 11.5;
+
+        if (clamped <= 0.1)
+        {
+            SaveChapterProgressArc.Data = Geometry.Empty;
+        }
+        else if (clamped >= 99.9)
+        {
+            SaveChapterProgressArc.Data = new EllipseGeometry(new System.Windows.Point(cx, cy), r, r);
+        }
+        else
+        {
+            var angleRad = (clamped / 100.0) * 2.0 * Math.PI;
+            var startX = cx;
+            var startY = cy - r;
+            var endX = cx + r * Math.Sin(angleRad);
+            var endY = cy - r * Math.Cos(angleRad);
+            var isLargeArc = clamped > 50.0;
+
+            var figure = new PathFigure
+            {
+                StartPoint = new System.Windows.Point(startX, startY),
+                IsClosed = false,
+                IsFilled = false
+            };
+            figure.Segments.Add(new ArcSegment(
+                new System.Windows.Point(endX, endY),
+                new System.Windows.Size(r, r),
+                0,
+                isLargeArc,
+                SweepDirection.Clockwise,
+                true));
+
+            var geom = new PathGeometry();
+            geom.Figures.Add(figure);
+            SaveChapterProgressArc.Data = geom;
+        }
     }
 
     private void OnFullscreenClick(object sender, RoutedEventArgs e) => SetFullscreen(!_isFullscreen);
@@ -2877,12 +2978,12 @@ public partial class MainWindow : Window
                 break;
             case Key.Left:
                 SeekRelativeMs(-10_000);
-                ShowHudToast("⏪ -10s");
+                ShowHudToast("-10s");
                 e.Handled = true;
                 break;
             case Key.Right:
                 SeekRelativeMs(10_000);
-                ShowHudToast("+10s ⏩");
+                ShowHudToast("+10s");
                 e.Handled = true;
                 break;
             case Key.Up:
@@ -2959,7 +3060,7 @@ public partial class MainWindow : Window
         var v = Math.Clamp(_mediaPlayer.Volume + delta, 0, 100);
         _mediaPlayer.Volume = v;
         VolumeSlider.Value = v;
-        ShowHudToast($"🔊 Volumen: {v}%");
+        ShowHudToast($"Volumen: {v}%");
     }
 
     private void ToggleMute()
@@ -2970,14 +3071,14 @@ public partial class MainWindow : Window
             _savedVolumeBeforeMute = _mediaPlayer.Volume;
             _mediaPlayer.Volume = 0;
             VolumeSlider.Value = 0;
-            ShowHudToast("🔇 Silenciado");
+            ShowHudToast("Silenciado");
         }
         else
         {
             var target = _savedVolumeBeforeMute > 0 ? _savedVolumeBeforeMute : 80;
             _mediaPlayer.Volume = target;
             VolumeSlider.Value = target;
-            ShowHudToast($"🔊 Volumen: {target}%");
+            ShowHudToast($"Volumen: {target}%");
         }
     }
 
@@ -2989,7 +3090,7 @@ public partial class MainWindow : Window
         SubtitleTrackCombo.SelectedIndex = nextIdx;
         if (SubtitleTrackCombo.SelectedItem is TrackOption opt)
         {
-            ShowHudToast($"💬 Subtítulo: {opt.Name}");
+            ShowHudToast($"Subtítulo: {opt.Name}");
         }
     }
 
@@ -3001,7 +3102,7 @@ public partial class MainWindow : Window
         AudioTrackCombo.SelectedIndex = nextIdx;
         if (AudioTrackCombo.SelectedItem is TrackOption opt)
         {
-            ShowHudToast($"🔊 Audio: {opt.Name}");
+            ShowHudToast($"Audio: {opt.Name}");
         }
     }
 
@@ -3011,7 +3112,7 @@ public partial class MainWindow : Window
         var nextUs = _mediaPlayer.SpuDelay + (deltaMs * 1000L);
         _mediaPlayer.SetSpuDelay(nextUs);
         var sec = nextUs / 1_000_000.0;
-        ShowHudToast($"💬 Desfase subs: {sec:+0.0;-0.0;0.0}s");
+        ShowHudToast($"Desfase subs: {sec:+0.0;-0.0;0.0}s");
     }
 
     private void ShowHudToast(string text)
@@ -3087,7 +3188,7 @@ public partial class MainWindow : Window
                 _autoSkipOpeningTriggered = true;
                 SeekActiveToMs(Math.Min(op.EndMs, lenMs - 1000));
                 SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
-                ShowHudToast("⏭ Intro saltado automáticamente");
+                ShowHudToast("Intro saltado automáticamente");
                 return;
             }
             SkipIntroOverlayLabel.Text = "Saltar Intro";
@@ -3102,7 +3203,7 @@ public partial class MainWindow : Window
                 _autoSkipEndingTriggered = true;
                 SeekActiveToMs(Math.Min(ed.EndMs, lenMs - 1000));
                 SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
-                ShowHudToast("⏭ Ending saltado automáticamente");
+                ShowHudToast("Ending saltado automáticamente");
                 return;
             }
             SkipIntroOverlayLabel.Text = "Saltar Ending";
@@ -3122,12 +3223,12 @@ public partial class MainWindow : Window
         if (_skipTimestamps?.Opening is { } op && pos >= op.StartMs && pos < op.EndMs)
         {
             SeekActiveToMs(Math.Clamp(op.EndMs, 0, len - 500));
-            ShowHudToast("⏭ Intro saltada");
+            ShowHudToast("Intro saltada");
         }
         else if (_skipTimestamps?.Ending is { } ed && pos >= ed.StartMs && pos < ed.EndMs)
         {
             SeekActiveToMs(Math.Clamp(ed.EndMs, 0, len - 500));
-            ShowHudToast("⏭ Ending saltado");
+            ShowHudToast("Ending saltado");
         }
 
         SkipIntroOverlayContainer.Visibility = Visibility.Collapsed;
@@ -3158,7 +3259,7 @@ public partial class MainWindow : Window
                     BufferingHeadline.Visibility = Visibility.Visible;
                     BufferingDetail.Visibility = Visibility.Collapsed;
                     BufferingCard.Visibility = Visibility.Visible;
-                    ShowHudToast($"⏭ Siguiente: {nextFile.Name}");
+                    ShowHudToast($"Siguiente: {nextFile.Name}");
                     var mp = _mediaPlayer;
                     if (mp is not null) await Task.Run(() => mp.Stop());
                     await _server.Streamer.SelectFileAsync(nextFile.Index);
@@ -3197,7 +3298,7 @@ public partial class MainWindow : Window
             BufferingHeadline.Visibility = Visibility.Visible;
             BufferingDetail.Visibility = Visibility.Collapsed;
             BufferingCard.Visibility = Visibility.Visible;
-            ShowHudToast("⏭ Cargando siguiente capítulo...");
+            ShowHudToast("Cargando siguiente capítulo...");
             var mp = _mediaPlayer;
             if (mp is not null) await Task.Run(() => mp.Stop());
 
@@ -3225,7 +3326,7 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                ShowHudToast($"⚠ Error: {ex.Message}");
+                ShowHudToast($"Error: {ex.Message}");
             }
             finally
             {
@@ -3264,6 +3365,7 @@ public partial class MainWindow : Window
         _cursorPollTimer.Stop();
         _fullscreenHoverTimer.Stop();
         _tray.Dispose();
+        _smtc.Dispose();
         _fullscreenTopBarWindow?.Close();
         Mouse.OverrideCursor = null;
         Hide();
@@ -3390,7 +3492,7 @@ public partial class MainWindow : Window
                         _mediaPlayer.Volume = v;
                         if (v > 0) _mediaPlayer.Mute = false;
                         VolumeSlider.Value = v;
-                        if (_isPlayerActive) ShowHudToast($"🔊 Volumen: {v}%");
+                        if (_isPlayerActive) ShowHudToast($"Volumen: {v}%");
                     }
                     break;
 
@@ -3419,7 +3521,7 @@ public partial class MainWindow : Window
                         else
                         {
                             SeekRelativeMs(85_000);
-                            ShowHudToast("⏭ +85s (Skip)");
+                            ShowHudToast("+85s (Skip)");
                         }
                     }
                     break;
@@ -3452,5 +3554,102 @@ public partial class MainWindow : Window
         {
             BroadcastRemoteState();
         }
+    }
+
+    private void InitializeSmtc(IntPtr hwnd)
+    {
+        _smtc.PlayRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isPlayerActive) return;
+            _lastSmtcPlayPauseUtc = DateTime.UtcNow;
+            SetPlaybackPaused(false);
+        });
+        _smtc.PauseRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isPlayerActive) return;
+            _lastSmtcPlayPauseUtc = DateTime.UtcNow;
+            SetPlaybackPaused(true);
+        });
+        _smtc.StopRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isPlayerActive) return;
+            SetPlaybackPaused(true);
+        });
+        _smtc.NextRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPlayerActive && HasNextEpisodeAvailable())
+            {
+                OnNextEpisodeClick(this, new RoutedEventArgs());
+            }
+        });
+        _smtc.PreviousRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPlayerActive)
+            {
+                SeekRelativeMs(-10_000);
+            }
+        });
+        _smtc.FastForwardRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPlayerActive)
+            {
+                SeekRelativeMs(10_000);
+            }
+        });
+        _smtc.RewindRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isPlayerActive)
+            {
+                SeekRelativeMs(-10_000);
+            }
+        });
+        _smtc.Initialize(hwnd);
+    }
+
+    private void SetPlaybackPaused(bool pause)
+    {
+        if (!_isPlayerActive) return;
+
+        if (_isWebGlActive && _webGlSurfaceReady && Anime4kWebView.CoreWebView2 is not null)
+        {
+            if (_webGlPaused != pause)
+            {
+                _ = Anime4kWebView.CoreWebView2.ExecuteScriptAsync("window.a4kTogglePlay && window.a4kTogglePlay();");
+                TriggerCenterPlayPauseEffect(!pause);
+            }
+            return;
+        }
+
+        if (_mediaPlayer is null) return;
+        if (pause)
+        {
+            if (_mediaPlayer.IsPlaying)
+            {
+                _mediaPlayer.Mute = true;
+                _mediaPlayer.SetPause(true);
+                TriggerCenterPlayPauseEffect(false);
+            }
+        }
+        else
+        {
+            if (!_mediaPlayer.IsPlaying)
+            {
+                _mediaPlayer.Play();
+            }
+            _mediaPlayer.Mute = false;
+            TriggerCenterPlayPauseEffect(true);
+        }
+    }
+
+    private void SyncSmtcState(bool forceTimeline = false)
+    {
+        if (!_smtc.IsAvailable) return;
+
+        var len = _isWebGlActive ? _webGlDurationMs : (_mediaPlayer?.Length ?? 0);
+        var pos = _isWebGlActive ? _webGlCurrentMs : (_mediaPlayer?.Time ?? 0);
+        var isPlaying = _isPlayerActive && (_isWebGlActive ? !_webGlPaused : (_mediaPlayer?.IsPlaying == true));
+        var hasNext = _isPlayerActive && HasNextEpisodeAvailable();
+
+        _smtc.UpdatePlaybackState(_isPlayerActive, isPlaying, Math.Max(0, pos), Math.Max(0, len), hasNext, forceTimeline);
     }
 }

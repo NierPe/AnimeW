@@ -29,6 +29,7 @@ public sealed partial class LocalApiServer
     private CancellationTokenSource? _listenerCts;
     private Task? _listenerLoopTask;
     private string _wwwrootPath = string.Empty;
+    public Action<string>? OpenDownloadsFolder { get; set; }
 
     public Task StartAsync(CancellationToken ct = default)
     {
@@ -579,6 +580,12 @@ public sealed partial class LocalApiServer
             return;
         }
 
+        if (method == "GET" && path == "/api/update/progress")
+        {
+            await WriteJsonAsync(outStream, Updater.GetDownloadProgress(), ct: ct);
+            return;
+        }
+
         if (method == "POST" && path == "/api/update/check")
         {
             try
@@ -748,18 +755,56 @@ public sealed partial class LocalApiServer
             return;
         }
 
+        if (method == "GET" && path == "/api/downloads/queue")
+        {
+            await WriteJsonAsync(outStream, Streamer.GetDownloadQueueSnapshot(), ct: ct);
+            return;
+        }
+
         if (method == "POST" && path == "/api/downloads/start")
         {
             try
             {
                 var body = ParseJson<StartStreamRequest>(req);
                 if (body is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
-                await WriteJsonAsync(outStream, await Streamer.StartSessionAsync(body with { DownloadOnly = true }, ct), ct: ct);
+                await WriteJsonAsync(outStream, Streamer.EnqueueDownload(body), ct: ct);
             }
             catch (Exception ex)
             {
                 await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
             }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/enqueue-batch")
+        {
+            try
+            {
+                var body = ParseJson<EnqueueBatchDownloadRequest>(req);
+                if (body?.Items is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
+                await WriteJsonAsync(outStream, Streamer.EnqueueDownloadBatch(body.Items), ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/cancel")
+        {
+            CancelDownloadRequest? body = null;
+            try { body = ParseJson<CancelDownloadRequest>(req); } catch { }
+            var snap = await Streamer.CancelDownloadAsync(body?.Id, body?.Title);
+            await WriteJsonAsync(outStream, new { ok = true, queue = snap }, ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/downloads/open-folder")
+        {
+            Directory.CreateDirectory(Store.DownloadsDirectory);
+            OpenDownloadsFolder?.Invoke(Store.DownloadsDirectory);
+            await WriteJsonAsync(outStream, new { ok = true, directory = Store.DownloadsDirectory }, ct: ct);
             return;
         }
 
@@ -825,6 +870,69 @@ public sealed partial class LocalApiServer
                 return;
             }
             await WriteJsonAsync(outStream, await Artwork.SuggestAnimeAsync(q, ct), ct: ct);
+            return;
+        }
+
+        if (method == "POST" && path == "/api/anime/hero-banners")
+        {
+            try
+            {
+                var body = ParseJson<ResolveHeroBannersRequest>(req);
+                var banners = await Artwork.ResolveHeroBannersHdAsync(body?.Titles ?? [], ct);
+                await WriteJsonAsync(outStream, new { banners }, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
+        if (method == "POST" && path == "/api/anime/episodes")
+        {
+            try
+            {
+                var body = ParseJson<FetchAnimeEpisodesRequest>(req);
+                if (body is null)
+                {
+                    await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct);
+                    return;
+                }
+
+                var cacheKey = $"ep|{body.WebStreamPageUrl?.Trim()}|{body.SourceUrl?.Trim()}|{body.AnimeTitle?.Trim()}";
+                if (_catalogCache.TryGetValue(cacheKey, out var cached) &&
+                    (DateTimeOffset.UtcNow - cached.CachedAt).TotalMinutes < 5)
+                {
+                    Artwork.ApplyCachedArtwork(cached.Data.Items);
+                    await WriteJsonAsync(outStream, new { items = cached.Data.Items }, ct: ct);
+                    return;
+                }
+
+                var items = await Discovery.FetchAnimeEpisodesFastAsync(
+                    body.WebStreamPageUrl,
+                    body.SourceUrl,
+                    body.AnimeTitle,
+                    body.CoverImageUrl,
+                    ct);
+
+                Artwork.ApplyCachedArtwork(items);
+                if (items.Count > 0)
+                {
+                    _catalogCache[cacheKey] = (DateTimeOffset.UtcNow, new CatalogResponse
+                    {
+                        SourceUrl = body.WebStreamPageUrl ?? body.SourceUrl ?? string.Empty,
+                        SourceType = "episodes",
+                        FeedTitle = body.AnimeTitle ?? string.Empty,
+                        Items = items
+                    });
+                }
+
+                await WriteJsonAsync(outStream, new { items }, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
             return;
         }
 
@@ -1198,7 +1306,7 @@ public sealed partial class LocalApiServer
         if (req.Headers.TryGetValue("Range", out var rangeVal) && !string.IsNullOrWhiteSpace(rangeVal))
             msg.Headers.TryAddWithoutValidation("Range", rangeVal);
 
-        using var resp = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var resp = await _streamProxyHttp.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
         var contentType = resp.Content.Headers.ContentType?.ToString() ?? string.Empty;
         var finalUri = resp.RequestMessage?.RequestUri ?? new Uri(targetUrl);
         var isM3u8 = finalUri.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||

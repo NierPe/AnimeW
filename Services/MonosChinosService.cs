@@ -223,15 +223,15 @@ public sealed partial class MonosChinosService
     {
         var s = $"{serverName} {embedUrl}".ToLowerInvariant();
         if (s.Contains("hls")) return 1;
-        if (s.Contains("mp4upload")) return 2;
-        if (s.Contains("voe")) return 3;
-        if (s.Contains("streamtape")) return 4;
-        if (s.Contains("filemoon")) return 5;
-        if (s.Contains("streamwish")) return 6;
-        if (s.Contains("vidhide")) return 7;
-        if (s.Contains("dood")) return 8;
-        if (s.Contains("uqload")) return 9;
-        if (s.Contains("mixdrop")) return 10;
+        if (s.Contains("voe")) return 2;
+        if (s.Contains("streamtape")) return 3;
+        if (s.Contains("filemoon")) return 4;
+        if (s.Contains("streamwish")) return 5;
+        if (s.Contains("vidhide")) return 6;
+        if (s.Contains("dood")) return 7;
+        if (s.Contains("uqload")) return 8;
+        if (s.Contains("mixdrop")) return 9;
+        if (s.Contains("mp4upload")) return 12;
         if (s.Contains("byse")) return 18;
         return 15;
     }

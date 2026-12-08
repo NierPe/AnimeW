@@ -11,9 +11,9 @@ namespace AnimeW.Services;
 public sealed partial class AutoUpdateService
 {
 #if ANDROID
-    public const string CurrentVersion = "1.0";
+    public const string CurrentVersion = "1.8";
 #else
-    public const string CurrentVersion = "2.5";
+    public const string CurrentVersion = "2.6";
 #endif
     public const string DefaultGitHubRepoUrl = "https://github.com/NierPe/AnimeW";
 
@@ -21,7 +21,9 @@ public sealed partial class AutoUpdateService
     private readonly HttpClient _http;
     private int _isChecking;
     private UpdateCandidate? _pendingCandidate;
+    private volatile UpdateProgressSnapshot _downloadProgress = new(false, "idle", 0, 0, 0, 0);
     public UpdateCheckResult? PendingUpdateResult { get; private set; }
+    public UpdateProgressSnapshot GetDownloadProgress() => _downloadProgress;
 
 #if ANDROID
     public event Action<string>? AndroidApkReadyToInstall;
@@ -270,19 +272,57 @@ public sealed partial class AutoUpdateService
         Directory.CreateDirectory(stagingDir);
 
         var downloadPath = Path.Combine(updatesDir, candidate.Filename);
-        using (var dlClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromMinutes(10) })
-        using (var req = new HttpRequestMessage(HttpMethod.Get, candidate.DownloadUrl))
+        _downloadProgress = new UpdateProgressSnapshot(true, "downloading", 0, 0, 0, 0, candidate.Filename);
+        try
         {
-            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
-            using var resp = await dlClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-            resp.EnsureSuccessStatusCode();
-            await using var fs = File.Create(downloadPath);
-            await resp.Content.CopyToAsync(fs, ct);
-        }
+            using (var dlClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromMinutes(10) })
+            using (var req = new HttpRequestMessage(HttpMethod.Get, candidate.DownloadUrl))
+            {
+                req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AnimeW-Updater/1.0");
+                using var resp = await dlClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp.EnsureSuccessStatusCode();
+
+                var totalBytes = resp.Content.Headers.ContentLength ?? 0;
+                long downloadedBytes = 0;
+                long windowBytes = 0;
+                double speedBps = 0;
+                var sw = Stopwatch.StartNew();
+                var lastSampleMs = 0L;
+
+                _downloadProgress = new UpdateProgressSnapshot(true, "downloading", 0, 0, totalBytes, 0, candidate.Filename);
+
+                await using var src = await resp.Content.ReadAsStreamAsync(ct);
+                await using var fs = new FileStream(downloadPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous);
+                var buffer = new byte[64 * 1024];
+                int read;
+                while ((read = await src.ReadAsync(buffer, ct)) > 0)
+                {
+                    await fs.WriteAsync(buffer.AsMemory(0, read), ct);
+                    downloadedBytes += read;
+                    windowBytes += read;
+
+                    var nowMs = sw.ElapsedMilliseconds;
+                    var deltaMs = nowMs - lastSampleMs;
+                    if (deltaMs >= 200)
+                    {
+                        var instantSpeed = windowBytes * 1000.0 / deltaMs;
+                        speedBps = speedBps <= 0 ? instantSpeed : (speedBps * 0.65 + instantSpeed * 0.35);
+                        windowBytes = 0;
+                        lastSampleMs = nowMs;
+
+                        var pct = totalBytes > 0 ? Math.Clamp(downloadedBytes * 100.0 / totalBytes, 0, 100) : 0;
+                        _downloadProgress = new UpdateProgressSnapshot(true, "downloading", pct, downloadedBytes, totalBytes, speedBps, candidate.Filename);
+                    }
+                }
+
+                var finalTotal = totalBytes > 0 ? totalBytes : downloadedBytes;
+                _downloadProgress = new UpdateProgressSnapshot(true, "installing", 100, downloadedBytes, finalTotal, 0, candidate.Filename);
+            }
 
 #if ANDROID
-        AndroidApkReadyToInstall?.Invoke(downloadPath);
-        return;
+            _downloadProgress = _downloadProgress with { Downloading = false, Stage = "ready" };
+            AndroidApkReadyToInstall?.Invoke(downloadPath);
+            return;
 #else
         var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var exePath = Environment.ProcessPath ?? Path.Combine(appDir, "AnimeW.exe");
@@ -339,8 +379,15 @@ public sealed partial class AutoUpdateService
             CreateNoWindow = true
         });
 
+        _downloadProgress = _downloadProgress with { Downloading = false, Stage = "ready" };
         UpdateReadyToRestart?.Invoke();
 #endif
+        }
+        catch (Exception ex)
+        {
+            _downloadProgress = _downloadProgress with { Downloading = false, Stage = "error", SpeedBytesPerSecond = 0, Error = ex.Message };
+            throw;
+        }
     }
 
     private static bool TryExtractGitHubRepo(string url, out string owner, out string repo)

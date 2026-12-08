@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
@@ -10,8 +11,10 @@ public sealed partial class AnimeAv1Service
     private readonly HttpClient _http;
     private readonly AnimeFlvService _extractor;
     private readonly SemaphoreSlim _cacheLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, List<CatalogItem> Items)> _letterCache = new(StringComparer.OrdinalIgnoreCase);
     private List<CatalogItem>? _fullCatalogCache;
     private DateTimeOffset _fullCatalogCacheAt = DateTimeOffset.MinValue;
+    private bool _fullCatalogBuilding;
 
     public AnimeAv1Service(HttpClient http, AnimeFlvService extractor)
     {
@@ -208,12 +211,12 @@ public sealed partial class AnimeAv1Service
     {
         var s = $"{serverName} {embedUrl}".ToLowerInvariant();
         if (s.Contains("hls")) return 1;
-        if (s.Contains("mp4upload")) return 2;
-        if (s.Contains("voe")) return 3;
-        if (s.Contains("yourupload")) return 4;
-        if (s.Contains("streamwish") || s.Contains("sw")) return 5;
-        if (s.Contains("filemoon")) return 6;
-        if (s.Contains("streamtape") || s.Contains("stape")) return 7;
+        if (s.Contains("voe")) return 2;
+        if (s.Contains("yourupload")) return 3;
+        if (s.Contains("streamwish") || s.Contains("sw")) return 4;
+        if (s.Contains("filemoon")) return 5;
+        if (s.Contains("streamtape") || s.Contains("stape")) return 6;
+        if (s.Contains("mp4upload")) return 12;
         if (s.Contains("byse")) return 18;
         if (s.Contains("zilla")) return 20;
         return 10;
@@ -333,7 +336,11 @@ public sealed partial class AnimeAv1Service
             if (!seen.Add(href)) continue;
 
             var cover = m.Groups["cover"].Value.Trim();
-            if (!string.IsNullOrWhiteSpace(cover)) cover = NormalizeUrl(cover, origin);
+            if (!string.IsNullOrWhiteSpace(cover))
+            {
+                cover = NormalizeUrl(cover, origin)
+                    .Replace("/thumbnails/", "/covers/", StringComparison.OrdinalIgnoreCase);
+            }
             var title = WebUtility.HtmlDecode(StripTags(m.Groups["title"].Value)).Trim();
             var ep = m.Groups["ep"].Value.Trim();
             if (string.IsNullOrWhiteSpace(title)) continue;
@@ -376,6 +383,8 @@ public sealed partial class AnimeAv1Service
         PageOrder = idx
     };
 
+    public int FullCatalogCachedCount => _fullCatalogCache?.Count ?? 0;
+
     public async Task<List<CatalogItem>> FetchAlphabeticalAsync(
         Uri baseUri,
         string? letter,
@@ -389,35 +398,113 @@ public sealed partial class AnimeAv1Service
 
         if (string.IsNullOrWhiteSpace(cleanQuery))
         {
+            if (!isAll)
+            {
+                var mappedLetter = cleanLetter == "#" ? "0-9" : cleanLetter[..1].ToUpperInvariant();
+                if (_letterCache.TryGetValue(mappedLetter, out var cachedLetter) &&
+                    cachedLetter.Items.Count > 0 &&
+                    (DateTimeOffset.UtcNow - cachedLetter.CachedAt) < TimeSpan.FromMinutes(15))
+                {
+                    return cachedLetter.Items;
+                }
+
+                var letterUrl = $"{origin}/catalogo?letter={Uri.EscapeDataString(mappedLetter)}";
+                var (letterItems, detectedMaxPage) = await FetchAllPagesWithMetaAsync(letterUrl, origin, maxCap: 500, concurrency: 4, ct);
+                if (letterItems.Count > 0 && (detectedMaxPage <= 1 || letterItems.Count > 20))
+                {
+                    _letterCache[mappedLetter] = (DateTimeOffset.UtcNow, letterItems);
+                }
+                return letterItems;
+            }
+
             await _cacheLock.WaitAsync(ct);
             try
             {
-                if (_fullCatalogCache is { Count: > 0 } && (DateTimeOffset.UtcNow - _fullCatalogCacheAt) < TimeSpan.FromMinutes(10))
+                if (_fullCatalogCache is { Count: > 0 } && (DateTimeOffset.UtcNow - _fullCatalogCacheAt) < TimeSpan.FromMinutes(15))
                 {
                     return _fullCatalogCache;
                 }
 
-                if (isAll)
+                var allItems = await FetchAllPagesForUrlAsync($"{origin}/catalogo", origin, maxCap: 60, concurrency: 6, ct);
+                if (allItems.Count > 0)
                 {
-                    var allItems = await FetchAllPagesForUrlAsync($"{origin}/catalogo", origin, maxCap: 60, concurrency: 12, ct);
-                    if (allItems.Count > 0)
-                    {
-                        _fullCatalogCache = allItems;
-                        _fullCatalogCacheAt = DateTimeOffset.UtcNow;
+                    _fullCatalogCache = allItems;
+                    _fullCatalogCacheAt = DateTimeOffset.UtcNow;
 
-                        // Completar el resto del catálogo completo en segundo plano sin bloquear la primera carga
+                    if (!_fullCatalogBuilding)
+                    {
+                        _fullCatalogBuilding = true;
+                        // Completar el catálogo entero recorriendo todas las letras (0-9 y A-Z) en segundo plano
                         _ = Task.Run(async () =>
                         {
                             try
                             {
-                                using var bgCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                                var fullItems = await FetchAllPagesForUrlAsync($"{origin}/catalogo", origin, maxCap: 500, concurrency: 8, bgCts.Token);
-                                if (fullItems.Count > allItems.Count)
+                                using var bgCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+                                var allLetters = new[] { "0-9" }.Concat("ABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(c => c.ToString())).ToArray();
+                                var merged = new List<CatalogItem>(allItems.Count * 3);
+                                var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                                using var letterGate = new SemaphoreSlim(2, 2);
+                                var letterTasks = allLetters.Select(async l =>
+                                {
+                                    await letterGate.WaitAsync(bgCts.Token);
+                                    try
+                                    {
+                                        if (_letterCache.TryGetValue(l, out var cachedL) &&
+                                            cachedL.Items.Count > 0 &&
+                                            (DateTimeOffset.UtcNow - cachedL.CachedAt) < TimeSpan.FromMinutes(15))
+                                        {
+                                            return cachedL.Items;
+                                        }
+                                        var (itemsForL, maxP) = await FetchAllPagesWithMetaAsync(
+                                            $"{origin}/catalogo?letter={Uri.EscapeDataString(l)}",
+                                            origin,
+                                            maxCap: 500,
+                                            concurrency: 3,
+                                            bgCts.Token);
+                                        if (itemsForL.Count > 0 && (maxP <= 1 || itemsForL.Count > 20))
+                                        {
+                                            _letterCache[l] = (DateTimeOffset.UtcNow, itemsForL);
+                                        }
+                                        return itemsForL;
+                                    }
+                                    catch
+                                    {
+                                        return new List<CatalogItem>();
+                                    }
+                                    finally
+                                    {
+                                        letterGate.Release();
+                                    }
+                                });
+
+                                var letterResults = await Task.WhenAll(letterTasks);
+                                foreach (var list in letterResults)
+                                {
+                                    foreach (var item in list)
+                                    {
+                                        var key = item.WebStreamPageUrl ?? item.AnimeTitle ?? item.Title ?? string.Empty;
+                                        if (!string.IsNullOrWhiteSpace(key) && seenUrls.Add(key))
+                                        {
+                                            merged.Add(item);
+                                        }
+                                    }
+                                }
+                                foreach (var item in allItems)
+                                {
+                                    var key = item.WebStreamPageUrl ?? item.AnimeTitle ?? item.Title ?? string.Empty;
+                                    if (!string.IsNullOrWhiteSpace(key) && seenUrls.Add(key))
+                                    {
+                                        merged.Add(item);
+                                    }
+                                }
+
+                                if (merged.Count > allItems.Count)
                                 {
                                     await _cacheLock.WaitAsync(CancellationToken.None);
                                     try
                                     {
-                                        _fullCatalogCache = fullItems;
+                                        _fullCatalogCache = merged;
                                         _fullCatalogCacheAt = DateTimeOffset.UtcNow;
                                     }
                                     finally
@@ -429,10 +516,14 @@ public sealed partial class AnimeAv1Service
                             catch
                             {
                             }
+                            finally
+                            {
+                                _fullCatalogBuilding = false;
+                            }
                         });
                     }
-                    return allItems;
                 }
+                return allItems;
             }
             finally
             {
@@ -462,6 +553,17 @@ public sealed partial class AnimeAv1Service
         int concurrency,
         CancellationToken ct)
     {
+        var (items, _) = await FetchAllPagesWithMetaAsync(baseCatalogUrl, origin, maxCap, concurrency, ct);
+        return items;
+    }
+
+    private async Task<(List<CatalogItem> Items, int MaxPage)> FetchAllPagesWithMetaAsync(
+        string baseCatalogUrl,
+        string origin,
+        int maxCap,
+        int concurrency,
+        CancellationToken ct)
+    {
         var firstHtml = await GetHtmlAsync(baseCatalogUrl, origin, ct);
         var firstEntries = ParseCatalogAnimes(firstHtml, origin);
 
@@ -482,11 +584,28 @@ public sealed partial class AnimeAv1Service
             using var gate = new SemaphoreSlim(concurrency, concurrency);
             var tasks = Enumerable.Range(2, maxPage - 1).Select(async p =>
             {
-                await gate.WaitAsync(ct);
                 try
                 {
-                    var pageHtml = await GetHtmlAsync($"{baseCatalogUrl}{sep}page={p}", origin, ct);
-                    return ParseCatalogAnimes(pageHtml, origin);
+                    await gate.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return [];
+                }
+                try
+                {
+                    var pageUrl = $"{baseCatalogUrl}{sep}page={p}";
+                    try
+                    {
+                        var pageHtml = await GetHtmlAsync(pageUrl, origin, ct);
+                        return ParseCatalogAnimes(pageHtml, origin);
+                    }
+                    catch when (!ct.IsCancellationRequested)
+                    {
+                        await Task.Delay(350, ct);
+                        var retryHtml = await GetHtmlAsync(pageUrl, origin, ct);
+                        return ParseCatalogAnimes(retryHtml, origin);
+                    }
                 }
                 catch
                 {
@@ -513,7 +632,7 @@ public sealed partial class AnimeAv1Service
             if (!seen.Add(e.Url)) continue;
             result.Add(ToCatalogItem(e, null, 1, idx++));
         }
-        return result;
+        return (result, maxPage);
     }
 
     private static List<CatalogAnimeEntry> ParseCatalogAnimes(string html, string origin)
@@ -527,7 +646,11 @@ public sealed partial class AnimeAv1Service
             if (!seen.Add(href)) continue;
 
             var cover = m.Groups["cover"].Value.Trim();
-            if (!string.IsNullOrWhiteSpace(cover)) cover = NormalizeUrl(cover, origin);
+            if (!string.IsNullOrWhiteSpace(cover))
+            {
+                cover = NormalizeUrl(cover, origin)
+                    .Replace("/thumbnails/", "/covers/", StringComparison.OrdinalIgnoreCase);
+            }
 
             var title = WebUtility.HtmlDecode(m.Groups["alt"].Value).Trim();
             title = Regex.Replace(title, @"^Portada de\s+", "", RegexOptions.IgnoreCase).Trim();

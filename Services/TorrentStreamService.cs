@@ -44,6 +44,20 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
     private readonly SourceStoreService _store;
     private readonly HttpClient _http;
+    private static readonly HttpClient DownloadHttpClient = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        ConnectTimeout = TimeSpan.FromSeconds(12),
+        MaxConnectionsPerServer = 32,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+        {
+            RemoteCertificateValidationCallback = (_, _, _, _) => true
+        }
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
     private readonly AnimeFlvService _animeFlv;
     private readonly TioAnimeService _tioAnime;
     private readonly BiblioKudoService _biblioKudo;
@@ -69,11 +83,32 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private bool _keepAsDownload;
     private string? _errorMessage;
     private CancellationTokenSource? _sessionCts;
+    private CancellationTokenSource? _directDownloadCts;
     private int _localServerPort;
     private string? _directStreamUrl;
     private string? _directStreamReferer;
     private double _directDownloadPercent;
+    private long _directDownloadSpeedBytes;
+    private double _maxActiveFileProgress;
+    private bool _isDownloadOnlySession;
     private int _directDownloadStarted;
+    private int _torrentFinalizedToDownloads;
+    private Task? _directDownloadTask;
+
+    private sealed class QueuedDownloadEntry
+    {
+        public string Id { get; init; } = Guid.NewGuid().ToString("N")[..10];
+        public string Title { get; init; } = string.Empty;
+        public StartStreamRequest Request { get; init; } = null!;
+    }
+
+    private readonly object _queueLock = new();
+    private readonly List<QueuedDownloadEntry> _downloadQueue = [];
+    private QueuedDownloadEntry? _activeQueuedEntry;
+    private CancellationTokenSource? _activeQueuedItemCts;
+    private Task? _downloadQueueWorker;
+
+    public event Action<bool, string?, double, int>? DownloadStateChanged;
 
     public (string? Url, string? Referer) GetDirectStreamTarget() => (_directStreamUrl, _directStreamReferer);
 
@@ -238,7 +273,16 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     _activeFileFullPath = existingLocal;
                     _keepAsDownload = true;
                     _directDownloadPercent = 100;
-                    DirectStreamReady?.Invoke(new Uri(existingLocal).AbsoluteUri, $"{displayTitle} · Offline", null);
+                    if (!request.DownloadOnly)
+                    {
+                        DirectStreamReady?.Invoke(new Uri(existingLocal).AbsoluteUri, $"{displayTitle} · Offline", null);
+                    }
+                    else
+                    {
+                        _directStreamUrl = null;
+                        _keepAsDownload = false;
+                        _isDownloadOnlySession = false;
+                    }
                     return BuildStatusSnapshot();
                 }
 
@@ -273,6 +317,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 _directStreamUrl = resolvedUrl;
                 _directStreamReferer = referer;
                 _activeFileFullPath = null;
+                _isDownloadOnlySession = request.DownloadOnly;
+                _maxActiveFileProgress = 0;
                 var isHlsStream = resolvedUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
                                   resolvedUrl.Contains("/hls", StringComparison.OrdinalIgnoreCase) ||
                                   resolvedUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
@@ -284,7 +330,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     _keepAsDownload = true;
                     if (Interlocked.Exchange(ref _directDownloadStarted, 1) == 0)
                     {
-                        _ = DownloadDirectStreamToDiskAsync(_directStreamUrl, _directStreamReferer, _sessionTitle);
+                        _directDownloadTask = DownloadDirectStreamToDiskAsync(_directStreamUrl, _directStreamReferer, _sessionTitle);
                     }
                 }
                 else
@@ -315,8 +361,11 @@ public sealed class TorrentStreamService : IAsyncDisposable
             _sessionTitle = displayTitle;
             _errorMessage = null;
             _activeFileIndex = -1;
-            _keepAsDownload = false;
+            _keepAsDownload = request.DownloadOnly;
+            _isDownloadOnlySession = request.DownloadOnly;
+            _maxActiveFileProgress = 0;
             _activeFileFullPath = null;
+            Interlocked.Exchange(ref _torrentFinalizedToDownloads, 0);
 
             // En modo streaming principal usamos caché temporal en cache\streams;
             // solo se guarda en downloads\ si el usuario pulsa "⬇ Descargar".
@@ -353,7 +402,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     if (!_torrentFileCache.TryGetValue(torrentUrl, out var bytes))
                     {
                         using var req = new HttpRequestMessage(HttpMethod.Get, torrentUrl);
-                        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                        using var resp = await DownloadHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
                         if (resp.IsSuccessStatusCode)
                         {
                             bytes = await resp.Content.ReadAsByteArrayAsync(ct);
@@ -367,7 +416,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     if (bytes is not null && bytes.Length > 0 && bytes[0] == (byte)'d')
                     {
                         var torrent = await Torrent.LoadAsync(bytes);
-                        createdManager = await _engine.AddStreamingAsync(torrent, saveDir, torrentSettings);
+                        createdManager = request.DownloadOnly
+                            ? await _engine.AddAsync(torrent, saveDir, torrentSettings)
+                            : await _engine.AddStreamingAsync(torrent, saveDir, torrentSettings);
                     }
                 }
                 catch (Exception ex)
@@ -393,7 +444,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
                 var enrichedMagnet = AppendPublicTrackers(magnetUri);
                 var magnet = MagnetLink.Parse(enrichedMagnet);
-                createdManager = await _engine.AddStreamingAsync(magnet, saveDir, torrentSettings);
+                createdManager = request.DownloadOnly
+                    ? await _engine.AddAsync(magnet, saveDir, torrentSettings)
+                    : await _engine.AddStreamingAsync(magnet, saveDir, torrentSettings);
             }
 
             _manager = createdManager;
@@ -649,6 +702,13 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 await manager.SetFilePriorityAsync(targetFile, Priority.Highest);
             }
 
+            if (_isDownloadOnlySession)
+            {
+                _activeFileIndex = fileIndex;
+                _activeFileFullPath = targetFile.FullPath;
+                return;
+            }
+
             // Prebuffer inteligente con límite de 4.5s:
             // Intenta descargar cabecera y cola con prebuffer: true. Si tarda más de 4.5s
             // conmuta de inmediato a prebuffer: false para garantizar un arranque en menos de 10s.
@@ -738,8 +798,341 @@ public sealed class TorrentStreamService : IAsyncDisposable
         {
             if (Interlocked.Exchange(ref _directDownloadStarted, 1) == 0)
             {
-                _ = DownloadDirectStreamToDiskAsync(_directStreamUrl, _directStreamReferer, _sessionTitle);
+                _directDownloadTask = DownloadDirectStreamToDiskAsync(_directStreamUrl, _directStreamReferer, _sessionTitle);
             }
+        }
+        NotifyDownloadStateChanged();
+    }
+
+    private static string NormalizeQueueTitle(string? t)
+    {
+        if (string.IsNullOrWhiteSpace(t)) return string.Empty;
+        var chars = t.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray();
+        return new string(chars);
+    }
+
+    private static bool QueueTitlesMatch(string? a, string? b)
+    {
+        var na = NormalizeQueueTitle(a);
+        var nb = NormalizeQueueTitle(b);
+        return !string.IsNullOrEmpty(na) && na == nb;
+    }
+
+    private void NotifyDownloadStateChanged()
+    {
+        try
+        {
+            var snap = GetDownloadQueueSnapshot();
+            if (snap.Active is not null)
+            {
+                DownloadStateChanged?.Invoke(true, snap.Active.Title, snap.Active.Progress, snap.Queued.Count);
+            }
+            else if (snap.Queued.Count > 0)
+            {
+                DownloadStateChanged?.Invoke(true, snap.Queued[0].Title, 0, snap.Queued.Count - 1);
+            }
+            else
+            {
+                DownloadStateChanged?.Invoke(false, null, 0, 0);
+            }
+        }
+        catch { }
+    }
+
+    public DownloadQueueSnapshot GetDownloadQueueSnapshot()
+    {
+        var st = BuildStatusSnapshot();
+        var isActiveDl = st.Active && st.IsSavingAsDownload && st.ActiveFileProgress < 99.9;
+
+        lock (_queueLock)
+        {
+            DownloadQueueItemDto? activeDto = null;
+            if (isActiveDl)
+            {
+                activeDto = new DownloadQueueItemDto
+                {
+                    Id = _activeQueuedEntry?.Id ?? "active",
+                    Title = !string.IsNullOrWhiteSpace(st.Title) ? st.Title : (_activeQueuedEntry?.Title ?? "Descargando..."),
+                    AnimeTitle = _activeQueuedEntry?.Request.AnimeTitle,
+                    EpisodeTag = _activeQueuedEntry?.Request.EpisodeTag,
+                    State = "downloading",
+                    Progress = st.ActiveFileProgress,
+                    DownloadSpeedBytes = st.DownloadSpeedBytes,
+                    Seeds = st.Seeds
+                };
+            }
+            else if (_activeQueuedEntry is not null)
+            {
+                activeDto = new DownloadQueueItemDto
+                {
+                    Id = _activeQueuedEntry.Id,
+                    Title = _activeQueuedEntry.Title,
+                    AnimeTitle = _activeQueuedEntry.Request.AnimeTitle,
+                    EpisodeTag = _activeQueuedEntry.Request.EpisodeTag,
+                    State = "downloading",
+                    Progress = 0,
+                    DownloadSpeedBytes = 0,
+                    Seeds = 0
+                };
+            }
+
+            var queuedDtos = _downloadQueue.Select(q => new DownloadQueueItemDto
+            {
+                Id = q.Id,
+                Title = q.Title,
+                AnimeTitle = q.Request.AnimeTitle,
+                EpisodeTag = q.Request.EpisodeTag,
+                State = "queued",
+                Progress = 0
+            }).ToList();
+
+            return new DownloadQueueSnapshot
+            {
+                Active = activeDto,
+                Queued = queuedDtos
+            };
+        }
+    }
+
+    public DownloadQueueSnapshot EnqueueDownload(StartStreamRequest request)
+        => EnqueueDownloadBatch([request]);
+
+    public DownloadQueueSnapshot EnqueueDownloadBatch(IEnumerable<StartStreamRequest> requests)
+    {
+        var addedAny = false;
+        lock (_queueLock)
+        {
+            foreach (var rawReq in requests)
+            {
+                if (rawReq is null) continue;
+                var title = string.IsNullOrWhiteSpace(rawReq.Title) ? "Capítulo" : rawReq.Title.Trim();
+                if (FindExistingDownloadedFile(title) is not null) continue;
+
+                var isCurrentActive = (_activeQueuedEntry is not null && QueueTitlesMatch(_activeQueuedEntry.Title, title))
+                                      || (_keepAsDownload && QueueTitlesMatch(_sessionTitle, title));
+                if (isCurrentActive) continue;
+
+                if (_downloadQueue.Any(q => QueueTitlesMatch(q.Title, title))) continue;
+
+                _downloadQueue.Add(new QueuedDownloadEntry
+                {
+                    Title = title,
+                    Request = rawReq with { DownloadOnly = true, Title = title }
+                });
+                addedAny = true;
+            }
+
+            if (addedAny && (_downloadQueueWorker is null || _downloadQueueWorker.IsCompleted))
+            {
+                _downloadQueueWorker = Task.Run(RunDownloadQueueLoopAsync);
+            }
+        }
+
+        if (addedAny) NotifyDownloadStateChanged();
+        return GetDownloadQueueSnapshot();
+    }
+
+    public async Task<DownloadQueueSnapshot> CancelDownloadAsync(string? id = null, string? title = null)
+    {
+        var cancelActive = false;
+        lock (_queueLock)
+        {
+            if (!string.IsNullOrWhiteSpace(id) || !string.IsNullOrWhiteSpace(title))
+            {
+                var queuedIdx = _downloadQueue.FindIndex(q =>
+                    (!string.IsNullOrWhiteSpace(id) && string.Equals(q.Id, id, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(title) && QueueTitlesMatch(q.Title, title)));
+                if (queuedIdx >= 0)
+                {
+                    _downloadQueue.RemoveAt(queuedIdx);
+                    NotifyDownloadStateChanged();
+                    return GetDownloadQueueSnapshot();
+                }
+
+                if (_activeQueuedEntry is not null &&
+                    ((!string.IsNullOrWhiteSpace(id) && string.Equals(_activeQueuedEntry.Id, id, StringComparison.OrdinalIgnoreCase)) ||
+                     (!string.IsNullOrWhiteSpace(title) && QueueTitlesMatch(_activeQueuedEntry.Title, title))))
+                {
+                    cancelActive = true;
+                }
+                else if (string.Equals(id, "active", StringComparison.OrdinalIgnoreCase) ||
+                         (!string.IsNullOrWhiteSpace(title) && QueueTitlesMatch(_sessionTitle, title)))
+                {
+                    cancelActive = true;
+                }
+            }
+            else
+            {
+                cancelActive = true;
+            }
+        }
+
+        if (cancelActive)
+        {
+            await CancelActiveDownloadAsync();
+            try { _activeQueuedItemCts?.Cancel(); } catch { }
+            NotifyDownloadStateChanged();
+        }
+
+        return GetDownloadQueueSnapshot();
+    }
+
+    private async Task RunDownloadQueueLoopAsync()
+    {
+        while (true)
+        {
+            // Si hay una descarga iniciada desde el reproductor (activa o desacoplada) en curso, esperar a que termine antes de iniciar la cola
+            while (_keepAsDownload && BuildStatusSnapshot().Active && BuildStatusSnapshot().ActiveFileProgress < 99.9)
+            {
+                NotifyDownloadStateChanged();
+                await Task.Delay(500);
+            }
+
+            QueuedDownloadEntry? next;
+            CancellationTokenSource itemCts;
+            lock (_queueLock)
+            {
+                if (_downloadQueue.Count == 0)
+                {
+                    _activeQueuedEntry = null;
+                    break;
+                }
+                next = _downloadQueue[0];
+                _downloadQueue.RemoveAt(0);
+                _activeQueuedEntry = next;
+                _activeQueuedItemCts?.Dispose();
+                itemCts = new CancellationTokenSource();
+                _activeQueuedItemCts = itemCts;
+            }
+
+            var ct = itemCts.Token;
+            NotifyDownloadStateChanged();
+
+            try
+            {
+                await StartSessionAsync(next.Request, ct);
+
+                while (!ct.IsCancellationRequested)
+                {
+                    var dlTask = _directDownloadTask;
+                    if (_manager is null && dlTask is not null)
+                    {
+                        var finished = await Task.WhenAny(dlTask, Task.Delay(500, ct));
+                        NotifyDownloadStateChanged();
+                        if (finished == dlTask)
+                        {
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        var st = BuildStatusSnapshot();
+                        NotifyDownloadStateChanged();
+                        if (!st.Active || !st.IsSavingAsDownload || st.ActiveFileProgress >= 99.9)
+                        {
+                            if (st.Active && st.ActiveFileProgress >= 99.9 && _isDownloadOnlySession)
+                            {
+                                await _sessionLock.WaitAsync();
+                                try { await StopCurrentUnlockedAsync(); }
+                                finally { _sessionLock.Release(); }
+                            }
+                            break;
+                        }
+                        await Task.Delay(500, ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelado individualmente: continuar con el siguiente elemento de la cola
+            }
+            catch
+            {
+                // Error en un episodio: continuar con el siguiente de la cola
+            }
+            finally
+            {
+                lock (_queueLock)
+                {
+                    if (ReferenceEquals(_activeQueuedEntry, next))
+                    {
+                        _activeQueuedEntry = null;
+                    }
+                }
+            }
+        }
+
+        NotifyDownloadStateChanged();
+    }
+
+    public async Task DetachPlaybackToBackgroundDownloadAsync()
+    {
+        await _sessionLock.WaitAsync();
+        try
+        {
+            if (!_keepAsDownload)
+            {
+                await StopCurrentUnlockedAsync();
+                return;
+            }
+
+            _isDownloadOnlySession = true;
+            if (_activeStream is not null)
+            {
+                _activeStream.CancelImmediately();
+                try { await _activeStream.DisposeAsync(); } catch { }
+                _activeStream = null;
+            }
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    public async Task CancelActiveDownloadAsync()
+    {
+        await _sessionLock.WaitAsync();
+        try
+        {
+            _keepAsDownload = false;
+            _directDownloadPercent = 0;
+            _directDownloadSpeedBytes = 0;
+            _maxActiveFileProgress = 0;
+            Interlocked.Exchange(ref _directDownloadStarted, 0);
+
+            if (_directDownloadCts is not null)
+            {
+                try { _directDownloadCts.Cancel(); } catch { }
+                _directDownloadCts.Dispose();
+                _directDownloadCts = null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_sessionTitle))
+            {
+                try
+                {
+                    var safeName = SanitizeFileName(_sessionTitle);
+                    var partPath = Path.Combine(_store.DownloadsDirectory, safeName + ".mp4.part");
+                    if (File.Exists(partPath)) File.Delete(partPath);
+                }
+                catch { }
+            }
+
+            if (_isDownloadOnlySession)
+            {
+                _isDownloadOnlySession = false;
+                var partialFile = _activeFileFullPath;
+                await StopCurrentUnlockedAsync();
+                if (!string.IsNullOrWhiteSpace(partialFile) && File.Exists(partialFile))
+                {
+                    try { File.Delete(partialFile); } catch { }
+                }
+            }
+        }
+        finally
+        {
+            _sessionLock.Release();
         }
     }
 
@@ -781,48 +1174,184 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
     private async Task DownloadDirectStreamToDiskAsync(string url, string? referer, string title)
     {
+        _directDownloadCts?.Cancel();
+        _directDownloadCts?.Dispose();
+        var dlCts = new CancellationTokenSource();
+        _directDownloadCts = dlCts;
+        var ct = dlCts.Token;
+        string? tempPath = null;
+
         try
         {
             Directory.CreateDirectory(_store.DownloadsDirectory);
             var safeName = SanitizeFileName(string.IsNullOrWhiteSpace(title) ? $"AnimeW_{DateTime.Now:yyyyMMdd_HHmmss}" : title);
             var destPath = Path.Combine(_store.DownloadsDirectory, safeName + ".mp4");
-            var tempPath = destPath + ".part";
+            tempPath = destPath + ".part";
 
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.UserAgent.ParseAdd(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            if (!string.IsNullOrWhiteSpace(referer))
+            long totalBytes = -1L;
+            bool supportsRanges = false;
+            try
             {
-                req.Headers.TryAddWithoutValidation("Referer", referer);
-            }
+                using var probeReq = new HttpRequestMessage(HttpMethod.Get, url);
+                probeReq.Headers.UserAgent.ParseAdd(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                if (!string.IsNullOrWhiteSpace(referer))
+                    probeReq.Headers.TryAddWithoutValidation("Referer", referer);
+                probeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
 
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
-            resp.EnsureSuccessStatusCode();
-
-            var totalBytes = resp.Content.Headers.ContentLength ?? -1L;
-            await using var src = await resp.Content.ReadAsStreamAsync();
-            await using (var dst = File.Create(tempPath))
-            {
-                var buffer = new byte[64 * 1024];
-                long totalRead = 0;
-                int read;
-                while ((read = await src.ReadAsync(buffer)) > 0)
+                using var probeResp = await DownloadHttpClient.SendAsync(probeReq, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (probeResp.StatusCode == System.Net.HttpStatusCode.PartialContent &&
+                    probeResp.Content.Headers.ContentRange?.Length is long fullLen && fullLen > 0)
                 {
-                    await dst.WriteAsync(buffer.AsMemory(0, read));
-                    totalRead += read;
-                    if (totalBytes > 0)
+                    totalBytes = fullLen;
+                    supportsRanges = true;
+                }
+                else if (probeResp.IsSuccessStatusCode)
+                {
+                    totalBytes = probeResp.Content.Headers.ContentLength ?? -1L;
+                    supportsRanges = probeResp.Headers.AcceptRanges.Contains("bytes", StringComparer.OrdinalIgnoreCase);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+
+            long totalDownloaded = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            long lastSampleBytes = 0;
+            var lastSampleMs = 0L;
+            var speedLock = new object();
+
+            void RecordBytes(int n)
+            {
+                var current = Interlocked.Add(ref totalDownloaded, n);
+                if (totalBytes > 0)
+                {
+                    var pct = Math.Clamp((double)current / totalBytes * 100.0, 0, 99.9);
+                    if (pct > _directDownloadPercent)
+                        _directDownloadPercent = pct;
+                }
+                var elapsedMs = sw.ElapsedMilliseconds;
+                if (elapsedMs - Volatile.Read(ref lastSampleMs) >= 500)
+                {
+                    lock (speedLock)
                     {
-                        _directDownloadPercent = Math.Clamp((double)totalRead / totalBytes * 100.0, 0, 99.9);
+                        var dt = elapsedMs - lastSampleMs;
+                        if (dt >= 500)
+                        {
+                            var delta = current - lastSampleBytes;
+                            _directDownloadSpeedBytes = (long)(delta * 1000.0 / dt);
+                            lastSampleBytes = current;
+                            lastSampleMs = elapsedMs;
+                        }
                     }
                 }
             }
 
+            if (supportsRanges && totalBytes >= 2 * 1024 * 1024)
+            {
+                const int workerCount = 8;
+                var chunkSize = totalBytes / workerCount;
+
+                using (var handle = File.OpenHandle(tempPath, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite, FileOptions.Asynchronous, preallocationSize: totalBytes))
+                {
+                    RandomAccess.SetLength(handle, totalBytes);
+                    var tasks = new Task[workerCount];
+                    for (var i = 0; i < workerCount; i++)
+                    {
+                        var start = i * chunkSize;
+                        var end = (i == workerCount - 1) ? totalBytes - 1 : (start + chunkSize - 1);
+                        tasks[i] = Task.Run(async () =>
+                        {
+                            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                            req.Headers.UserAgent.ParseAdd(
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                            if (!string.IsNullOrWhiteSpace(referer))
+                                req.Headers.TryAddWithoutValidation("Referer", referer);
+                            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(start, end);
+
+                            using var resp = await DownloadHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                            resp.EnsureSuccessStatusCode();
+                            await using var src = await resp.Content.ReadAsStreamAsync(ct);
+
+                            var buf = new byte[256 * 1024];
+                            var offset = start;
+                            int read;
+                            while ((read = await src.ReadAsync(buf, ct)) > 0)
+                            {
+                                await RandomAccess.WriteAsync(handle, buf.AsMemory(0, read), offset, ct);
+                                offset += read;
+                                RecordBytes(read);
+                            }
+                        }, ct);
+                    }
+                    await Task.WhenAll(tasks);
+                }
+            }
+            else
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.UserAgent.ParseAdd(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                if (!string.IsNullOrWhiteSpace(referer))
+                    req.Headers.TryAddWithoutValidation("Referer", referer);
+
+                using var resp = await DownloadHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                resp.EnsureSuccessStatusCode();
+
+                if (totalBytes <= 0)
+                    totalBytes = resp.Content.Headers.ContentLength ?? -1L;
+
+                await using var src = await resp.Content.ReadAsStreamAsync(ct);
+                await using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, FileOptions.Asynchronous))
+                {
+                    var buffer = new byte[256 * 1024];
+                    int read;
+                    while ((read = await src.ReadAsync(buffer, ct)) > 0)
+                    {
+                        await dst.WriteAsync(buffer.AsMemory(0, read), ct);
+                        RecordBytes(read);
+                    }
+                }
+            }
+
+            ct.ThrowIfCancellationRequested();
             File.Move(tempPath, destPath, overwrite: true);
+            _directDownloadSpeedBytes = 0;
             _directDownloadPercent = 100.0;
+            if (_isDownloadOnlySession)
+            {
+                _directStreamUrl = null;
+                _keepAsDownload = false;
+                _isDownloadOnlySession = false;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _directDownloadSpeedBytes = 0;
+            if (!string.IsNullOrWhiteSpace(tempPath) && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+            Interlocked.Exchange(ref _directDownloadStarted, 0);
         }
         catch
         {
+            _directDownloadSpeedBytes = 0;
+            if (!string.IsNullOrWhiteSpace(tempPath) && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+            if (_isDownloadOnlySession)
+            {
+                _directStreamUrl = null;
+                _keepAsDownload = false;
+                _isDownloadOnlySession = false;
+            }
             Interlocked.Exchange(ref _directDownloadStarted, 0);
+        }
+        finally
+        {
+            NotifyDownloadStateChanged();
         }
     }
 
@@ -920,10 +1449,20 @@ public sealed class TorrentStreamService : IAsyncDisposable
         _currentSaveDir = null;
         _activeFileFullPath = null;
         _keepAsDownload = false;
+        _isDownloadOnlySession = false;
         _directStreamUrl = null;
         _directStreamReferer = null;
         _directDownloadPercent = 0;
+        _directDownloadSpeedBytes = 0;
+        _maxActiveFileProgress = 0;
         Interlocked.Exchange(ref _directDownloadStarted, 0);
+        Interlocked.Exchange(ref _torrentFinalizedToDownloads, 0);
+        if (_directDownloadCts is not null)
+        {
+            try { _directDownloadCts.Cancel(); } catch { }
+            _directDownloadCts.Dispose();
+            _directDownloadCts = null;
+        }
 
         if (!string.IsNullOrWhiteSpace(dirToProcess) && Directory.Exists(dirToProcess))
         {
@@ -961,6 +1500,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     HasMetadata = true,
                     Progress = 100,
                     ActiveFileProgress = _keepAsDownload ? Math.Round(_directDownloadPercent, 1) : 0,
+                    IsSavingAsDownload = _keepAsDownload,
+                    DownloadSpeedBytes = _keepAsDownload ? _directDownloadSpeedBytes : 0,
                     StreamUrl = $"/api/proxy-stream/{_sessionId}",
                     ErrorMessage = _errorMessage
                 };
@@ -1004,6 +1545,48 @@ public sealed class TorrentStreamService : IAsyncDisposable
             }
         }
 
+        var rawActivePct = _keepAsDownload ? Math.Max(activeFileProgress, _maxActiveFileProgress) : activeFileProgress;
+        if (_keepAsDownload) _maxActiveFileProgress = rawActivePct;
+
+        if (_keepAsDownload && rawActivePct >= 99.9 && !string.IsNullOrWhiteSpace(_activeFileFullPath))
+        {
+            if (Interlocked.Exchange(ref _torrentFinalizedToDownloads, 1) == 0)
+            {
+                var sourceFile = _activeFileFullPath;
+                var downloadOnly = _isDownloadOnlySession;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        if (downloadOnly)
+                        {
+                            await _sessionLock.WaitAsync();
+                            try
+                            {
+                                await StopCurrentUnlockedAsync();
+                            }
+                            finally
+                            {
+                                _sessionLock.Release();
+                            }
+                        }
+                        else if (File.Exists(sourceFile))
+                        {
+                            Directory.CreateDirectory(_store.DownloadsDirectory);
+                            var destPath = Path.Combine(_store.DownloadsDirectory, Path.GetFileName(sourceFile));
+                            if (!File.Exists(destPath))
+                            {
+                                File.Copy(sourceFile, destPath, overwrite: true);
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                });
+            }
+        }
+
         return new StreamSessionStatus
         {
             Active = true,
@@ -1012,7 +1595,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
             State = !string.IsNullOrWhiteSpace(_errorMessage) ? "Error" : manager.State.ToString(),
             HasMetadata = hasMeta,
             Progress = Math.Round(manager.Progress, 2),
-            ActiveFileProgress = activeFileProgress,
+            ActiveFileProgress = rawActivePct,
+            IsSavingAsDownload = _keepAsDownload,
             DownloadSpeedBytes = manager.Monitor.DownloadRate,
             UploadSpeedBytes = manager.Monitor.UploadRate,
             Seeds = manager.Peers.Seeds,

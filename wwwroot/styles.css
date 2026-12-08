@@ -300,6 +300,11 @@ body {
 }
 
 /* Cabecera superior */
+body.is-loading-screen .topbar,
+body:has(#loadingState:not(.hidden)) .topbar {
+  display: none !important;
+}
+
 .topbar {
   position: sticky;
   top: 0;
@@ -1231,6 +1236,47 @@ body {
 }
 
 .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pill-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.pill-select-wrap:has(select.hidden) {
+  display: none;
+}
+.pill-select-icon {
+  position: absolute;
+  left: 11px;
+  width: 15px;
+  height: 15px;
+  color: #f47521;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  z-index: 1;
+}
+.pill-select-wrap .sort-select {
+  padding-left: 32px !important;
+}
+.pill-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pill-btn-icon {
+  width: 15px;
+  height: 15px;
+  color: #f47521;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
 .toolbar-left h2 { font-size: 19px; font-weight: 700; }
 .count-badge { padding: 3px 10px; border-radius: 999px; background: var(--bg-elevated); font-size: 12px; color: var(--text-muted); }
 .priority-pill { padding: 4px 10px; border-radius: 999px; background: rgba(99, 102, 241, 0.16); color: #a5b4fc; font-size: 12px; font-weight: 600; }
@@ -2766,11 +2812,126 @@ html, body {
   padding: 7px 11px;
 }
 
+.az-letter-dropdown-wrap {
+  margin-bottom: 14px;
+}
+
+.az-letter-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary, #fff);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.az-letter-toggle-btn:hover,
+.az-letter-toggle-btn.open {
+  border-color: var(--primary);
+  background: rgba(244, 117, 33, 0.12);
+}
+
+.az-letter-toggle-btn .az-chevron {
+  transition: transform 0.24s ease;
+}
+
+.az-letter-toggle-btn.open .az-chevron {
+  transform: rotate(180deg);
+}
+
+.az-letter-drawer {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 0.28s ease, opacity 0.22s ease, margin-top 0.22s ease;
+}
+
+.az-letter-drawer.open {
+  max-height: 280px;
+  opacity: 1;
+  margin-top: 10px;
+}
+
 .az-letter-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 16px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.az-loader-wrap {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 56px 16px;
+}
+
+.az-loader-ring-box {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.az-loader-svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  filter: drop-shadow(0 0 12px rgba(244, 117, 33, 0.28));
+}
+
+.az-loader-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 5.5;
+}
+
+.az-loader-arc {
+  fill: none;
+  stroke: #f47521;
+  stroke-width: 5.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.16s ease-out;
+}
+
+.az-loader-logo {
+  position: absolute;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  object-fit: cover;
+  animation: azLogoPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes azLogoPulse {
+  0%, 100% { transform: scale(0.96); opacity: 0.92; }
+  50% { transform: scale(1.04); opacity: 1; }
+}
+
+.az-loader-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.2px;
+}
+
+.az-loader-text span {
+  color: #f47521;
+  font-weight: 700;
 }
 
 .az-letter-btn {
@@ -3364,7 +3525,13 @@ body.big-picture-mode .poster-wall-grid {
     border-bottom: none;
     box-shadow: none !important;
     backdrop-filter: none;
-    transition: background 0.25s ease;
+    transition: background 0.25s ease, opacity 0.28s ease, transform 0.28s ease;
+  }
+
+  .topbar.mobile-scrolled-fade {
+    opacity: 0.08;
+    transform: translateY(-6px);
+    pointer-events: none;
   }
 
   .topbar.mobile-solid,
@@ -3512,8 +3679,14 @@ body.big-picture-mode .poster-wall-grid {
     width: 100%;
     height: 100%;
     object-fit: cover;
-    object-position: center 18%;
+    object-position: center 12%;
     z-index: 1;
+  }
+
+  .mobile-hero-bg.is-landscape {
+    object-fit: contain;
+    object-position: center 20%;
+    background: #000000;
   }
 
   .mobile-hero-scrim {
@@ -3878,28 +4051,64 @@ body.big-picture-mode .poster-wall-grid {
   }
 
   #catalogSection .toolbar-right {
+    width: 100%;
     display: flex;
     flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 8px;
-    padding-bottom: 4px;
-    scrollbar-width: none;
+    align-items: center;
+    gap: 5px;
+    overflow: hidden;
+    padding-bottom: 0;
   }
 
-  #catalogSection .toolbar-right::-webkit-scrollbar {
-    display: none;
+  #catalogSection .toolbar-right .pill-select-wrap {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  #catalogSection .toolbar-right .pill-select-wrap:first-child {
+    flex: 0.85 1 0;
+  }
+
+  #catalogSection .toolbar-right .pill-select-wrap:nth-child(2) {
+    flex: 1.25 1 0;
+  }
+
+  #catalogSection .toolbar-right .pill-select-icon {
+    left: 8px;
+    width: 12px;
+    height: 12px;
   }
 
   #catalogSection .toolbar-right .sort-select,
   #catalogSection .toolbar-right #surpriseMeBtn {
-    flex: 0 0 auto;
-    width: auto;
+    width: 100%;
+    min-width: 0;
+    height: 32px;
     border-radius: 999px;
     background: #141519;
     border: 1px solid rgba(255, 255, 255, 0.14);
-    font-size: 12px;
-    padding: 7px 12px;
+    font-size: 10.5px;
+    padding: 0 8px;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  #catalogSection .toolbar-right #surpriseMeBtn {
+    grid-column: auto !important;
+    flex: 1.05 1 0;
+  }
+
+  #catalogSection .toolbar-right #surpriseMeBtn .pill-btn-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  #catalogSection .toolbar-right .pill-select-wrap .sort-select {
+    padding-left: 23px !important;
+    padding-right: 6px !important;
   }
 
   /* =========================================================
@@ -4185,33 +4394,23 @@ body.big-picture-mode .poster-wall-grid {
   }
 
   #azLetterBar.az-letter-bar {
-    display: flex !important;
-    flex-wrap: nowrap !important;
-    overflow-x: auto !important;
+    display: grid !important;
+    grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
     gap: 6px !important;
-    padding: 2px 0 10px !important;
-    margin: 0 -14px 10px;
-    padding-left: 14px !important;
-    padding-right: 14px !important;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  #azLetterBar.az-letter-bar::-webkit-scrollbar {
-    display: none;
+    padding: 10px !important;
+    margin: 0 !important;
   }
 
   #azLetterBar .az-letter-btn {
-    flex: 0 0 auto;
     height: 32px;
-    min-width: 34px;
-    padding: 0 11px;
-    border-radius: 999px;
-    font-size: 12.5px;
+    padding: 0 4px;
+    border-radius: 8px;
+    font-size: 12px;
     font-weight: 600;
     background: #141519;
     border: 1px solid rgba(255, 255, 255, 0.1);
     color: #d1d5db;
+    text-align: center;
   }
 
   #azLetterBar .az-letter-btn.active {
@@ -4532,7 +4731,7 @@ body.big-picture-mode .poster-wall-grid {
     position: relative;
     margin: -22px -28px 26px;
     width: calc(100% + 56px);
-    height: clamp(430px, 60vh, 660px);
+    height: clamp(390px, 52vh, 520px);
     overflow: hidden;
     background: transparent !important;
     user-select: none;
@@ -4557,17 +4756,28 @@ body.big-picture-mode .poster-wall-grid {
     pointer-events: auto;
   }
 
-  .desktop-hero-bg {
+  .desktop-hero-media-wrap {
     position: absolute;
     top: 0;
     right: 0;
-    width: 82%;
+    width: 78%;
+    height: 100%;
+    z-index: 1;
+    pointer-events: none;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.35) 16%, rgba(0, 0, 0, 0.88) 36%, #000000 52%);
+    mask-image: linear-gradient(90deg, transparent 0%, rgba(0, 0, 0, 0.35) 16%, rgba(0, 0, 0, 0.88) 36%, #000000 52%);
+  }
+
+  .desktop-hero-bg {
+    width: 100%;
     height: 100%;
     object-fit: cover;
     object-position: center 20%;
-    z-index: 1;
-    -webkit-mask-image: linear-gradient(180deg, #000000 0%, #000000 52%, rgba(0, 0, 0, 0.4) 80%, transparent 100%);
-    mask-image: linear-gradient(180deg, #000000 0%, #000000 52%, rgba(0, 0, 0, 0.4) 80%, transparent 100%);
+    image-rendering: high-quality;
+    display: block;
+    transition: opacity 0.35s ease;
+    -webkit-mask-image: linear-gradient(180deg, #000000 0%, #000000 56%, rgba(0, 0, 0, 0.42) 82%, transparent 100%);
+    mask-image: linear-gradient(180deg, #000000 0%, #000000 56%, rgba(0, 0, 0, 0.42) 82%, transparent 100%);
   }
 
   .desktop-hero-scrim {
@@ -5193,4 +5403,89 @@ body.big-picture-mode .poster-wall-grid {
 
 .rail-aw-sub-btn {
   padding: 4px 2px !important;
+}
+
+/* Animación para el botón de cancelar descarga */
+.cancel-dl-btn {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+.cancel-dl-btn svg {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cancel-dl-btn:hover {
+  transform: scale(1.14);
+  background: rgba(239, 68, 68, 0.24) !important;
+  border-color: rgba(248, 113, 113, 0.78) !important;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.45);
+}
+
+.cancel-dl-btn:hover svg {
+  transform: rotate(-10deg) scale(1.08);
+}
+
+.cancel-dl-btn:active {
+  transform: scale(0.86);
+  background: rgba(239, 68, 68, 0.36) !important;
+}
+
+.cancel-dl-btn:active svg {
+  transform: rotate(6deg) scale(0.9);
+}
+
+/* Ajuste compacto para barra inferior móvil con 6 pestañas (incluyendo Descargas) */
+@media (max-width: 440px) {
+  .mobile-bottom-nav {
+    padding: 4px 2px;
+  }
+  .mobile-nav-btn {
+    font-size: 9.5px;
+    gap: 2px;
+    padding: 0 2px;
+    min-width: 0;
+  }
+  .mobile-nav-btn span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-nav-btn svg {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+/* Hugeicons uniform stroke icon system */
+.hi-icon {
+  width: 1.05em;
+  height: 1.05em;
+  display: inline-block;
+  vertical-align: -0.17em;
+  flex-shrink: 0;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+.hi-icon-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.hi-icon-md {
+  width: 18px;
+  height: 18px;
+}
+
+.theme-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 5px;
 }

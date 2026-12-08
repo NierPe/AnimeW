@@ -274,7 +274,7 @@ public sealed partial class AnimeFlvService
             throw new InvalidOperationException("El episodio no tiene servidores de reproducción disponibles.");
         }
 
-        var preferredOrder = new[] { "hls", "mp4upload", "voe", "yourupload", "sw", "streamwish", "filemoon", "stape", "streamtape", "okru", "zilla", "byse" };
+        var preferredOrder = new[] { "hls", "voe", "yourupload", "sw", "streamwish", "filemoon", "stape", "streamtape", "okru", "mp4upload", "zilla", "byse" };
         var ordered = candidates
             .OrderBy(c =>
             {
@@ -755,6 +755,21 @@ public sealed partial class AnimeFlvService
         string referer,
         CancellationToken ct)
     {
+        var resolved = await TryExtractDirectStreamCoreAsync(candidate, referer, ct);
+        if (resolved is null) return null;
+
+        if (!await IsStreamReachableAsync(resolved.StreamUrl, resolved.Referer, ct))
+        {
+            return null;
+        }
+        return resolved;
+    }
+
+    private async Task<ResolvedWebStream?> TryExtractDirectStreamCoreAsync(
+        VideoServerCandidate candidate,
+        string referer,
+        CancellationToken ct)
+    {
         var embedUrl = candidate.CodeUrl.StartsWith("//", StringComparison.Ordinal)
             ? "https:" + candidate.CodeUrl
             : candidate.CodeUrl;
@@ -802,6 +817,7 @@ public sealed partial class AnimeFlvService
                 var mp4Url = mp4Match.Groups[1].Value.Trim();
                 return new ResolvedWebStream(mp4Url, "MP4Upload", "https://www.mp4upload.com/");
             }
+            return null;
         }
 
         // 1) YourUpload
@@ -1305,6 +1321,71 @@ public sealed partial class AnimeFlvService
 
     [GeneratedRegex(@"(https?://[^/\s""'<>]+/[^\s""'<>]+\.(?:m3u8|mp4)(?:\?[^\s""'<>]*)?(?=[""'\s<>]|$))", RegexOptions.IgnoreCase)]
     private static partial Regex GenericStreamSourceRegex();
+
+    private static readonly HttpClient StreamProbeHttpClient = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        ConnectTimeout = TimeSpan.FromSeconds(4),
+        SslOptions = new System.Net.Security.SslClientAuthenticationOptions
+        {
+            RemoteCertificateValidationCallback = (_, _, _, _) => true
+        }
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(5)
+    };
+
+    private static async Task<bool> IsStreamReachableAsync(string url, string? referer, CancellationToken ct)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(4));
+
+            var isHls = url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                        url.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                        url.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            if (!isHls)
+                req.Headers.TryAddWithoutValidation("Range", "bytes=0-1");
+            if (!string.IsNullOrWhiteSpace(referer))
+                req.Headers.TryAddWithoutValidation("Referer", referer);
+
+            using var resp = await StreamProbeHttpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, probeCts.Token);
+            if (!resp.IsSuccessStatusCode && resp.StatusCode != HttpStatusCode.PartialContent)
+                return false;
+
+            if (isHls)
+            {
+                var text = await resp.Content.ReadAsStringAsync(probeCts.Token);
+                if (!text.TrimStart().StartsWith("#EXTM3U", StringComparison.Ordinal))
+                    return false;
+
+                // Si es un master playlist, verificar también que la primera variante exista (no 404/403)
+                var baseUri = resp.RequestMessage?.RequestUri ?? new Uri(url);
+                foreach (var rawLine in text.Split('\n'))
+                {
+                    var line = rawLine.Trim();
+                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
+                    var childUri = Uri.TryCreate(line, UriKind.Absolute, out var abs) ? abs : new Uri(baseUri, line);
+                    using var childReq = new HttpRequestMessage(HttpMethod.Get, childUri);
+                    childReq.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                    if (!string.IsNullOrWhiteSpace(referer))
+                        childReq.Headers.TryAddWithoutValidation("Referer", referer);
+                    using var childResp = await StreamProbeHttpClient.SendAsync(childReq, HttpCompletionOption.ResponseHeadersRead, probeCts.Token);
+                    return childResp.IsSuccessStatusCode;
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     [GeneratedRegex(@"player\.src\(\s*\{[^}]*?src\s*:\s*['""](https?://[^'""]+)['""]", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex Mp4UploadSrcRegex();

@@ -171,7 +171,7 @@ public sealed partial class TioAnimeService
             throw new InvalidOperationException("El episodio de TioAnime no tiene servidores disponibles.");
         }
 
-        var preferredOrder = new[] { "yourupload", "mp4upload", "voe", "okru", "streamwish", "filemoon", "stape", "streamtape" };
+        var preferredOrder = new[] { "yourupload", "voe", "okru", "streamwish", "filemoon", "stape", "streamtape", "mp4upload" };
         var ordered = candidates
             .OrderBy(c =>
             {
@@ -244,7 +244,9 @@ public sealed partial class TioAnimeService
                 Title = title,
                 AnimeTitle = cleanAnime,
                 EpisodeTag = epTag,
-                CoverImageUrl = string.IsNullOrWhiteSpace(rawImg) ? null : CombineUrl(origin, rawImg),
+                CoverImageUrl = string.IsNullOrWhiteSpace(rawImg)
+                    ? null
+                    : CombineUrl(origin, rawImg).Replace("/uploads/thumbs/", "/uploads/portadas/", StringComparison.OrdinalIgnoreCase),
                 WebStreamPageUrl = CombineUrl(origin, href),
                 ReleaseGroup = siteLabel,
                 PublishedAt = DateTimeOffset.UtcNow.AddMinutes(-idx),

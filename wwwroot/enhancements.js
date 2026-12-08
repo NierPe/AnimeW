@@ -23,10 +23,33 @@
     if (azInitialized) return;
     azInitialized = true;
     const bar = $("azLetterBar");
+    const toggleBtn = $("azLetterToggleBtn");
+    const toggleLabel = $("azLetterToggleLabel");
+    const drawer = $("azLetterDrawer");
     if (!bar) return;
+
+    const updateToggleLabel = (letter) => {
+      if (toggleLabel) {
+        toggleLabel.textContent = letter === "ALL" ? "Letra: Todos" : `Letra: ${letter}`;
+      }
+    };
+
+    const setDrawerOpen = (open) => {
+      if (!drawer || !toggleBtn) return;
+      drawer.classList.toggle("open", open);
+      toggleBtn.classList.toggle("open", open);
+      toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+
+    if (toggleBtn && drawer) {
+      toggleBtn.addEventListener("click", () => {
+        setDrawerOpen(!drawer.classList.contains("open"));
+      });
+    }
 
     const letters = ["ALL", "#", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")];
     bar.innerHTML = "";
+    updateToggleLabel(currentAzLetter);
     for (const l of letters) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -37,6 +60,8 @@
         currentAzPage = 1;
         for (const b of bar.querySelectorAll(".az-letter-btn")) b.classList.remove("active");
         btn.classList.add("active");
+        updateToggleLabel(l);
+        setDrawerOpen(false);
         loadAzCatalog(1);
       });
       bar.appendChild(btn);
@@ -119,15 +144,50 @@
     if (!grid) return;
 
     currentAzPage = Math.max(1, page || 1);
-    grid.innerHTML = `<div style="color: var(--text-muted); padding: 18px;">Cargando catálogo alfabético...</div>`;
+    const ringCircumference = 263.89;
+    grid.innerHTML = `
+      <div class="az-loader-wrap">
+        <div class="az-loader-ring-box">
+          <svg class="az-loader-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="az-loader-track" cx="50" cy="50" r="42" />
+            <circle id="azLoaderArc" class="az-loader-arc" cx="50" cy="50" r="42"
+              stroke-dasharray="${ringCircumference}" stroke-dashoffset="${ringCircumference}" />
+          </svg>
+          <img src="assets/animew-icon.png" alt="AnimeW" class="az-loader-logo" />
+        </div>
+        <div class="az-loader-text">Cargando catálogo... <span id="azLoaderPct">0%</span></div>
+      </div>`;
     if (pagBar) pagBar.innerHTML = "";
     if (pagBarTop) pagBarTop.innerHTML = "";
+
+    let progressPct = 4;
+    const setLoaderProgress = (pct) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      const arc = $("azLoaderArc");
+      const pctEl = $("azLoaderPct");
+      if (arc) {
+        arc.style.strokeDashoffset = String(ringCircumference * (1 - clamped / 100));
+      }
+      if (pctEl) {
+        pctEl.textContent = `${clamped}%`;
+      }
+    };
+    setLoaderProgress(progressPct);
+    const progressTimer = setInterval(() => {
+      if (progressPct < 92) {
+        progressPct += Math.max(1.2, (92 - progressPct) * 0.14);
+        setLoaderProgress(progressPct);
+      }
+    }, 120);
 
     try {
       const q = ($("azFilterInput")?.value || "").trim();
       const res = await app().api(
         `/api/catalog/alphabetical?letter=${encodeURIComponent(currentAzLetter)}&q=${encodeURIComponent(q)}&page=${currentAzPage}&pageSize=${azPageSize}`
       );
+      clearInterval(progressTimer);
+      setLoaderProgress(100);
+      await new Promise((r) => setTimeout(r, 140));
       const items = res?.items || [];
       const total = Number(res?.total ?? items.length);
       const activePage = Number(res?.page ?? currentAzPage);
@@ -151,6 +211,7 @@
       }
       renderAzPagination(activePage, totalPages);
     } catch (err) {
+      clearInterval(progressTimer);
       grid.innerHTML = `<div style="color: var(--danger); padding: 18px;">Error: ${err.message}</div>`;
     }
   }
@@ -188,7 +249,7 @@
     if (item.averageScore) {
       const score = document.createElement("div");
       score.className = "poster-score-pill";
-      score.textContent = `★ ${item.averageScore}%`;
+      score.innerHTML = `<svg class="hi-icon" viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg> ${item.averageScore}%`;
       wrap.appendChild(score);
     }
 
@@ -219,7 +280,7 @@
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className = "btn btn-cr-play btn-xs";
-    openBtn.textContent = "▶ Capítulos";
+    openBtn.innerHTML = `<svg class="hi-icon" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg> Capítulos`;
     actions.appendChild(openBtn);
     if (extraBtn) actions.appendChild(extraBtn);
     foot.appendChild(actions);
@@ -280,7 +341,7 @@
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn btn-ghost btn-xs";
-      delBtn.textContent = "✕";
+      delBtn.innerHTML = `<svg class="hi-icon" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
       delBtn.title = "Eliminar lista";
       delBtn.addEventListener("click", async () => {
         const updated = await app().api(`/api/playlists/${encodeURIComponent(pl.id)}`, { method: "DELETE" });
@@ -377,7 +438,7 @@
     app().setConfig(updated);
     const btn = $("addToPlaylistBtn");
     if (btn) {
-      btn.textContent = "✓ Añadido";
+      btn.innerHTML = `<svg class="hi-icon" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg> Añadido`;
       setTimeout(() => { btn.textContent = "+ Lista"; }, 1400);
     }
   });
@@ -613,7 +674,7 @@
     const pick = pool[Math.floor(Math.random() * pool.length)];
     const title = pick.animeTitle || pick.title;
     resBox.innerHTML = `
-      <div style="font-size: 16px; font-weight: 800; color: var(--primary); margin-bottom: 8px;">✨ ${escapeHtml(title)}</div>
+      <div style="font-size: 16px; font-weight: 800; color: var(--primary); margin-bottom: 8px;"><svg class="hi-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1" fill="currentColor"/><circle cx="15.5" cy="15.5" r="1" fill="currentColor"/><circle cx="8.5" cy="15.5" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg> ${escapeHtml(title)}</div>
       <button type="button" id="rndOpenPickedBtn" class="btn btn-primary btn-sm">Abrir Ficha</button>
     `;
     $("rndOpenPickedBtn")?.addEventListener("click", () => {
