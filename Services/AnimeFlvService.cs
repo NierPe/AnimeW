@@ -760,7 +760,7 @@ public sealed partial class AnimeFlvService
                 try
                 {
                     using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(batchCts.Token);
-                    itemCts.CancelAfter(TimeSpan.FromSeconds(10));
+                    itemCts.CancelAfter(TimeSpan.FromSeconds(15));
                     var resolved = await TryExtractFromEmbedAsync(cand.ServerName, cand.EmbedUrl, cand.Referer, itemCts.Token);
                     if (resolved is null)
                     {
@@ -942,7 +942,7 @@ public sealed partial class AnimeFlvService
             return null;
         }
 
-        // 0) MP4Upload: player.src({ type: "video/mp4", src: "..." })
+        // 0) MP4Upload: player.src({ type: "video/mp4", src: "..." }) o enlace directo en HTML (vjs10)
         if (candidate.Server.Contains("mp4upload", StringComparison.OrdinalIgnoreCase) ||
             embedUrl.Contains("mp4upload", StringComparison.OrdinalIgnoreCase))
         {
@@ -952,7 +952,11 @@ public sealed partial class AnimeFlvService
                 var mp4Url = mp4Match.Groups[1].Value.Trim();
                 return new ResolvedWebStream(mp4Url, "MP4Upload", "https://www.mp4upload.com/");
             }
-            return null;
+            var mp4Generic = PickBestGenericStreamUrl(html);
+            if (!string.IsNullOrWhiteSpace(mp4Generic))
+            {
+                return new ResolvedWebStream(mp4Generic, "MP4Upload", "https://www.mp4upload.com/");
+            }
         }
 
         // 1) YourUpload

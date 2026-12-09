@@ -3637,6 +3637,16 @@
     });
   }
 
+  if (el.appVersionBadge) {
+    api("/api/app/info")
+      .then((info) => {
+        if (info && info.version) {
+          el.appVersionBadge.textContent = `Version ${info.version}`;
+        }
+      })
+      .catch(() => {});
+  }
+
   setTimeout(async () => {
     if (updatePromptDismissed) return;
     try {
