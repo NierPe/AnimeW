@@ -1,0 +1,123 @@
+# Tareas de la revisión — 2026-12-09
+
+Lista de trabajo derivada de la revisión completa del repositorio.
+Convenciones:
+
+- `[ ]` pendiente
+- `[x]` completado y commiteado
+- `[~]` cerrado con decisión (no se implementa / se documenta)
+
+Cada subpunto se cierra con su propio commit para mantener el control.
+Los commits van en español y se suben a `origin/main`. No se crean tags.
+
+---
+
+## A. Bugs
+
+- [ ] **A1. Guard SSRF en descargas directas resueltas por scraper**
+  `Services/TorrentStreamService.cs`
+  Validar con `NetworkSafety.IsSafePublicHttpUriAsync` la URL resuelta desde una
+  página web antes de usarla como stream directo. Las URLs que el usuario pasa a
+  mano (`DirectStreamUrl`) no se tocan: el endpoint ya es loopback.
+
+- [ ] **A2. Carrera "sesión fantasma" al terminar descarga HLS**
+  `Services/TorrentStreamService.cs` (`RunHlsDownloadAsync`)
+  `DeleteCache()` se ejecuta antes de cerrar la sesión; un borrado de cientos de
+  MB deja `/api/session/status` en `Active=true`. Mover el borrado después del
+  cierre de sesión y verificar con `--hls-route-test` repetido.
+
+- [ ] **A3. `NormalizeForMatch` mutila palabras con "ep"**
+  `Services/TorrentStreamService.cs:1801`
+  Quitar solo el token `ep`/`episodio` completo, no la subcadena.
+
+- [ ] **A4. `SanitizeFileName` sin fallback de nombre vacío**
+  `Services/TorrentStreamService.cs:1807`
+  Igualar el comportamiento de `HlsSession` (`AnimeW_<timestamp>`).
+
+- [ ] **A5. AdBlock por subcadena**
+  `Services/AdBlockService.cs`
+  Comparar por host exacto o sufijo `.dominio`; para entradas con `/` comparar
+  host + path. Evitar falsos positivos tipo `notbet365.com`.
+
+- [ ] **A6. Stream de Telegram se corta con lecturas cortas**
+  `Services/TelegramService.cs:482`
+  No abandonar el bucle solo porque el bloque sea menor que `chunkSize`.
+
+- [ ] **A7. Remux Android limitado a 2 MB por muestra**
+  `AnimeW.Android/TsMp4Remuxer.cs`
+  Dimensionar el buffer con `MediaFormat.KeyMaxInputSize` (mínimo 2 MB, tope
+  razonable) y resolver muestras grandes sin truncar.
+
+- [ ] **A8. Diccionarios de lockout del PIN sin poda**
+  `Server/RemoteControlHub.cs`
+  Purgar entradas expiradas para que el diccionario no crezca sin límite.
+
+- [ ] **A9. Cache de artwork/programación no atómica**
+  `Services/AnimeArtworkService.cs`
+  Escribir a `.tmp` + `File.Move(overwrite)` para no corromper el JSON.
+
+- [~] **A10. Storyboard/probe ausente en Android**
+  `AnimeW.Android/LocalApiServer.Android.cs:975` devuelve 404 explícito. No lo
+  usa la UI (`app.js` no llama a esas rutas), así que se documenta como gap de
+  plataforma y no se implementa.
+
+---
+
+## B. Código muerto e incompleto
+
+- [ ] **B1. Restaurar respaldo local en Ajustes**
+  `wwwroot/index.html`
+  Volver a exponer `exportBackupBtn`, `importBackupBtn` e
+  `importBackupFileInput`. El JS (`app.js:3746-3784`) y el backend
+  (`/api/config/export` e `/api/config/import`) ya existen en Windows y Android.
+
+- [ ] **B2. Cerrar código muerto de la UI**
+  `wwwroot/app.js`
+  IDs que ya no existen en `index.html`: `homeBrandBtn`, `clearSearchBtn`,
+  `lightweightToggleBtn`, `refreshBtn`, `qualityChips`, `sortSelect`,
+  `lanQrImg`, `lanUrlInput`, `copyLanUrlBtn`, `activeDlSubText`,
+  `activeDlBarFill`, `activeDlRing`.
+  Decisión: eliminar el bloque de QR LAN y dejar el resto de bindings muertos
+  documentados (todos tienen guardas de null y no afectan la UI actual).
+
+- [~] **B3. `installer.iss`**
+  Pendiente de limpieza según AGENTS §9.1. Fuera del alcance de esta revisión.
+
+- [~] **B4. APK Android**
+  No hay workload `android` en esta máquina; solo se valida el código compartido
+  con `AnimeW.Tests`. Lo compila el CI.
+
+- [~] **B5. Suite completa de tests**
+  Golpea JkAnime en vivo y falla por 403. La validación son los cuatro flags
+  dirigidos documentados en AGENTS.
+
+---
+
+## C. Riesgos menores (revisados, sin cambio de código)
+
+- [~] **C1. Mutex de instancia única sin `ReleaseMutex`**: el proceso libera el
+  mutex al salir; aceptable.
+- [~] **C2. `EnforceCacheQuotaInBackground` fire-and-forget**: excluye solo la
+  sesión activa; riesgo bajo y comportamiento intencional.
+- [~] **C3. `RunAutoCleanWatchedOfflineAsync` heurístico**: puede borrar un
+  archivo del mismo anime; desactivado por defecto (`AutoCleanWatchedDays = 0`).
+- [~] **C4. `async void` en eventos WPF**: patrón esperado en handlers de UI.
+
+---
+
+## D. Validación por tanda
+
+- [ ] Compilar Windows (`dotnet build AnimeW.csproj -c Debug`).
+- [ ] Compilar tests (`dotnet build AnimeW.Tests\AnimeW.Tests.csproj -c Debug`).
+- [ ] `--hls-test` → 9/9.
+- [ ] `--hls-route-test` → 15/15 (repetir dos veces por A2).
+- [ ] `--downloads-test` → 18/18.
+- [ ] `--subtitle-test` → 11/11.
+
+---
+
+## Registro de commits
+
+| Commit | Tarea | Descripción |
+|---|---|---|
+| pendiente | — | — |
