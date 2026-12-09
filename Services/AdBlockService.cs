@@ -55,10 +55,32 @@ public static class AdBlockService
             return false;
         }
 
+        var host = uri.Host;
         var hostAndPath = $"{uri.Host}{uri.AbsolutePath}";
         foreach (var blocked in BlockedHosts)
         {
-            if (hostAndPath.Contains(blocked, StringComparison.OrdinalIgnoreCase))
+            var entry = blocked.Trim();
+            if (entry.Length == 0)
+            {
+                continue;
+            }
+
+            // Entradas con ruta (p. ej. "yandex.ru/metrika") se comparan juntas.
+            if (entry.Contains('/'))
+            {
+                if (hostAndPath.Contains(entry, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                continue;
+            }
+
+            // Dominio exacto o subdominio real: evita falsos positivos como
+            // "notbet365.com" al bloquear "bet365".
+            if (string.Equals(host, entry, StringComparison.OrdinalIgnoreCase) ||
+                host.StartsWith(entry + ".", StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith("." + entry, StringComparison.OrdinalIgnoreCase) ||
+                host.Contains("." + entry + ".", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

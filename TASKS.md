@@ -38,10 +38,10 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   Ahora genera `AnimeW_<timestamp>` cuando el título queda vacío, igual que
   `HlsSession`.
 
-- [ ] **A5. AdBlock por subcadena**
+- [x] **A5. AdBlock por subcadena**
   `Services/AdBlockService.cs`
-  Comparar por host exacto o sufijo `.dominio`; para entradas con `/` comparar
-  host + path. Evitar falsos positivos tipo `notbet365.com`.
+  Ahora compara host exacto o subdominio real; las entradas con `/` comparan
+  host + path. `notbet365.com` ya no se bloquea.
 
 - [ ] **A6. Stream de Telegram se corta con lecturas cortas**
   `Services/TelegramService.cs:482`
