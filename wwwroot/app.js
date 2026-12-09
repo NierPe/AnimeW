@@ -53,6 +53,7 @@
     currentSearchText: "",
     forceLightweight: false,
     sortBy: "recent",
+    lastDlActiveId: null,
     suggestTimer: null,
     activeMetaSeries: null,
     activeMetaEpisodeFilter: "ALL",
