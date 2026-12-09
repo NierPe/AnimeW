@@ -45,7 +45,7 @@ Aplicación de streaming tipo plataforma para **Windows** y **Android**.
 - WTelegramClient para backup/restore opcional en Telegram.
 
 ### Android (`AnimeW.Android/AnimeW.Android.csproj`)
-- `.NET 10 Android` (`net10.0-android`), WebView + reproductor nativo `VideoView`.
+- `.NET 10 Android` (`net10.0-android`), WebView + reproductor nativo propio (`NativeVideoView` sobre `MediaPlayer`/`SurfaceView`).
 - Servidor HTTP propio en TCP (sin Kestrel) en `AnimeW.Android/LocalApiServer.Android.cs`.
 - `MediaExtractor` + `MediaMuxer` para remux TS → MP4 sin ffmpeg.
 - Mismo `wwwroot` empaquetado como asset.
@@ -261,7 +261,7 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 ## 7. Android: particularidades
 
-- Player nativo: `VideoView` reproduce `.ts`; para fMP4 se sirve init + segmentos.
+- Player nativo: `NativeVideoView` (MediaPlayer + SurfaceView) reproduce `.ts`; para fMP4 se sirve init + segmentos. No usar `VideoView`: su listener interno llama `getVideoWidth()` sobre un `MediaPlayer` ya liberado y aborta la app.
 - El player usa la URL local del servidor propio (`http://127.0.0.1:<port>`), no el proxy del PC.
 - `OnDirectStreamReady` decide entre player nativo y WebView.
 - Subtítulos en el player nativo: botón `CC` en el OSD abre el selector, descarga el WebVTT del servidor Android y un `TextView` sobre el video muestra la cue activa según `CurrentPosition`.

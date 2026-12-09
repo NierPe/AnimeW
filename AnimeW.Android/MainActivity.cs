@@ -47,6 +47,7 @@ public class MainActivity : Activity
     private bool _privateDownloadsAllowedForSession;
     private int _downloadsRefreshRunning;
     private int _pendingDownloadProcessing;
+    private volatile bool _appUiReady;
     private TaskCompletionSource<DownloadAccessDecision>? _pendingAccessTcs;
     private readonly SemaphoreSlim _downloadsAccessGate = new(1, 1);
     private const int StoragePermissionRequestCode = 4711;
@@ -59,7 +60,7 @@ public class MainActivity : Activity
 
     // Escenario nativo del Reproductor + Pantalla de Carga Cinematográfica
     private FrameLayout? _playerOverlay;
-    private VideoView? _videoView;
+    private NativeVideoView? _videoView;
     private TextView? _subtitleOverlay;
     private List<SubtitleCue> _subtitleCues = [];
     private int _subtitleLoadGeneration;
@@ -134,12 +135,13 @@ public class MainActivity : Activity
 
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
-            if (args.ExceptionObject is Exception ex) ShowFatalError(ex);
+            if (args.ExceptionObject is Exception ex) LogCrash(ex);
         };
         global::Android.Runtime.AndroidEnvironment.UnhandledExceptionRaiser += (_, args) =>
         {
             args.Handled = true;
-            ShowFatalError(args.Exception);
+            LogCrash(args.Exception);
+            if (!_appUiReady) ShowFatalError(args.Exception);
         };
 
         try
@@ -748,6 +750,25 @@ public class MainActivity : Activity
 
     private void ShowFatalError(Exception ex)
     {
+        LogCrash(ex);
+
+        // Con la app ya cargada no reemplazamos la interfaz: un error aislado
+        // (por ejemplo durante la reproducción) no debe dejar la pantalla en negro.
+        if (_appUiReady)
+        {
+            RunOnUiThread(() =>
+            {
+                try
+                {
+                    Toast.MakeText(this, "AnimeW registró un error; la reproducción puede continuar.", ToastLength.Long)?.Show();
+                }
+                catch
+                {
+                }
+            });
+            return;
+        }
+
         RunOnUiThread(() =>
         {
             try
@@ -766,6 +787,37 @@ public class MainActivity : Activity
             }
             catch { }
         });
+    }
+
+    private static readonly object CrashLogLock = new();
+
+    private static void LogCrash(Exception ex)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
+                "AnimeW");
+            Directory.CreateDirectory(dir);
+            var entry =
+                $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] Hilo: {System.Environment.CurrentManagedThreadId}{System.Environment.NewLine}" +
+                $"{ex}{System.Environment.NewLine}{System.Environment.NewLine}";
+            lock (CrashLogLock)
+            {
+                File.AppendAllText(Path.Combine(dir, "crash.log"), entry);
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            global::Android.Util.Log.Error("AnimeW", ex.ToString());
+        }
+        catch
+        {
+        }
     }
 
     private WebView CreateWebView()
@@ -973,7 +1025,7 @@ public class MainActivity : Activity
         // 1) Lienzo de video centrado manteniendo relación de aspecto
         var videoContainer = new FrameLayout(this);
         videoContainer.SetBackgroundColor(Color.Black);
-        _videoView = new VideoView(this);
+        _videoView = new NativeVideoView(this);
         var videoLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent)
         {
             Gravity = GravityFlags.Center
@@ -1688,7 +1740,38 @@ public class MainActivity : Activity
                 ? $"{_server.BaseUrl}{rawUrl}"
                 : rawUrl;
             var bytes = await ImageHttp.GetByteArrayAsync(fullUrl, ct).ConfigureAwait(false);
-            return await BitmapFactory.DecodeByteArrayAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+            return await Task.Run(() => DecodeSampledBitmap(bytes), ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // Las portadas y banners suelen venir en 2K/4K. Decodificarlas a tamaño completo
+    // durante la reproducción sumaba presión de memoria y podía cerrar la app.
+    private Bitmap? DecodeSampledBitmap(byte[] bytes)
+    {
+        try
+        {
+            var bounds = new BitmapFactory.Options { InJustDecodeBounds = true };
+            BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, bounds);
+            if (bounds.OutWidth <= 0 || bounds.OutHeight <= 0)
+            {
+                return BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length);
+            }
+
+            var maxWidth = Math.Max(1, Resources?.DisplayMetrics?.WidthPixels ?? 1080);
+            var maxHeight = Math.Max(1, Resources?.DisplayMetrics?.HeightPixels ?? 1920);
+            var sample = 1;
+            while (sample < 8 &&
+                   (bounds.OutWidth / sample > maxWidth || bounds.OutHeight / sample > maxHeight))
+            {
+                sample *= 2;
+            }
+
+            var options = new BitmapFactory.Options { InSampleSize = sample };
+            return BitmapFactory.DecodeByteArray(bytes, 0, bytes.Length, options);
         }
         catch
         {
@@ -2216,19 +2299,39 @@ public class MainActivity : Activity
 
     private bool HandleBackNavigation()
     {
+        // El mando PC es una capa nativa: atrás siempre debe cerrarla antes de
+        // delegar al WebView, o la app quedaba con la pantalla negra.
+        if (_remoteController?.IsOverlayVisible == true)
+        {
+            _remoteController.Hide();
+            return true;
+        }
+
         if (_isPlayerVisible)
         {
             _ = ClosePlayerAsync();
             return true;
         }
-        if (_webView is not null)
+
+        // Nunca navegar el historial del WebView: la primera entrada es el splash
+        // local y volver a ella dejaba la interfaz en blanco/negro para siempre.
+        if (_webView is not null && IsAppUrl(_webView.Url))
         {
             _webView.EvaluateJavascript(
-                "(function(){ if (window.animewHandleAndroidBack) return window.animewHandleAndroidBack(); return 'exit'; })()",
+                "(function(){ try { if (window.animewHandleAndroidBack) return window.animewHandleAndroidBack(); } catch (e) { return 'exit'; } return 'exit'; })()",
                 new BackJsCallback(this));
             return true;
         }
-        return false;
+
+        MoveTaskToBack(true);
+        return true;
+    }
+
+    private static bool IsAppUrl(string? url)
+    {
+        return !string.IsNullOrWhiteSpace(url) &&
+            (url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+             url.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase));
     }
 
     private sealed class BackJsCallback(MainActivity activity) : Java.Lang.Object, IValueCallback
@@ -2237,14 +2340,8 @@ public class MainActivity : Activity
         {
             var str = value?.ToString()?.Trim('"');
             if (str == "handled" || str == "closed") return;
-            if (activity._webView is { } wv && wv.CanGoBack())
-            {
-                wv.GoBack();
-            }
-            else
-            {
-                activity.MoveTaskToBack(true);
-            }
+            if (activity.IsFinishing || activity.IsDestroyed) return;
+            activity.MoveTaskToBack(true);
         }
     }
 
@@ -2547,6 +2644,7 @@ public class MainActivity : Activity
                 (url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
                  url.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase)))
             {
+                activity._appUiReady = true;
                 activity.DismissStartupSplash();
             }
         }
