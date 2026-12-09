@@ -171,7 +171,7 @@ public sealed partial class TioAnimeService
             throw new InvalidOperationException("El episodio de TioAnime no tiene servidores disponibles.");
         }
 
-        var preferredOrder = new[] { "yourupload", "voe", "okru", "streamwish", "filemoon", "stape", "streamtape", "mp4upload" };
+        var preferredOrder = new[] { "voe", "streamwish", "filemoon", "mp4upload", "okru", "yourupload", "stape", "streamtape" };
         var ordered = candidates
             .OrderBy(c =>
             {

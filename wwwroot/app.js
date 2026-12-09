@@ -567,6 +567,15 @@
     }
   }
 
+  const continueArtLookupCache = new Map();
+
+  function cleanArtworkQuery(raw) {
+    return (raw || "")
+      .replace(/\s*[—–\-:|/]+\s*$/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function renderContinueWatching() {
     const list = state.config.continueWatching || [];
     if (list.length === 0 || state.activeNav !== "board" || state.currentSearchText) {
@@ -582,12 +591,67 @@
       card.className = "continue-card";
       card.style.background = gradientForTitle(cw.animeTitle || cw.title);
 
-      const artSrc = cw.bannerImageUrl || cw.coverImageUrl;
-      if (artSrc) {
-        const bg = document.createElement("img");
-        bg.className = "continue-bg";
-        bg.src = artSrc;
+      const candidates = [];
+      for (const rawUrl of [cw.bannerImageUrl, cw.coverImageUrl, findCoverForTitle(cw.animeTitle || cw.title)]) {
+        const safe = resolveSafeCoverUrl(rawUrl);
+        if (safe && !candidates.includes(safe)) {
+          candidates.push(safe);
+        }
+      }
+
+      const bg = document.createElement("img");
+      bg.className = "continue-bg";
+      let candIdx = 0;
+      const applyFallbackArtwork = () => {
+        const q = cleanArtworkQuery(cw.animeTitle || cw.title);
+        if (!q) {
+          bg.remove();
+          return;
+        }
+        if (continueArtLookupCache.has(q)) {
+          const cached = continueArtLookupCache.get(q);
+          if (cached) {
+            bg.src = cached;
+            if (!bg.parentNode) card.prepend(bg);
+          } else {
+            bg.remove();
+          }
+          return;
+        }
+        continueArtLookupCache.set(q, null);
+        api(`/api/artwork/suggest?q=${encodeURIComponent(q)}`)
+          .then((hits) => {
+            const hit = Array.isArray(hits) ? hits.find((h) => h && (h.bannerUrl || h.coverUrl)) : null;
+            const found = hit ? resolveSafeCoverUrl(hit.bannerUrl || hit.coverUrl) : null;
+            continueArtLookupCache.set(q, found || null);
+            if (found) {
+              cw.bannerImageUrl = cw.bannerImageUrl || hit.bannerUrl || null;
+              cw.coverImageUrl = cw.coverImageUrl || hit.coverUrl || null;
+              bg.onerror = () => bg.remove();
+              bg.src = found;
+              if (!bg.parentNode) card.prepend(bg);
+            } else {
+              bg.remove();
+            }
+          })
+          .catch(() => bg.remove());
+      };
+
+      bg.onerror = () => {
+        candIdx++;
+        if (candIdx < candidates.length) {
+          bg.src = candidates[candIdx];
+        } else {
+          bg.onerror = null;
+          applyFallbackArtwork();
+        }
+      };
+
+      if (candidates.length > 0) {
+        bg.src = candidates[0];
         card.appendChild(bg);
+      } else {
+        applyFallbackArtwork();
       }
 
       const scrim = document.createElement("div");
@@ -2938,10 +3002,22 @@
     if (!meta || !Array.isArray(meta.streams) || meta.streams.length === 0) return;
     await refreshDownloads();
 
+    const scoreQuality = (st) => {
+      const t = (st.title || "").toLowerCase();
+      let s = 0;
+      if (t.includes("2160p") || t.includes("4k")) s += 400;
+      else if (t.includes("1080p")) s += 300;
+      else if (t.includes("720p")) s += 200;
+      else if (t.includes("480p")) s += 100;
+      if (st.seeders != null) s += Math.min(st.seeders, 99);
+      return s;
+    };
+
     const byEp = new Map();
     for (const st of meta.streams) {
       const key = (st.episodeTag || st.title || "").trim().toLowerCase();
-      if (!byEp.has(key)) byEp.set(key, st);
+      const prev = byEp.get(key);
+      if (!prev || scoreQuality(st) > scoreQuality(prev)) byEp.set(key, st);
     }
 
     const uniqueEps = Array.from(byEp.values()).sort((a, b) => {

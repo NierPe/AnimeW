@@ -84,23 +84,58 @@
         </Style>
 
         <Style x:Key="MinimalPlayCircleStyle" TargetType="Button" BasedOn="{StaticResource MinimalGhostButtonStyle}">
-            <Setter Property="Width" Value="40" />
-            <Setter Property="Height" Value="40" />
+            <Setter Property="Width" Value="34" />
+            <Setter Property="Height" Value="34" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd"
-                                Background="#F47521"
-                                CornerRadius="20">
+                                Background="#14FFFFFF"
+                                BorderBrush="#26FFFFFF"
+                                BorderThickness="1"
+                                CornerRadius="17">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#FF8533" />
+                                <Setter TargetName="Bd" Property="Background" Value="#28FFFFFF" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4DF47521" />
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#E05E0C" />
+                                <Setter TargetName="Bd" Property="Background" Value="#3DFFFFFF" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MobileOsdPillButtonStyle" TargetType="Button" BasedOn="{StaticResource MinimalGhostButtonStyle}">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PillBd"
+                                Height="{TemplateBinding Height}"
+                                CornerRadius="16"
+                                Background="#14FFFFFF"
+                                BorderBrush="#22FFFFFF"
+                                BorderThickness="1"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PillBd" Property="Background" Value="#28FFFFFF" />
+                                <Setter TargetName="PillBd" Property="BorderBrush" Value="#4DF47521" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PillBd" Property="Background" Value="#3DFFFFFF" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -839,73 +874,58 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource MobileOsdPillButtonStyle}"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Retroceder 10 segundos (←)"
+                                    Click="OnRewindClick">
+                                <TextBlock Text="−10s" VerticalAlignment="Center" Foreground="#FFFFFF" FontSize="12.5" FontWeight="SemiBold" />
+                            </Button>
+
                             <Button x:Name="PlayPauseBtn"
                                     Style="{StaticResource MinimalPlayCircleStyle}"
-                                    Margin="0,0,10,0"
+                                    Margin="0,0,6,0"
                                     ToolTip="Reproducir / Pausar (Espacio)"
                                     Click="OnPlayPauseClick">
-                                <Viewbox Width="17" Height="17">
+                                <Viewbox Width="16" Height="16">
                                     <Canvas Width="24" Height="24">
                                         <Path x:Name="PauseIconPath"
-                                              Data="M7,5.5 A1.5,1.5 0 0 1 8.5,4 H9.5 A1.5,1.5 0 0 1 11,5.5 V18.5 A1.5,1.5 0 0 1 9.5,20 H8.5 A1.5,1.5 0 0 1 7,18.5 Z M13,5.5 A1.5,1.5 0 0 1 14.5,4 H15.5 A1.5,1.5 0 0 1 17,5.5 V18.5 A1.5,1.5 0 0 1 15.5,20 H14.5 A1.5,1.5 0 0 1 13,18.5 Z"
-                                              Fill="#FFFFFF" />
+                                              Data="M4 7C4 5.58579 4 4.87868 4.43934 4.43934C4.87868 4 5.58579 4 7 4C8.41421 4 9.12132 4 9.56066 4.43934C10 4.87868 10 5.58579 10 7V17C10 18.4142 10 19.1213 9.56066 19.5607C9.12132 20 8.41421 20 7 20C5.58579 20 4.87868 20 4.43934 19.5607C4 19.1213 4 18.4142 4 17V7Z M14 7C14 5.58579 14 4.87868 14.4393 4.43934C14.8787 4 15.5858 4 17 4C18.4142 4 19.1213 4 19.5607 4.43934C20 4.87868 20 5.58579 20 7V17C20 18.4142 20 19.1213 19.5607 19.5607C19.1213 20 18.4142 20 17 20C15.5858 20 14.8787 20 14.4393 19.5607C14 19.1213 14 18.4142 14 17V7Z"
+                                              Stroke="#FFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="#FFFFFF" />
                                         <Path x:Name="PlayIconPath"
                                               Visibility="Collapsed"
-                                              Data="M7.5,5.2 C7.5,4.2 8.6,3.6 9.5,4.2 L19.6,11 C20.4,11.5 20.4,12.5 19.6,13 L9.5,19.8 C8.6,20.4 7.5,19.8 7.5,18.8 Z"
-                                              Fill="#FFFFFF" />
+                                              Data="M18.8906 12.846C18.5371 14.189 16.8667 15.138 13.5257 17.0361C10.296 18.8709 8.6812 19.7884 7.37983 19.4196C6.8418 19.2671 6.35159 18.9776 5.95624 18.5787C5 17.6139 5 15.7426 5 12C5 8.2574 5 6.3861 5.95624 5.42132C6.35159 5.02245 6.8418 4.73288 7.37983 4.58042C8.6812 4.21165 10.296 5.12907 13.5257 6.96393C16.8667 8.86197 18.5371 9.811 18.8906 11.154C19.0365 11.7084 19.0365 12.2916 18.8906 12.846Z"
+                                              Stroke="#FFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="#FFFFFF" />
                                     </Canvas>
                                 </Viewbox>
                             </Button>
                             <TextBlock x:Name="PlayPauseLabel" Text="Pausar" Visibility="Collapsed" />
 
-                            <Button Style="{StaticResource MinimalGhostButtonStyle}"
-                                    Margin="0,0,2,0"
-                                    ToolTip="Retroceder 10 segundos (←)"
-                                    Click="OnRewindClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="15" Height="15" Margin="0,0,4,0">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M11.5,7 L6.5,12 L11.5,17 M17.5,7 L12.5,12 L17.5,17"
-                                                  Stroke="#E2E8F0" StrokeThickness="2.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
-                                        </Canvas>
-                                    </Viewbox>
-                                    <TextBlock Text="10" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="12" FontWeight="SemiBold" />
-                                </StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource MinimalGhostButtonStyle}"
-                                    Margin="0,0,6,0"
+                            <Button Style="{StaticResource MobileOsdPillButtonStyle}"
+                                    Margin="0,0,8,0"
                                     ToolTip="Adelantar 10 segundos (→)"
                                     Click="OnForwardClick">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="10" VerticalAlignment="Center" Margin="0,0,4,0" Foreground="#CBD5E1" FontSize="12" FontWeight="SemiBold" />
-                                    <Viewbox Width="15" Height="15">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M6.5,7 L11.5,12 L6.5,17 M12.5,7 L17.5,12 L12.5,17"
-                                                  Stroke="#E2E8F0" StrokeThickness="2.3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
-                                        </Canvas>
-                                    </Viewbox>
-                                </StackPanel>
+                                <TextBlock Text="+10s" VerticalAlignment="Center" Foreground="#FFFFFF" FontSize="12.5" FontWeight="SemiBold" />
                             </Button>
+
                             <Button x:Name="NextEpisodeBarBtn"
                                     ToolTip="Siguiente Episodio (N)"
-                                    Style="{StaticResource MinimalGhostButtonStyle}"
-                                    Margin="0,0,12,0"
+                                    Margin="0,0,10,0"
                                     Visibility="Collapsed"
                                     ClickMode="Press"
                                     Click="OnNextEpisodeClick">
-                                <Viewbox Width="16" Height="16">
-                                    <Canvas Width="24" Height="24">
-                                        <Path Data="M5.5,5.8 C5.5,5 6.4,4.5 7.1,5 L15.5,11.2 C16.1,11.6 16.1,12.4 15.5,12.8 L7.1,19 C6.4,19.5 5.5,19 5.5,18.2 Z M17.5,5.5 A1,1 0 0 1 18.5,4.5 H19 A1,1 0 0 1 20,5.5 V18.5 A1,1 0 0 1 19,19.5 H18.5 A1,1 0 0 1 17.5,18.5 Z"
-                                              Fill="#FFFFFF" />
-                                    </Canvas>
-                                </Viewbox>
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Height="32" CornerRadius="16" Background="#E6F47521" BorderBrush="#FF9F43" BorderThickness="1" Padding="12,0">
+                                            <TextBlock Text="Siguiente" VerticalAlignment="Center" Foreground="#FFFFFF" FontSize="12.5" FontWeight="SemiBold" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
                             </Button>
 
-                            <Viewbox Width="16" Height="16" Margin="6,0,8,0" VerticalAlignment="Center">
+                            <Viewbox Width="18" Height="18" Margin="6,0,8,0" VerticalAlignment="Center">
                                 <Canvas Width="24" Height="24">
-                                    <Path Data="M11,5 L6.5,9 H3 V15 H6.5 L11,19 Z" Fill="#CBD5E1" />
-                                    <Path Data="M15.2,8.8 C16.8,10.4 16.8,13.6 15.2,15.2 M18.2,6.4 C20.8,9 20.8,15 18.2,17.6"
-                                          Stroke="#CBD5E1" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                    <Path Data="M14 14.8135V9.18646C14 6.04126 14 4.46866 13.0747 4.0773C12.1494 3.68593 11.0603 4.79793 8.88232 7.02192C7.75439 8.17365 7.11085 8.42869 5.50604 8.42869C4.10257 8.42869 3.40084 8.42869 2.89675 8.77262C1.85035 9.48655 2.00852 10.882 2.00852 12C2.00852 13.118 1.85035 14.5134 2.89675 15.2274C3.40084 15.5713 4.10257 15.5713 5.50604 15.5713C7.11085 15.5713 7.75439 15.8264 8.88232 16.9781C11.0603 19.2021 12.1494 20.3141 13.0747 19.9227C14 19.5313 14 17.9587 14 14.8135Z M17 9C17.6254 9.81968 18 10.8634 18 12C18 13.1366 17.6254 14.1803 17 15 M20 7C21.2508 8.36613 22 10.1057 22 12C22 13.8943 21.2508 15.6339 20 17"
+                                          Stroke="#CBD5E1" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                 </Canvas>
                             </Viewbox>
                             <Slider x:Name="VolumeSlider"
@@ -1043,10 +1063,10 @@
                                     ToolTip="Pantalla Completa (F)"
                                     Click="OnFullscreenClick">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Viewbox Width="16" Height="16">
+                                    <Viewbox Width="18" Height="18">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M14,5 H19 V10 M19,5 L13.5,10.5 M10,19 H5 V14 M5,19 L10.5,13.5"
-                                                  Stroke="#E2E8F0" StrokeThickness="2.1" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
+                                            <Path Data="M12.5667 7.93408L15.3088 8.03416C15.7163 8.04903 16.0391 8.38374 16.0391 8.79156V11.4064M10.5391 13.4341L15.5828 8.41565 M2 17C2 15.1144 2 14.1716 2.58579 13.5858C3.17157 13 4.11438 13 6 13H7C8.88562 13 9.82843 13 10.4142 13.5858C11 14.1716 11 15.1144 11 17V18C11 19.8856 11 20.8284 10.4142 21.4142C9.82843 22 8.88562 22 7 22H6C4.11438 22 3.17157 22 2.58579 21.4142C2 20.8284 2 19.8856 2 18V17Z M2 8.5V10.5M14 2H10M22 14V10M13.5 22H15.5M2.05986 5.5C2.21387 4.43442 2.51347 3.67903 3.09625 3.09625C3.67903 2.51347 4.43442 2.21387 5.5 2.05986M18.5 2.05986C19.5656 2.21387 20.321 2.51347 20.9037 3.09625C21.4865 3.67903 21.7861 4.43442 21.9401 5.5M21.9401 18.5C21.7861 19.5656 21.4865 20.321 20.9037 20.9037C20.321 21.4865 19.5656 21.7861 18.5 21.9401"
+                                                  Stroke="#E2E8F0" StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent" />
                                         </Canvas>
                                     </Viewbox>
                                     <TextBlock x:Name="FullscreenLabel" Text="Pantalla Completa" Visibility="Collapsed" />

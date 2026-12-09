@@ -221,7 +221,8 @@ public sealed partial class AutoUpdateService
         string? bestName = null;
         string? bestUrl = null;
         var bestPriority = -1;
-        var bestVer = new Version(0, 0);
+        var bestVer = new Version(0, 0, 0, 0);
+        var preferSetup = ShouldPreferSetupInstaller();
 
         foreach (Match m in GitHubAssetHrefRegex().Matches(assetsHtml))
         {
@@ -231,8 +232,8 @@ public sealed partial class AutoUpdateService
 
             var ext = Path.GetExtension(fileName);
             int priority = -1;
-            if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = 3;
-            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && fileName.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = 2;
+            if (ext.Equals(".zip", StringComparison.OrdinalIgnoreCase)) priority = preferSetup ? 2 : 3;
+            else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) && fileName.Contains("setup", StringComparison.OrdinalIgnoreCase)) priority = preferSetup ? 3 : 2;
             else if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase)) priority = 1;
             if (priority < 0) continue;
 
@@ -379,13 +380,20 @@ public sealed partial class AutoUpdateService
 
         await File.WriteAllTextAsync(scriptPath, script, ct);
 
-        Process.Start(new ProcessStartInfo
+        var needsElevation = !isSetupInstaller && !IsDirectoryWritable(appDir);
+        var psi = new ProcessStartInfo
         {
             FileName = "powershell.exe",
             Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"",
-            UseShellExecute = false,
-            CreateNoWindow = true
-        });
+            UseShellExecute = needsElevation,
+            CreateNoWindow = !needsElevation
+        };
+        if (needsElevation)
+        {
+            psi.Verb = "RunAs";
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+        }
+        Process.Start(psi);
 
         _downloadProgress = _downloadProgress with { Downloading = false, Stage = "ready" };
         UpdateReadyToRestart?.Invoke();
@@ -444,14 +452,38 @@ public sealed partial class AutoUpdateService
         return false;
     }
 
+    private static bool ShouldPreferSetupInstaller()
+    {
+        var appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (File.Exists(Path.Combine(appDir, "unins000.exe")))
+        {
+            return true;
+        }
+        return !IsDirectoryWritable(appDir);
+    }
+
+    private static bool IsDirectoryWritable(string dir)
+    {
+        try
+        {
+            var probe = Path.Combine(dir, $".animew_write_test_{Guid.NewGuid():N}.tmp");
+            using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static Version ParseSemVer(string v)
     {
         var m = SemVerDigitsRegex().Match(v ?? string.Empty);
         if (m.Success && Version.TryParse(m.Groups[1].Value, out var parsed))
         {
-            return parsed;
+            return new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build), Math.Max(0, parsed.Revision));
         }
-        return new Version(0, 0);
+        return new Version(0, 0, 0, 0);
     }
 
     private sealed record UpdateCandidate(string Filename, string VersionString, Version ParsedVersion, string DownloadUrl);

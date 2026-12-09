@@ -785,8 +785,8 @@ public sealed class HlsSession : IAsyncDisposable
     {
         return variants
             .Where(v => v.Uri is not null)
-            .OrderByDescending(v => v.Bandwidth)
-            .ThenByDescending(v => ParseResolutionPixels(v.Resolution))
+            .OrderByDescending(v => ParseResolutionPixels(v.Resolution))
+            .ThenByDescending(v => v.Bandwidth)
             .FirstOrDefault();
     }
 

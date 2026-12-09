@@ -165,61 +165,22 @@ public sealed partial class AnimeAv1Service
 
         var orderedCandidates = candidates
             .OrderByDescending(c => c.IsSub)
-            .ThenBy(c => ServerPriority(c.ServerName, c.EmbedUrl));
-
-        var errors = new List<string>();
-        foreach (var (serverName, embedUrl, _) in orderedCandidates)
-        {
-            try
+            .ThenBy(c => AnimeFlvService.GetServerOrderIndex(c.ServerName, c.EmbedUrl))
+            .Select(c =>
             {
-                using var serverCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                serverCts.CancelAfter(TimeSpan.FromSeconds(10));
-
-                var targetEmbed = embedUrl;
+                var targetEmbed = c.EmbedUrl;
                 var targetRef = pageUrl;
-                var zillaMatch = ZillaPlayRegex().Match(embedUrl);
+                var zillaMatch = ZillaPlayRegex().Match(c.EmbedUrl);
                 if (zillaMatch.Success)
                 {
                     targetEmbed = $"https://player.zilla-networks.com/m3u8/{zillaMatch.Groups[1].Value}";
                     targetRef = "https://player.zilla-networks.com/";
                 }
+                return (c.ServerName, targetEmbed, targetRef);
+            })
+            .ToList();
 
-                var resolved = await _extractor.TryExtractFromEmbedAsync(serverName, targetEmbed, targetRef, serverCts.Token);
-                if (resolved is not null)
-                {
-                    return resolved;
-                }
-                errors.Add($"{serverName}: sin stream");
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                errors.Add($"{serverName}: timeout");
-            }
-            catch (Exception ex)
-            {
-                errors.Add($"{serverName}: {ex.Message}");
-            }
-        }
-
-        throw new InvalidOperationException(
-            errors.Count > 0
-                ? $"No se pudo extraer stream de AnimeAV1 ({string.Join(" | ", errors.Take(3))})."
-                : "No se pudo extraer ningún stream compatible de AnimeAV1.");
-    }
-
-    private static int ServerPriority(string serverName, string embedUrl)
-    {
-        var s = $"{serverName} {embedUrl}".ToLowerInvariant();
-        if (s.Contains("hls")) return 1;
-        if (s.Contains("voe")) return 2;
-        if (s.Contains("yourupload")) return 3;
-        if (s.Contains("streamwish") || s.Contains("sw")) return 4;
-        if (s.Contains("filemoon")) return 5;
-        if (s.Contains("streamtape") || s.Contains("stape")) return 6;
-        if (s.Contains("mp4upload")) return 12;
-        if (s.Contains("byse")) return 18;
-        if (s.Contains("zilla")) return 20;
-        return 10;
+        return await _extractor.ResolveBestQualityFromCandidatesAsync(orderedCandidates, "AnimeAV1", ct);
     }
 
     public async Task<List<CatalogItem>> FetchEpisodesFromUrlAsync(

@@ -93,7 +93,7 @@ public sealed partial class FeedDiscoveryService
         if (string.IsNullOrWhiteSpace(sourceUrl) || string.IsNullOrWhiteSpace(animeTitle))
             return [];
 
-        var resp = await FetchCatalogAsync(sourceUrl, animeTitle, forceLightweight: true, sortMode: "recent", genre: null, page: 1, ct: ct);
+        var resp = await FetchCatalogAsync(sourceUrl, animeTitle, forceLightweight: false, sortMode: "recent", genre: null, page: 1, ct: ct);
         return resp.Items;
     }
 
