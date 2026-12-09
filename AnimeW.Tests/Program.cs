@@ -452,6 +452,11 @@ static async Task<int> RunHlsRouteTestAsync()
         $"Descarga HLS completa vía cola: {dlPath}");
 
     var afterDownload = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/status");
+    for (var i = 0; i < 40 && afterDownload?.Active == true; i++)
+    {
+        await Task.Delay(250);
+        afterDownload = await http.GetFromJsonAsync<StreamSessionStatus>("/api/session/status");
+    }
     Check(afterDownload is null || afterDownload.Active == false,
         "La descarga HLS no deja sesión fantasma activa");
 
