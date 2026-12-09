@@ -55,20 +55,27 @@ public static class TsMp4Remuxer
             var videoFormat = video.GetTrackFormat(videoTrack);
             video.SelectTrack(videoTrack);
 
+            MediaFormat? audioFormat = null;
             if (audioTrack >= 0)
             {
                 audio = new MediaExtractor();
                 audio.SetDataSource(inputPath);
                 audio.SelectTrack(audioTrack);
+                audioFormat = audio.GetTrackFormat(audioTrack);
             }
 
             muxer = new MediaMuxer(tmp, MuxerOutputType.Mpeg4);
             var outVideo = muxer.AddTrack(videoFormat);
-            var outAudio = audioTrack >= 0 ? muxer.AddTrack(audio!.GetTrackFormat(audioTrack)) : -1;
+            var outAudio = audioFormat is null ? -1 : muxer.AddTrack(audioFormat);
 
             muxer.Start();
 
-            var buffer = ByteBuffer.AllocateDirect(2 * 1024 * 1024);
+            // Un buffer fijo de 2 MB truncaba muestras 4K: se usa el tamaño
+            // declarado por el extractor, con un mínimo de 2 MB y tope de 64 MB.
+            var bufferSize = Math.Max(
+                ResolveSampleBufferSize(videoFormat),
+                audioFormat is null ? 0 : ResolveSampleBufferSize(audioFormat));
+            var buffer = ByteBuffer.AllocateDirect(bufferSize);
             var info = new MediaCodec.BufferInfo();
 
             var videoTime = video.SampleTime;
@@ -149,5 +156,27 @@ public static class TsMp4Remuxer
             try { video?.Release(); } catch { }
             try { audio?.Release(); } catch { }
         }
+    }
+
+    private static int ResolveSampleBufferSize(MediaFormat format)
+    {
+        const int minSize = 2 * 1024 * 1024;
+        const int maxSize = 64 * 1024 * 1024;
+        try
+        {
+            const string maxInputKey = "max-input-size";
+            if (format.ContainsKey(maxInputKey))
+            {
+                var declared = format.GetInteger(maxInputKey);
+                if (declared > 0)
+                {
+                    return Math.Clamp(declared, minSize, maxSize);
+                }
+            }
+        }
+        catch
+        {
+        }
+        return 8 * 1024 * 1024;
     }
 }

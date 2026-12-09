@@ -48,10 +48,11 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   Se eliminó el abandono por `bytes.Length < chunkSize`; el bucle sigue hasta
   cubrir `Content-Length` y solo corta en EOF real o falta de progreso.
 
-- [ ] **A7. Remux Android limitado a 2 MB por muestra**
+- [x] **A7. Remux Android limitado a 2 MB por muestra**
   `AnimeW.Android/TsMp4Remuxer.cs`
-  Dimensionar el buffer con `MediaFormat.KeyMaxInputSize` (mínimo 2 MB, tope
-  razonable) y resolver muestras grandes sin truncar.
+  El buffer ahora se calcula con `max-input-size` del extractor (mínimo 2 MB,
+  tope 64 MB, 8 MB por defecto). No compilable en esta máquina por falta del
+  workload `android`; lo valida el CI.
 
 - [ ] **A8. Diccionarios de lockout del PIN sin poda**
   `Server/RemoteControlHub.cs`
