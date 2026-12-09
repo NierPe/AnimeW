@@ -141,8 +141,8 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 ### GitHub Actions
 
-- `.github/workflows/ci.yml`: build Windows + build Android + los tres tests dirigidos en cada push a `main`/PR. **No usa `actions/upload-artifact`**.
-- `.github/workflows/release.yml`: se dispara con tags `v*` (ej. `v1.8`, `v1.9.2`). Compila Windows y Android con la **misma versión del tag**, corre los tests y publica directo al GitHub Release (sin artifacts intermedios).
+- `.github/workflows/ci.yml`: build Windows + build Android + los tres tests dirigidos en cada push a `main`/PR. Descarga ffmpeg portable para probar la ruta `.mp4`. **No usa `actions/upload-artifact`**.
+- `.github/workflows/release.yml`: se dispara con tags `v*` (ej. `v1.8`, `v1.9.2`). Compila Windows y Android con la **misma versión del tag**, corre los tests, empaqueta ffmpeg y publica directo al GitHub Release (sin artifacts intermedios).
 - Assets esperados del release:
   - `AnimeW.vX.Y.win-x64.zip` → actualización portable de Windows (prioridad del updater).
   - `AnimeW-Setup.vX.Y.exe` → instalador Inno Setup.
@@ -174,7 +174,7 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 ### Descargas finales
 - HLS muxado: TS intermedio en caché → remux a `.mp4`.
-  - Windows: ffmpeg `-c copy` si está disponible (`ToolLocatorService.FfmpegPath`).
+  - Windows: ffmpeg `-c copy` si está disponible (`ToolLocatorService.FfmpegPath`). El release descarga y empaqueta `tools\ffmpeg.exe` + `tools\ffprobe.exe`, así el usuario final no configura nada.
   - Android: `MediaExtractor`/`MediaMuxer` vía `HlsSession.PlatformRemuxHook`.
   - Si el remux falla, se conserva el `.ts` reproducible.
 - fMP4: init + segmentos → `.mp4` directo.
@@ -272,8 +272,8 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
    - Credenciales del keystore Android hardcodeadas en `AnimeW.Android/AnimeW.Android.csproj` (mover a variables de entorno/CI).
 5. **Descarga multi-hilo con Range** asume que el servidor soporta `Range`; si no, cae a descarga simple (verificar).
 6. **HLS en vivo** no se cachea; se sirve por proxy.
-7. **APK Android** no compilable en esta máquina por falta del workload `android`.
-8. **ffmpeg en Windows** es opcional: si no está, la descarga HLS queda en `.ts`. Para cero-setup, empaquetar `tools/ffmpeg.exe` en el instalador (el csproj ya copia `tools/**`).
+7. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
+8. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
 
 ---
 

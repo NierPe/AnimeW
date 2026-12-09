@@ -4,8 +4,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$zipPath = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials.zip"
-$extractDir = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials"
+$tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$zipPath = Join-Path $tempRoot "ffmpeg-release-essentials.zip"
+$extractDir = Join-Path $tempRoot "ffmpeg-release-essentials"
 
 Write-Host "Descargando ffmpeg estático..."
 Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
