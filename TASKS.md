@@ -14,11 +14,12 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
 
 ## A. Bugs
 
-- [ ] **A1. Guard SSRF en descargas directas resueltas por scraper**
+- [x] **A1. Guard SSRF en descargas directas resueltas por scraper**
   `Services/TorrentStreamService.cs`
   Validar con `NetworkSafety.IsSafePublicHttpUriAsync` la URL resuelta desde una
   página web antes de usarla como stream directo. Las URLs que el usuario pasa a
   mano (`DirectStreamUrl`) no se tocan: el endpoint ya es loopback.
+  Hecho: `EnsureScrapedStreamUrlAllowedAsync` + validación en `StartSessionAsync`.
 
 - [ ] **A2. Carrera "sesión fantasma" al terminar descarga HLS**
   `Services/TorrentStreamService.cs` (`RunHlsDownloadAsync`)
@@ -120,4 +121,10 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
 
 | Commit | Tarea | Descripción |
 |---|---|---|
-| pendiente | — | — |
+| `6a082d7` | — | Lista de tareas. |
+| `497852a` | base | PIN del mando con CSPRNG y lockout. |
+| `7fc140e` | base | Hardening Android (WebView, APK provider, body chunked). |
+| `1488a7c` | base | Instancia única. |
+| `3c297c8` | base | Rutas escapadas del actualizador. |
+| `f0de6eb` | base | Cache-bust de assets (v=257). |
+| pendiente | A1 | Guard SSRF para streams resueltos por scraper. |

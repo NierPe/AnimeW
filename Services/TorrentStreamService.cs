@@ -325,6 +325,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     resolvedUrl = resolved.StreamUrl;
                     serverName = resolved.ServerName;
                     referer = resolved.Referer;
+                    // La URL viene de una página de terceros: no puede apuntar a
+                    // red privada ni loopback (SSRF desde un scraper comprometido).
+                    await EnsureScrapedStreamUrlAllowedAsync(resolvedUrl, ct);
                 }
 
                 _directStreamUrl = resolvedUrl;
@@ -1802,6 +1805,28 @@ public sealed class TorrentStreamService : IAsyncDisposable
     {
         var lower = s.ToLowerInvariant().Replace("episodio", "").Replace("ep", "");
         return new string(lower.Where(char.IsLetterOrDigit).ToArray());
+    }
+
+    private static async Task EnsureScrapedStreamUrlAllowedAsync(string url, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return;
+        }
+
+        // Solo se valida HTTP(S); esquemas propios (magnet, file) no llegan aquí
+        // porque el stream ya viene resuelto por el scraper.
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!await NetworkSafety.IsSafePublicHttpUriAsync(uri, ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException(
+                "La web resolvió un stream hacia una dirección privada o reservada; se bloqueó por seguridad.");
+        }
     }
 
     private static string SanitizeFileName(string name)
