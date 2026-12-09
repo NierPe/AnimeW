@@ -197,7 +197,7 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 - La cola se procesa en serie con un worker (`RunDownloadQueueLoopAsync`); al vaciarse, si llegó un elemento durante el cierre, el worker se relanza para no dejar descargas colgadas.
 - `DownloadQueueItemDto.State`: `starting` → `downloading` → `remuxing` → `finalizing`. La UI muestra "Remuxeando a MP4…" mientras `HlsSession.Phase == "remuxing"` (segmentos al 100 %, ffmpeg/MediaMuxer trabajando) y "Preparando archivo final…" al cerrar la sesión.
 - El porcentaje nunca retrocede a 0 al terminar: la cola conserva el último progreso del elemento activo.
-- Velocidad: `HlsSession` mide bytes de red en vivo y aplica un EMA de 500 ms; `TorrentStreamService.SmoothDownloadSpeed` suaviza la muestra cada 400 ms. La UI además interpola porcentaje y velocidad entre ticks de 800 ms.
+- Velocidad: real, sin inventar. `HlsSession` promedia los bytes de red de los últimos ~1000 ms en una ventana deslizante; las descargas directas miden delta/tiempo cada 300 ms y caen a 0 si no llegan bytes; los torrents usan `Monitor.DownloadRate` de MonoTorrent. La UI muestra el valor tal cual y refresca cada 300 ms mientras hay descarga activa (la fluidez de la barra la da la transición CSS).
 - La vista de Descargas no recorre la carpeta en cada tick: solo refresca el listado cuando cambia el elemento activo.
 
 ### Buffering

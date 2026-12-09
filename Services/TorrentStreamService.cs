@@ -88,9 +88,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private string? _directStreamReferer;
     private double _directDownloadPercent;
     private long _directDownloadSpeedBytes;
-    private readonly object _speedSmoothLock = new();
-    private double _smoothedDownloadSpeed;
-    private long _speedSampleAtMs;
+    private long _directDownloadSpeedAtMs;
     private double _maxActiveFileProgress;
     private bool _isDownloadOnlySession;
     private int _directDownloadStarted;
@@ -225,7 +223,6 @@ public sealed class TorrentStreamService : IAsyncDisposable
         var directUrl = request.DirectStreamUrl;
 
         _lastActiveQueuedProgress = 0;
-        ResetSpeedSmoothing();
 
         var isWebStream = !string.IsNullOrWhiteSpace(directUrl) || !string.IsNullOrWhiteSpace(webPageUrl);
         if (!isWebStream && string.IsNullOrWhiteSpace(torrentUrl) && string.IsNullOrWhiteSpace(magnetUri))
@@ -1064,49 +1061,16 @@ public sealed class TorrentStreamService : IAsyncDisposable
     }
 
     /// <summary>
-    /// Suaviza la velocidad mostrada para que la UI no baile con cada muestra.
-    /// Se recalcula como mucho cada 400 ms y conserva el último valor entre medias.
+    /// Velocidad real de la descarga directa: bytes medidos sobre la última
+    /// muestra. Si los bytes dejaron de llegar, la velocidad cae a cero en vez
+    /// de conservar un valor viejo.
     /// </summary>
-    private long SmoothDownloadSpeed(long rawBytesPerSecond)
+    private long CurrentDirectDownloadSpeed()
     {
-        var now = Environment.TickCount64;
-        lock (_speedSmoothLock)
-        {
-            var raw = Math.Max(0, rawBytesPerSecond);
-            if (_speedSampleAtMs == 0)
-            {
-                _smoothedDownloadSpeed = raw;
-                _speedSampleAtMs = now;
-                return raw;
-            }
-
-            if (now - _speedSampleAtMs >= 400)
-            {
-                if (raw <= 0)
-                {
-                    _smoothedDownloadSpeed *= 0.45;
-                }
-                else
-                {
-                    _smoothedDownloadSpeed = _smoothedDownloadSpeed <= 0
-                        ? raw
-                        : _smoothedDownloadSpeed * 0.65 + raw * 0.35;
-                }
-
-                _speedSampleAtMs = now;
-            }
-
-            return (long)Math.Round(Math.Max(0, _smoothedDownloadSpeed));
-        }
-    }
-
-    private void ResetSpeedSmoothing()
-    {
-        lock (_speedSmoothLock)
-        {
-            _smoothedDownloadSpeed = 0;
-            _speedSampleAtMs = 0;
-        }
+        var value = Volatile.Read(ref _directDownloadSpeedBytes);
+        if (value <= 0) return 0;
+        var ageMs = Environment.TickCount64 - Volatile.Read(ref _directDownloadSpeedAtMs);
+        return ageMs is >= 0 and <= 1500 ? value : 0;
     }
 
     private void NotifyDownloadStateChanged()
@@ -1684,15 +1648,16 @@ public sealed class TorrentStreamService : IAsyncDisposable
                         _directDownloadPercent = pct;
                 }
                 var elapsedMs = sw.ElapsedMilliseconds;
-                if (elapsedMs - Volatile.Read(ref lastSampleMs) >= 500)
+                if (elapsedMs - Volatile.Read(ref lastSampleMs) >= 300)
                 {
                     lock (speedLock)
                     {
                         var dt = elapsedMs - lastSampleMs;
-                        if (dt >= 500)
+                        if (dt >= 300)
                         {
                             var delta = current - lastSampleBytes;
                             _directDownloadSpeedBytes = (long)(delta * 1000.0 / dt);
+                            _directDownloadSpeedAtMs = Environment.TickCount64;
                             lastSampleBytes = current;
                             lastSampleMs = elapsedMs;
                         }
@@ -1918,7 +1883,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
         _directStreamReferer = null;
         _directDownloadPercent = 0;
         _directDownloadSpeedBytes = 0;
-        ResetSpeedSmoothing();
+        _directDownloadSpeedAtMs = 0;
         _maxActiveFileProgress = 0;
         Interlocked.Exchange(ref _directDownloadStarted, 0);
         Interlocked.Exchange(ref _torrentFinalizedToDownloads, 0);
@@ -1965,7 +1930,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 Progress = 100,
                 ActiveFileProgress = progress.Percent,
                 IsSavingAsDownload = _keepAsDownload,
-                DownloadSpeedBytes = SmoothDownloadSpeed(progress.SpeedBytesPerSecond),
+                DownloadSpeedBytes = progress.SpeedBytesPerSecond,
                 DownloadPhase = _keepAsDownload ? hls.Phase : null,
                 StreamUrl = hls.RelativePlaybackPath,
                 IsHls = true,
@@ -1991,7 +1956,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     Progress = 100,
                     ActiveFileProgress = _keepAsDownload ? Math.Round(_directDownloadPercent, 1) : 0,
                     IsSavingAsDownload = _keepAsDownload,
-                    DownloadSpeedBytes = _keepAsDownload ? SmoothDownloadSpeed(_directDownloadSpeedBytes) : 0,
+                    DownloadSpeedBytes = _keepAsDownload ? CurrentDirectDownloadSpeed() : 0,
                     DownloadPhase = _keepAsDownload ? "downloading" : null,
                     StreamUrl = $"/api/proxy-stream/{_sessionId}",
                     ErrorMessage = _errorMessage
@@ -2099,7 +2064,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
             Progress = Math.Round(manager.Progress, 2),
             ActiveFileProgress = rawActivePct,
             IsSavingAsDownload = _keepAsDownload,
-            DownloadSpeedBytes = SmoothDownloadSpeed(manager.Monitor.DownloadRate),
+            DownloadSpeedBytes = (long)Math.Max(0, manager.Monitor.DownloadRate),
             DownloadPhase = _keepAsDownload ? "downloading" : null,
             UploadSpeedBytes = manager.Monitor.UploadRate,
             Seeds = manager.Peers.Seeds,

@@ -58,9 +58,6 @@
     activeMetaEpisodeFilter: "ALL",
     activeLibraryTab: "all",
     downloadsRenderSig: "",
-    displayedDlPct: null,
-    displayedDlSpeed: null,
-    lastDlActiveId: null,
     // Tras terminar una descarga el listado de archivos puede tardar un tick en
     // aparecer; mantenemos el aviso y reintentamos para no perder la información.
     finishedDlTitle: null,
@@ -744,29 +741,9 @@
     return `${Math.round(bps)} B/s`;
   }
 
-  // La UI suaviza el porcentaje y la velocidad: el backend entrega valores
-  // reales por muestras y sin esta interpolación la barra daba saltos.
-  function easeDownloadProgress(target) {
-    const t = Math.max(0, Math.min(100, Number(target) || 0));
-    if (state.displayedDlPct === null || !Number.isFinite(state.displayedDlPct)) {
-      state.displayedDlPct = t;
-      return t;
-    }
-    const diff = t - state.displayedDlPct;
-    state.displayedDlPct = Math.abs(diff) < 0.05 ? t : state.displayedDlPct + diff * 0.35;
-    return state.displayedDlPct;
-  }
-
-  function easeDownloadSpeed(target) {
-    const t = Math.max(0, Number(target) || 0);
-    if (state.displayedDlSpeed === null || !Number.isFinite(state.displayedDlSpeed)) {
-      state.displayedDlSpeed = t;
-      return t;
-    }
-    const diff = t - state.displayedDlSpeed;
-    state.displayedDlSpeed = Math.abs(diff) < 512 ? t : state.displayedDlSpeed + diff * 0.35;
-    return state.displayedDlSpeed;
-  }
+  // El backend entrega porcentaje y velocidad reales en cada muestra; no se
+  // inventan valores intermedios. La fluidez la da el poll rápido (~300 ms) y
+  // la transición CSS de la barra.
 
   function extractSeriesAndEpFromDownloadTitle(rawTitle) {
     const clean = (rawTitle || "").replace(/^\[[^\]]+\]\s*/, "").trim();
@@ -871,8 +848,8 @@
     ].join("::");
 
     const pct = Math.max(0, Math.min(100, Number(activeItem?.progress ?? 0)));
-    const displayPct = easeDownloadProgress(isRemuxing ? 100 : pct);
-    const displaySpeed = easeDownloadSpeed(isTransitioning ? 0 : (activeItem?.downloadSpeedBytes || 0));
+    const displayPct = isRemuxing ? 100 : pct;
+    const displaySpeed = isTransitioning ? 0 : Math.max(0, Number(activeItem?.downloadSpeedBytes) || 0);
     const rounded = Math.round(displayPct);
     const metaParts = [];
     if (isRemuxing) {
@@ -913,7 +890,7 @@
       if ((isActivelyDownloading || queuedWaiting.length > 0 || waitingForFinished) && state.activeNav === "downloads") {
         state.downloadsPollTimer = setTimeout(() => {
           if (state.activeNav === "downloads") renderDownloadsView(true);
-        }, 800);
+        }, 300);
       }
       return;
     }
@@ -954,7 +931,7 @@
         barTrack.style.cssText = "margin-top:8px;height:6px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;";
         const barFill = document.createElement("div");
         barFill.id = "activeDlBarFill";
-        barFill.style.cssText = `height:100%;width:${isRemuxing ? 100 : displayPct.toFixed(1)}%;background:linear-gradient(90deg,#f47521,#ff9f43);border-radius:999px;transition:width 0.35s ease;`;
+        barFill.style.cssText = `height:100%;width:${isRemuxing ? 100 : displayPct.toFixed(1)}%;background:linear-gradient(90deg,#f47521,#ff9f43);border-radius:999px;transition:width 0.3s linear;`;
         if (isRemuxing) barFill.classList.add("dl-bar-remux");
         barTrack.appendChild(barFill);
 
@@ -1231,7 +1208,7 @@
         if (state.activeNav === "downloads") {
           renderDownloadsView(true);
         }
-      }, 900);
+      }, 300);
     }
   }
 
@@ -2317,7 +2294,6 @@
   function applyQueueSnapshot(snap) {
     if (!snap) return;
     const previousActive = state.activeDownload ? { ...state.activeDownload } : null;
-    const previousId = previousActive?.id || null;
     state.activeDownload = snap.active
       ? {
           id: snap.active.id,
@@ -2333,11 +2309,6 @@
          previousActive.state === "remuxing" ||
          previousActive.state === "finalizing")) {
       markDownloadJustFinished(previousActive.title);
-    }
-
-    if ((state.activeDownload?.id || null) !== previousId) {
-      state.displayedDlPct = snap.active ? Number(snap.active.progress ?? 0) : null;
-      state.displayedDlSpeed = snap.active ? Number(snap.active.downloadSpeedBytes ?? 0) : null;
     }
 
     state.seasonQueue = Array.isArray(snap.queued) ? snap.queued : [];
@@ -2370,7 +2341,7 @@
         if (snap && (snap.active ||
           (Array.isArray(snap.queued) && snap.queued.length > 0) ||
           isWaitingForFinishedDownload())) {
-          state.globalDlPollTimer = setTimeout(tick, 750);
+          state.globalDlPollTimer = setTimeout(tick, 300);
           return;
         }
       } catch {
@@ -2379,7 +2350,7 @@
       await refreshDownloads();
       syncQuickDownloadButtonsInDom();
     };
-    state.globalDlPollTimer = setTimeout(tick, 750);
+    state.globalDlPollTimer = setTimeout(tick, 300);
   }
 
   function createQuickDownloadButton(lead) {

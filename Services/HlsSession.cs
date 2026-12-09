@@ -58,9 +58,11 @@ public sealed class HlsSession : IAsyncDisposable
     private readonly object _errorLock = new();
     private readonly object _speedLock = new();
     private long _networkBytes;
-    private long _speedLastBytes;
-    private long _speedLastMs;
-    private long _speedEma;
+    // Muestras reales de bytes de red con marca de tiempo para promediar el
+    // último segundo. Nada de suavizados que inventen una velocidad.
+    private readonly List<(long Ms, long Bytes)> _speedSamples = [];
+    private long _speedLastSampleMs;
+    private const int SpeedWindowMs = 1000;
     private volatile string _phase = "downloading";
     private HlsMasterInfo? _master;
     private HlsVariant? _chosenVariant;
@@ -176,24 +178,24 @@ public sealed class HlsSession : IAsyncDisposable
         lock (_speedLock)
         {
             var nowMs = _clock.ElapsedMilliseconds;
-            var dtMs = nowMs - _speedLastMs;
-            if (dtMs >= 500)
+            if (_speedSamples.Count == 0 || nowMs - _speedLastSampleMs >= 120)
             {
-                var delta = networkBytes - _speedLastBytes;
-                if (delta < 0)
-                {
-                    delta = 0;
-                }
-
-                var instant = (long)(delta * 1000.0 / dtMs);
-                // Suavizado exponencial: los segmentos terminan en ráfagas y el
-                // valor instantáneo saltaría demasiado en la UI.
-                _speedEma = _speedEma <= 0 ? instant : (long)(_speedEma * 0.55 + instant * 0.45);
-                _speedLastBytes = networkBytes;
-                _speedLastMs = nowMs;
+                _speedSamples.Add((nowMs, networkBytes));
+                _speedLastSampleMs = nowMs;
             }
 
-            speed = _speedEma;
+            // Conservamos una muestra justo antes del borde de la ventana para
+            // promediar los bytes realmente transferidos en el último segundo.
+            while (_speedSamples.Count > 2 && _speedSamples[1].Ms <= nowMs - SpeedWindowMs)
+            {
+                _speedSamples.RemoveAt(0);
+            }
+
+            var oldest = _speedSamples[0];
+            var dtMs = nowMs - oldest.Ms;
+            speed = dtMs >= 250
+                ? (long)Math.Round(Math.Max(0, networkBytes - oldest.Bytes) * 1000.0 / dtMs)
+                : 0;
         }
 
         var isComplete = total > 0 && done >= total;
