@@ -60,7 +60,11 @@
     downloadsRenderSig: "",
     displayedDlPct: null,
     displayedDlSpeed: null,
-    lastDlActiveId: null
+    lastDlActiveId: null,
+    // Tras terminar una descarga el listado de archivos puede tardar un tick en
+    // aparecer; mantenemos el aviso y reintentamos para no perder la información.
+    finishedDlTitle: null,
+    finishedDlUntil: 0
   };
 
   const el = {
@@ -676,6 +680,31 @@
     }
   }
 
+  function normalizeDownloadTitle(s) {
+    return (s || "").toLowerCase().replace(/\b(ep|episodio)\b/g, "").replace(/[^a-z0-9]+/g, "");
+  }
+
+  function downloadsContainTitle(title) {
+    const target = normalizeDownloadTitle(title);
+    if (!target) return false;
+    return (state.downloads || []).some((d) => {
+      const current = normalizeDownloadTitle(d.title);
+      return Boolean(current) && (current === target || current.includes(target) || target.includes(current));
+    });
+  }
+
+  function markDownloadJustFinished(title) {
+    if (!title) return;
+    state.finishedDlTitle = title;
+    state.finishedDlUntil = Date.now() + 15000;
+  }
+
+  function isWaitingForFinishedDownload() {
+    return Boolean(state.finishedDlTitle) &&
+      state.finishedDlUntil > Date.now() &&
+      !downloadsContainTitle(state.finishedDlTitle);
+  }
+
   function findDownloadedMatch(title) {
     if (!title || !Array.isArray(state.downloads) || state.downloads.length === 0) return null;
     const norm = (s) => (s || "").toLowerCase().replace(/\b(ep|episodio)\b/g, "").replace(/[^a-z0-9]+/g, "");
@@ -819,14 +848,16 @@
     const queuedWaiting = Array.isArray(queueSnap?.queued) ? queueSnap.queued : [];
 
     // El listado de archivos solo cambia al empezar/terminar una descarga; no
-    // hace falta recorrer la carpeta en cada tick de progreso.
-    if (!isPollTick || activeItemId !== state.lastDlActiveId) {
+    // hace falta recorrer la carpeta en cada tick de progreso. Mientras se espera
+    // el archivo recién terminado, sí refrescamos para no perder su información.
+    if (!isPollTick || activeItemId !== state.lastDlActiveId || isWaitingForFinishedDownload()) {
       await refreshDownloads();
       state.lastDlActiveId = activeItemId;
     }
 
     const allFiles = state.downloads || [];
     const completedDownloads = allFiles.filter((d) => !d.isDownloading);
+    const waitingForFinished = isWaitingForFinishedDownload();
 
     const isRemuxing = activeItem?.state === "remuxing";
     const isFinalizing = activeItem?.state === "finalizing";
@@ -835,7 +866,8 @@
     const sig = [
       isActivelyDownloading ? `1:${activeItem.id}:${activeItem.state || "downloading"}:${activeItem.title || ""}` : "0",
       queuedWaiting.map((q) => `${q.id}:${q.title}`).join("|"),
-      completedDownloads.map((d) => d.fileName).join("|")
+      completedDownloads.map((d) => d.fileName).join("|"),
+      waitingForFinished ? `wait:${state.finishedDlTitle || ""}` : "0"
     ].join("::");
 
     const pct = Math.max(0, Math.min(100, Number(activeItem?.progress ?? 0)));
@@ -878,7 +910,7 @@
               : `Descargando: ${rounded}%`;
         }
       }
-      if ((isActivelyDownloading || queuedWaiting.length > 0) && state.activeNav === "downloads") {
+      if ((isActivelyDownloading || queuedWaiting.length > 0 || waitingForFinished) && state.activeNav === "downloads") {
         state.downloadsPollTimer = setTimeout(() => {
           if (state.activeNav === "downloads") renderDownloadsView(true);
         }, 800);
@@ -957,6 +989,8 @@
               body: JSON.stringify({ id: activeItem.id, title: activeItem.title })
             });
             if (res?.queue) applyQueueSnapshot(res.queue);
+            state.finishedDlTitle = null;
+            state.finishedDlUntil = 0;
             await renderDownloadsView();
           } catch (err) {
             cancelDlBtn.disabled = false;
@@ -1020,13 +1054,33 @@
           qRow.append(qThumb, qInfo, removeQBtn);
           activeList.appendChild(qRow);
         });
+      } else if (waitingForFinished) {
+        // Mientras el archivo recién terminado aparece en disco, mostramos la
+        // confirmación con su título para que la descarga no se "pierda" en la UI.
+        activeSec.classList.remove("hidden");
+        const doneRow = document.createElement("div");
+        doneRow.style.cssText = "display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:14px;background:rgba(34,197,94,0.10);border:1px solid rgba(34,197,94,0.35);";
+        const doneIcon = document.createElement("div");
+        doneIcon.style.cssText = "width:34px;height:34px;flex-shrink:0;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(34,197,94,0.18);color:#4ade80;";
+        doneIcon.innerHTML = hi("check");
+        const doneInfo = document.createElement("div");
+        doneInfo.style.cssText = "flex:1;min-width:0;";
+        const doneTitle = document.createElement("div");
+        doneTitle.style.cssText = "font-size:13.5px;font-weight:700;color:#dcfce7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+        doneTitle.textContent = state.finishedDlTitle || "Capítulo descargado";
+        const doneSub = document.createElement("div");
+        doneSub.style.cssText = "font-size:11.5px;color:#86efac;margin-top:2px;";
+        doneSub.textContent = "Descarga completada · guardando en la biblioteca…";
+        doneInfo.append(doneTitle, doneSub);
+        doneRow.append(doneIcon, doneInfo);
+        activeList.appendChild(doneRow);
       } else if (!isActivelyDownloading) {
         activeSec.classList.add("hidden");
       }
     }
 
     if (completedHeading) {
-      completedHeading.classList.toggle("hidden", !(isActivelyDownloading && completedDownloads.length > 0));
+      completedHeading.classList.toggle("hidden", !((isActivelyDownloading || waitingForFinished) && completedDownloads.length > 0));
     }
 
     if (el.downloadsCountBadge) {
@@ -1172,7 +1226,7 @@
       el.downloadsGrid.appendChild(card);
     }
 
-    if ((isActivelyDownloading || queuedWaiting.length > 0) && state.activeNav === "downloads") {
+    if ((isActivelyDownloading || queuedWaiting.length > 0 || waitingForFinished) && state.activeNav === "downloads") {
       state.downloadsPollTimer = setTimeout(() => {
         if (state.activeNav === "downloads") {
           renderDownloadsView(true);
@@ -2262,7 +2316,8 @@
 
   function applyQueueSnapshot(snap) {
     if (!snap) return;
-    const previousId = state.activeDownload?.id || null;
+    const previousActive = state.activeDownload ? { ...state.activeDownload } : null;
+    const previousId = previousActive?.id || null;
     state.activeDownload = snap.active
       ? {
           id: snap.active.id,
@@ -2272,6 +2327,13 @@
           downloadSpeedBytes: Number(snap.active.downloadSpeedBytes ?? 0)
         }
       : null;
+
+    if (previousActive && !state.activeDownload &&
+        (Number(previousActive.progress) >= 99.5 ||
+         previousActive.state === "remuxing" ||
+         previousActive.state === "finalizing")) {
+      markDownloadJustFinished(previousActive.title);
+    }
 
     if ((state.activeDownload?.id || null) !== previousId) {
       state.displayedDlPct = snap.active ? Number(snap.active.progress ?? 0) : null;
@@ -2298,7 +2360,16 @@
           syncQuickDownloadButtonsInDom();
           if (state.activeNav === "downloads") renderDownloadsView();
         }
-        if (snap && (snap.active || (Array.isArray(snap.queued) && snap.queued.length > 0))) {
+
+        // El archivo final puede tardar un instante en aparecer en disco; seguimos
+        // refrescando para que la descarga terminada no desaparezca de la lista.
+        if (isWaitingForFinishedDownload()) {
+          await refreshDownloads();
+        }
+
+        if (snap && (snap.active ||
+          (Array.isArray(snap.queued) && snap.queued.length > 0) ||
+          isWaitingForFinishedDownload())) {
           state.globalDlPollTimer = setTimeout(tick, 750);
           return;
         }
