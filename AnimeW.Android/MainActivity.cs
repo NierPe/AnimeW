@@ -2295,6 +2295,12 @@ public class MainActivity : Activity
         return base.OnKeyDown(keyCode, e);
     }
 
+    [Obsolete("Deprecated in Android 13; mantenido para Android <= 12")]
+    public override void OnBackPressed()
+    {
+        HandleBackNavigation();
+    }
+
     private sealed class BackInvokedCallback(MainActivity activity) : Java.Lang.Object, global::Android.Window.IOnBackInvokedCallback
     {
         public void OnBackInvoked() => activity.RunOnUiThread(() => activity.HandleBackNavigation());
@@ -2307,6 +2313,11 @@ public class MainActivity : Activity
         if (_remoteController?.IsOverlayVisible == true)
         {
             _remoteController.Hide();
+            if (_webView is not null)
+            {
+                _webView.Visibility = ViewStates.Visible;
+                _webView.RequestFocus();
+            }
             return true;
         }
 
@@ -2629,10 +2640,13 @@ public class MainActivity : Activity
         [Java.Interop.Export("openPcRemote")]
         public void OpenPcRemote()
         {
-            // El objeto puente vive en el WebView y no está atado al origen:
-            // solo se atiende si la página cargada sigue siendo la UI local.
-            if (!IsAppLocalUrl(activity._webView?.Url)) return;
-            activity.RunOnUiThread(() => activity._remoteController?.Show());
+            // El objeto puente vive en el WebView y se invoca desde el hilo JavaBridge;
+            // leer _webView.Url dentro del hilo UI evita IllegalStateException.
+            activity.RunOnUiThread(() =>
+            {
+                if (!IsAppLocalUrl(activity._webView?.Url)) return;
+                activity._remoteController?.Show();
+            });
         }
     }
 

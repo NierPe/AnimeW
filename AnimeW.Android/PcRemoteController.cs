@@ -230,18 +230,14 @@ public sealed class PcRemoteController : IDisposable
         badgeLp.SetMargins(0, 0, Dp(10), 0);
         header.AddView(_headerStatusBadge, badgeLp);
 
-        var closeBtn = new Button(_activity)
-        {
-            Text = string.Empty,
-            TextSize = 15
-        };
-        closeBtn.SetAllCaps(false);
-        closeBtn.SetTextColor(Color.White);
-        closeBtn.Background = MakeRoundedBg("#1E2029", 10f, "#2E3240", 1f);
+        var closeBtn = new ImageButton(_activity);
+        closeBtn.SetScaleType(ImageView.ScaleType.CenterInside);
+        closeBtn.Background = MakeRoundedBg("#1AF47521", 18f, "#59F47521", 1f);
         closeBtn.SetPadding(0, 0, 0, 0);
-        SetOnlyHiIcon(closeBtn, Resource.Drawable.hi_close, 17, "#FFFFFF");
+        closeBtn.SetImageDrawable(CreateHiIcon(Resource.Drawable.hi_close, 16, Color.ParseColor("#F47521")));
+        closeBtn.ContentDescription = "Cerrar";
         closeBtn.Click += (_, _) => Hide();
-        header.AddView(closeBtn, new LinearLayout.LayoutParams(Dp(38), Dp(38)));
+        header.AddView(closeBtn, new LinearLayout.LayoutParams(Dp(36), Dp(36)));
 
         mainCol.AddView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
 

@@ -799,7 +799,7 @@ public sealed partial class LocalApiServer
                     sizeDisplay = FeedDiscoveryService.FormatBytes(f.Length),
                     modifiedAt = f.LastWriteTimeUtc,
                     updatedAt = f.LastWriteTimeUtc,
-                    isDownloading = string.Equals(Streamer.ActiveFileFullPath, f.FullName, StringComparison.OrdinalIgnoreCase)
+                    isDownloading = Streamer.IsSavingAsDownload && string.Equals(Streamer.ActiveFileFullPath, f.FullName, StringComparison.OrdinalIgnoreCase)
                 })
                 .ToList();
             await WriteJsonAsync(outStream, files, ct: ct);

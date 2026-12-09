@@ -1753,6 +1753,28 @@ body:has(#loadingState:not(.hidden)) .topbar {
   transform: scale(1.08);
 }
 
+.modal-close-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(244, 117, 33, 0.35);
+  background: rgba(244, 117, 33, 0.1);
+  color: #f47521;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.18s, background 0.18s, border-color 0.18s;
+}
+
+.modal-close-btn:hover {
+  background: rgba(244, 117, 33, 0.22);
+  border-color: #f47521;
+  transform: scale(1.06);
+}
+
 .meta-drawer-content {
   position: relative;
   z-index: 2;
@@ -2645,13 +2667,18 @@ html, body {
   }
 
   .meta-close-btn {
-    position: sticky;
-    top: 10px;
-    float: right;
-    margin: 10px 12px 0 0;
+    position: absolute;
+    top: 12px;
+    right: 14px;
+    float: none;
+    margin: 0;
     z-index: 30;
-    padding: 7px 13px;
-    font-size: 12.5px;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
   }
 
@@ -4282,13 +4309,16 @@ body.big-picture-mode .poster-wall-grid {
   }
 
   .mobile-sheet-close {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
+    padding: 0;
     border-radius: 50%;
-    border: none;
-    background: rgba(255, 255, 255, 0.08);
-    color: #ffffff;
-    font-size: 14px;
+    border: 1px solid rgba(244, 117, 33, 0.35);
+    background: rgba(244, 117, 33, 0.1);
+    color: #f47521;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
   }
