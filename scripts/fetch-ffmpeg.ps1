@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Destination = "tools"
 )
 
@@ -9,7 +9,24 @@ $zipPath = Join-Path $tempRoot "ffmpeg-release-essentials.zip"
 $extractDir = Join-Path $tempRoot "ffmpeg-release-essentials"
 
 Write-Host "Descargando ffmpeg estático..."
-Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath
+$urls = @(
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+)
+$downloaded = $false
+foreach ($u in $urls) {
+    try {
+        Write-Host "Intentando $u ..."
+        Invoke-WebRequest -Uri $u -OutFile $zipPath -UseBasicParsing
+        $downloaded = $true
+        break
+    } catch {
+        Write-Warning "Falló ${u}: $($_.Exception.Message)"
+    }
+}
+if (-not $downloaded) {
+    throw "No se pudo descargar ffmpeg desde ningún espejo."
+}
 
 if (Test-Path $extractDir) {
     Remove-Item $extractDir -Recurse -Force
