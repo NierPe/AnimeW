@@ -54,9 +54,10 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   tope 64 MB, 8 MB por defecto). No compilable en esta máquina por falta del
   workload `android`; lo valida el CI.
 
-- [ ] **A8. Diccionarios de lockout del PIN sin poda**
+- [x] **A8. Diccionarios de lockout del PIN sin poda**
   `Server/RemoteControlHub.cs`
-  Purgar entradas expiradas para que el diccionario no crezca sin límite.
+  `ValidatePin` purga entradas caducadas cuando los diccionarios pasan de 256
+  entradas.
 
 - [ ] **A9. Cache de artwork/programación no atómica**
   `Services/AnimeArtworkService.cs`

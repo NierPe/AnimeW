@@ -105,6 +105,32 @@ public sealed class RemoteControlHub : IAsyncDisposable
     private bool IsIpLockedOut(string ip) =>
         _pinLockouts.TryGetValue(ip, out var until) && until > DateTimeOffset.UtcNow;
 
+    // Sin poda, un escaneo de la LAN podía dejar una entrada por IP en memoria.
+    private void PruneExpiredEntriesIfNeeded()
+    {
+        if (_pinFailures.Count < 256 && _pinLockouts.Count < 256)
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var entry in _pinFailures)
+        {
+            if (now - entry.Value.First > PinFailureWindow)
+            {
+                _pinFailures.TryRemove(entry.Key, out _);
+            }
+        }
+
+        foreach (var entry in _pinLockouts)
+        {
+            if (entry.Value <= now)
+            {
+                _pinLockouts.TryRemove(entry.Key, out _);
+            }
+        }
+    }
+
     private void RegisterPinFailure(string ip)
     {
         var now = DateTimeOffset.UtcNow;
@@ -126,6 +152,8 @@ public sealed class RemoteControlHub : IAsyncDisposable
     /// </summary>
     public bool ValidatePin(string? candidates, string? remoteIp)
     {
+        PruneExpiredEntriesIfNeeded();
+
         var ip = NormalizeRemoteIp(remoteIp);
         if (IsIpLockedOut(ip))
         {
