@@ -149,8 +149,13 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
   - `AnimeW.vX.Y.apk` → actualización Android (el nombre debe contener la versión).
 - Los nombres son contrato con `AutoUpdateService`: no renombrar sin ajustar el updater.
 - El instalador usa `installer.iss` con rutas relativas y recibe `/DMyAppVersion=<tag>` desde el workflow.
+- Firma Android:
+  - El keystore **no se commitea** (`AnimeW.Android/animew-release.keystore` está en `.gitignore`).
+  - En GitHub vive en secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEYSTORE_PASSWORD`. El workflow lo reconstruye antes de `Publish Android`.
+  - En local, copiar `AnimeW.Android/signing.local.props.example` a `signing.local.props` (ignorado por git) con las claves reales.
+  - Sin keystore el build sale sin firmar, así que los PRs de fork no necesitan secrets.
 - Antes de crear un tag nuevo: subir `main`, verificar que CI pasó y crear el tag (`git tag vX.Y && git push origin vX.Y`). Un tag ya existente no vuelve a disparar el workflow.
-- La versión base unificada es `2.6.0`; el próximo tag debe ser mayor (ej. `v2.7`). `v1.8` ya existe y no debe reutilizarse.
+- La versión base unificada es `2.7.0`; el próximo tag debe ser mayor (ej. `v2.8`). `v1.8` ya existe y no debe reutilizarse.
 - Por pedido explícito del usuario, **no subir artifacts a GitHub Actions**: todo va directo al Release para no consumir el storage gratuito.
 
 ---
@@ -279,11 +284,9 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 3. **Sin manejador global de excepciones** en `App.xaml.cs` para Windows (Android sí tiene).
 4. **Instalador**:
    - `installer.iss` ya usa rutas relativas y recibe la versión por `/DMyAppVersion=...`.
-   - Credenciales del keystore Android hardcodeadas en `AnimeW.Android/AnimeW.Android.csproj` (mover a variables de entorno/CI).
-5. **Descarga multi-hilo con Range** asume que el servidor soporta `Range`; si no, cae a descarga simple (verificar).
-6. **HLS en vivo** no se cachea; se sirve por proxy.
-7. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
-8. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
+5. **HLS en vivo** no se cachea; se sirve por proxy.
+6. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
+7. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
 
 ---
 

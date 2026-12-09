@@ -1,4 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- Firma local opcional: signing.local.props (ignorado por git). En CI el
+       keystore se escribe desde ANDROID_KEYSTORE_BASE64 y las claves llegan por
+       variables de entorno; si no hay keystore, el build sale sin firmar. -->
+  <Import Project="signing.local.props" Condition="Exists('$(MSBuildProjectDirectory)\signing.local.props')" />
+
+  <PropertyGroup>
+    <_AnimeWKeyStorePath Condition="'$(ANDROID_KEYSTORE_PATH)' != ''">$(ANDROID_KEYSTORE_PATH)</_AnimeWKeyStorePath>
+    <_AnimeWKeyStorePath Condition="'$(_AnimeWKeyStorePath)' == ''">$(MSBuildProjectDirectory)\animew-release.keystore</_AnimeWKeyStorePath>
+  </PropertyGroup>
+
   <PropertyGroup>
     <TargetFramework>net10.0-android</TargetFramework>
     <SupportedOSPlatformVersion>29.0</SupportedOSPlatformVersion>
@@ -18,11 +28,16 @@
     <AndroidLinkMode>None</AndroidLinkMode>
     <RunAOTCompilation>false</RunAOTCompilation>
     <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
+  </PropertyGroup>
+
+  <!-- Solo se firma si existe el keystore; sin él el APK sale sin firmar (CI de PRs). -->
+  <PropertyGroup Condition="Exists('$(_AnimeWKeyStorePath)')">
     <AndroidKeyStore>true</AndroidKeyStore>
-    <AndroidSigningKeyStore>animew-release.keystore</AndroidSigningKeyStore>
-    <AndroidSigningKeyAlias>animew</AndroidSigningKeyAlias>
-    <AndroidSigningKeyPass>REDACTED</AndroidSigningKeyPass>
-    <AndroidSigningStorePass>REDACTED</AndroidSigningStorePass>
+    <AndroidSigningKeyStore>$(_AnimeWKeyStorePath)</AndroidSigningKeyStore>
+    <AndroidSigningKeyAlias Condition="'$(ANDROID_KEY_ALIAS)' != ''">$(ANDROID_KEY_ALIAS)</AndroidSigningKeyAlias>
+    <AndroidSigningKeyAlias Condition="'$(AndroidSigningKeyAlias)' == ''">animew</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass Condition="'$(ANDROID_KEY_PASSWORD)' != ''">$(ANDROID_KEY_PASSWORD)</AndroidSigningKeyPass>
+    <AndroidSigningStorePass Condition="'$(ANDROID_KEYSTORE_PASSWORD)' != ''">$(ANDROID_KEYSTORE_PASSWORD)</AndroidSigningStorePass>
   </PropertyGroup>
 
   <ItemGroup>

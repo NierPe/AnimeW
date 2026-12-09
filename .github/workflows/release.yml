@@ -135,8 +135,26 @@ jobs:
         shell: pwsh
         run: dotnet workload install android
 
+      - name: Preparar firma Android
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if (-not $env:ANDROID_KEYSTORE_BASE64) {
+            throw 'Falta el secret ANDROID_KEYSTORE_BASE64.'
+          }
+          $bytes = [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64)
+          $path = Join-Path $PWD 'AnimeW.Android/animew-release.keystore'
+          [IO.File]::WriteAllBytes($path, $bytes)
+          Write-Host "Keystore preparado ($($bytes.Length) bytes)."
+
       - name: Publish Android
         shell: pwsh
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}\AnimeW.Android\animew-release.keystore
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           dotnet publish AnimeW.Android/AnimeW.Android.csproj `
             -c Release `
@@ -158,13 +176,7 @@ jobs:
             Select-Object -First 1
 
           if (-not $apk) {
-            $apk = Get-ChildItem $base -Recurse -Filter '*.apk' -ErrorAction SilentlyContinue |
-              Sort-Object LastWriteTime -Descending |
-              Select-Object -First 1
-          }
-
-          if (-not $apk) {
-            throw 'No se generó ningún APK.'
+            throw 'No se generó ningún APK firmado. Revisá el keystore y los secrets de firma.'
           }
 
           Copy-Item -Force $apk.FullName "AnimeW.v${{ steps.version.outputs.version }}.apk"

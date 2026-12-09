@@ -1,0 +1,12 @@
+<Project>
+  <!-- Copia este archivo como signing.local.props (ignorado por git) para firmar
+       el APK en local. En GitHub Actions la firma se arma desde los secrets
+       ANDROID_KEYSTORE_BASE64, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD y
+       ANDROID_KEYSTORE_PASSWORD. -->
+  <PropertyGroup>
+    <AndroidSigningKeyStore>$(MSBuildProjectDirectory)\animew-release.keystore</AndroidSigningKeyStore>
+    <AndroidSigningKeyAlias>animew</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass>CAMBIAR</AndroidSigningKeyPass>
+    <AndroidSigningStorePass>CAMBIAR</AndroidSigningStorePass>
+  </PropertyGroup>
+</Project>

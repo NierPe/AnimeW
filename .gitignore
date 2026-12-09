@@ -16,3 +16,5 @@ tools/*.dll
 *.exe
 *.pfx
 *.cer
+AnimeW.Android/animew-release.keystore
+AnimeW.Android/signing.local.props
