@@ -922,7 +922,96 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
     public StreamSessionStatus GetStatus() => BuildStatusSnapshot();
 
-    public bool OpenInExternalPlayer(string? customPlayerPath = null) => false;
+    /// <summary>
+    /// Abre el stream actual en un reproductor externo.
+    /// Usa <paramref name="customPlayerPath"/> si está configurado; si no, busca
+    /// VLC o mpv instalados y, como último recurso, delega en el manejador del sistema.
+    /// </summary>
+    public bool OpenInExternalPlayer(string? customPlayerPath = null)
+    {
+#if ANDROID
+        // En Android el player nativo siempre tiene prioridad; no hay reproductor externo configurable.
+        _ = customPlayerPath;
+        return false;
+#else
+        if (_localServerPort <= 0)
+        {
+            return false;
+        }
+
+        var status = BuildStatusSnapshot();
+        if (string.IsNullOrWhiteSpace(status.StreamUrl))
+        {
+            return false;
+        }
+
+        var url = $"http://127.0.0.1:{_localServerPort}{status.StreamUrl}";
+        var player = ResolveExternalPlayer(customPlayerPath);
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(player))
+            {
+                // Sin reproductor conocido: el sistema decide (browser o app asociada al .m3u8).
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url)
+                {
+                    UseShellExecute = true
+                });
+                return true;
+            }
+
+            var startInfo = new System.Diagnostics.ProcessStartInfo(player)
+            {
+                UseShellExecute = false
+            };
+            startInfo.ArgumentList.Add(url);
+
+            // Si el capítulo trae subtítulos, se pasan al reproductor como archivo externo.
+            var subtitle = status.SubtitleTracks?.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Url));
+            if (subtitle is not null)
+            {
+                startInfo.ArgumentList.Add($"--sub-file=http://127.0.0.1:{_localServerPort}{subtitle.Url}");
+            }
+
+            System.Diagnostics.Process.Start(startInfo);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+#endif
+    }
+
+#if !ANDROID
+    private static string? ResolveExternalPlayer(string? configured)
+    {
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured))
+        {
+            return configured;
+        }
+
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string?[] candidates =
+        [
+            Path.Combine(programFiles, "VideoLAN", "VLC", "vlc.exe"),
+            Path.Combine(programFilesX86, "VideoLAN", "VLC", "vlc.exe"),
+            Path.Combine(programFiles, "mpv", "mpv.exe"),
+            Path.Combine(programFilesX86, "mpv", "mpv.exe")
+        ];
+
+        foreach (var candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+#endif
 
     public void CancelActiveRead()
     {

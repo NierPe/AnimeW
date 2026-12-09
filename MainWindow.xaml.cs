@@ -2395,6 +2395,30 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnOpenExternalPlayerClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var cfg = await _server.Store.GetConfigAsync();
+            if (_server.Streamer.OpenInExternalPlayer(cfg.CustomPlayerPath))
+            {
+                PlayerSettingsPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            MessageBox.Show(
+                this,
+                "El capítulo todavía no está listo o no se encontró VLC/mpv instalado.",
+                "AnimeW",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "AnimeW", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void OnScreenshotClick(object sender, RoutedEventArgs e)
     {
         if (_mediaPlayer is null || !_isPlayerActive) return;

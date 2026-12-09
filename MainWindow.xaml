@@ -730,6 +730,16 @@
                                     <TextBlock x:Name="StatsToggleLabel" Text="OFF" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
                                 </Button>
                             </Grid>
+
+                            <Border Height="1" Background="#22FFFFFF" Margin="0,10,0,10" />
+
+                            <Button Content="Abrir en reproductor externo"
+                                    Style="{StaticResource DarkButtonStyle}"
+                                    Padding="10,6"
+                                    FontSize="11.5"
+                                    ClickMode="Press"
+                                    ToolTip="Abre el capítulo en VLC o mpv si están instalados"
+                                    Click="OnOpenExternalPlayerClick" />
                         </StackPanel>
                     </Border>
 

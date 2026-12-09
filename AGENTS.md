@@ -171,7 +171,8 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 4. El reproductor recibe una URL local `http://127.0.0.1:<port>/api/hls-local/{sessionId}/master.m3u8`.
 5. Los segmentos se sirven desde disco con `Range`; el buffer solo depende del ancho de banda.
 6. Al terminar, la caché queda en `CacheDirectory/hls/{sessionId}` y cuenta para la cuota global de caché.
-7. Si el usuario guarda el capítulo, se reutiliza la caché. Una descarga pura (`downloadOnly`) elimina la caché al finalizar.
+7. "Abrir en reproductor externo" usa el `customPlayerPath` configurado, o busca VLC/mpv en `Program Files`; si no hay ninguno, delega la URL local al manejador del sistema. Pasa el primer subtítulo como `--sub-file`.
+8. Si el usuario guarda el capítulo, se reutiliza la caché. Una descarga pura (`downloadOnly`) elimina la caché al finalizar.
 
 ### Reglas del motor
 - `master.m3u8` → variante auto-best por `BANDWIDTH`, desempate por resolución.
@@ -282,12 +283,11 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 ## 9. Deuda técnica conocida / pendientes
 
-1. **Reproductor externo**: `OpenInExternalPlayer` sigue sin implementar (el botón devuelve "stream no listo").
-2. **Instalador**:
+1. **Instalador**:
    - `installer.iss` ya usa rutas relativas y recibe la versión por `/DMyAppVersion=...`.
-3. **HLS en vivo** no se cachea; se sirve por proxy.
-4. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
-5. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
+2. **HLS en vivo** no se cachea; se sirve por proxy.
+3. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
+4. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
 
 ---
 
