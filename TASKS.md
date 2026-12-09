@@ -59,9 +59,9 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   `ValidatePin` purga entradas caducadas cuando los diccionarios pasan de 256
   entradas.
 
-- [ ] **A9. Cache de artwork/programación no atómica**
+- [x] **A9. Cache de artwork/programación no atómica**
   `Services/AnimeArtworkService.cs`
-  Escribir a `.tmp` + `File.Move(overwrite)` para no corromper el JSON.
+  Ambas cachés se escriben a `.tmp` y se publican con `File.Move(overwrite)`.
 
 - [~] **A10. Storyboard/probe ausente en Android**
   `AnimeW.Android/LocalApiServer.Android.cs:975` devuelve 404 explícito. No lo

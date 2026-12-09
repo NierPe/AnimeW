@@ -514,11 +514,17 @@ public sealed partial class AnimeArtworkService
         try
         {
             var valid = _cache.Values.Where(v => !string.IsNullOrWhiteSpace(v.CoverUrl)).ToList();
-            await using var fs = File.Create(_cacheFilePath);
-            await JsonSerializer.SerializeAsync(fs, valid, JsonOpts);
+            var tmp = _cacheFilePath + ".tmp";
+            await using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            {
+                await JsonSerializer.SerializeAsync(fs, valid, JsonOpts);
+                await fs.FlushAsync();
+            }
+            File.Move(tmp, _cacheFilePath, overwrite: true);
         }
         catch
         {
+            try { File.Delete(_cacheFilePath + ".tmp"); } catch { }
         }
         finally
         {
@@ -599,7 +605,9 @@ public sealed partial class AnimeArtworkService
             try
             {
                 var jsonOut = JsonSerializer.Serialize(list, JsonOpts);
-                await File.WriteAllTextAsync(_scheduleCacheFilePath, jsonOut, ct);
+                var tmp = _scheduleCacheFilePath + ".tmp";
+                await File.WriteAllTextAsync(tmp, jsonOut, ct);
+                File.Move(tmp, _scheduleCacheFilePath, overwrite: true);
             }
             catch
             {
