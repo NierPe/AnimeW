@@ -21,11 +21,12 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   mano (`DirectStreamUrl`) no se tocan: el endpoint ya es loopback.
   Hecho: `EnsureScrapedStreamUrlAllowedAsync` + validación en `StartSessionAsync`.
 
-- [ ] **A2. Carrera "sesión fantasma" al terminar descarga HLS**
+- [x] **A2. Carrera "sesión fantasma" al terminar descarga HLS**
   `Services/TorrentStreamService.cs` (`RunHlsDownloadAsync`)
   `DeleteCache()` se ejecuta antes de cerrar la sesión; un borrado de cientos de
-  MB deja `/api/session/status` en `Active=true`. Mover el borrado después del
-  cierre de sesión y verificar con `--hls-route-test` repetido.
+  MB deja `/api/session/status` en `Active=true`. Movido: la sesión se cierra
+  primero y la caché se borra en segundo plano. `--hls-route-test` 15/15 en dos
+  ejecuciones seguidas.
 
 - [ ] **A3. `NormalizeForMatch` mutila palabras con "ep"**
   `Services/TorrentStreamService.cs:1801`
@@ -128,3 +129,4 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
 | `3c297c8` | base | Rutas escapadas del actualizador. |
 | `f0de6eb` | base | Cache-bust de assets (v=257). |
 | pendiente | A1 | Guard SSRF para streams resueltos por scraper. |
+| pendiente | A2 | Cierre de sesión antes de borrar la caché HLS. |

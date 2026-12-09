@@ -1515,13 +1515,6 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 _isDownloadOnlySession = false;
                 _directStreamUrl = null;
             }
-
-            // Si era una descarga pura, la caché ya no hace falta. Si el usuario
-            // sigue reproduciendo, la caché es la fuente de los segmentos.
-            if (wasDownloadOnly)
-            {
-                hls.DeleteCache();
-            }
         }
         catch (OperationCanceledException)
         {
@@ -1564,6 +1557,16 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 {
                     _sessionLock.Release();
                 }
+            }
+
+            // La caché se borra después de cerrar la sesión: en discos lentos el
+            // borrado tarda segundos y no debe retrasar el estado a Idle.
+            if (wasDownloadOnly)
+            {
+                _ = Task.Run(() =>
+                {
+                    try { hls.DeleteCache(); } catch { }
+                });
             }
 
             NotifyDownloadStateChanged();
