@@ -1863,6 +1863,10 @@ public sealed class TorrentStreamService : IAsyncDisposable
     {
         var invalid = Path.GetInvalidFileNameChars();
         var cleaned = new string(name.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray()).Trim();
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            cleaned = $"AnimeW_{DateTime.Now:yyyyMMdd_HHmmss}";
+        }
         return cleaned.Length > 100 ? cleaned[..100] : cleaned;
     }
 

@@ -33,9 +33,10 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   Ahora quita `ep`/`episodio` solo como token completo; "Deep", "Step" o
   "Leopard" ya no se mutilan.
 
-- [ ] **A4. `SanitizeFileName` sin fallback de nombre vacío**
+- [x] **A4. `SanitizeFileName` sin fallback de nombre vacío**
   `Services/TorrentStreamService.cs:1807`
-  Igualar el comportamiento de `HlsSession` (`AnimeW_<timestamp>`).
+  Ahora genera `AnimeW_<timestamp>` cuando el título queda vacío, igual que
+  `HlsSession`.
 
 - [ ] **A5. AdBlock por subcadena**
   `Services/AdBlockService.cs`
