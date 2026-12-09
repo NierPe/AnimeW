@@ -262,6 +262,12 @@ public sealed partial class AutoUpdateService
 #endif
     }
 
+    /// <summary>
+    /// Literal de PowerShell entre comillas simples: inmune a $, comillas dobles
+    /// y demás metacaracteres en rutas de usuario.
+    /// </summary>
+    private static string PsLiteral(string value) => "'" + value.Replace("'", "''") + "'";
+
     private async Task DownloadAndApplyUpdateAsync(UpdateCandidate candidate, CancellationToken ct)
     {
         var updatesDir = Path.Combine(_store.DataDirectory, "updates");
@@ -341,10 +347,10 @@ public sealed partial class AutoUpdateService
                 $ErrorActionPreference = 'SilentlyContinue'
                 Wait-Process -Id {{pid}} -Timeout 15
                 Start-Sleep -Milliseconds 400
-                Start-Process -FilePath "{{downloadPath}}" -ArgumentList "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS" -Wait
-                if (Test-Path "{{exePath}}") { Start-Process -FilePath "{{exePath}}" -WorkingDirectory "{{appDir}}" }
-                Remove-Item -Path "{{stagingDir}}" -Recurse -Force
-                Remove-Item -Path "{{downloadPath}}" -Force
+                Start-Process -FilePath {{PsLiteral(downloadPath)}} -ArgumentList '/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS' -Wait
+                if (Test-Path {{PsLiteral(exePath)}}) { Start-Process -FilePath {{PsLiteral(exePath)}} -WorkingDirectory {{PsLiteral(appDir)}} }
+                Remove-Item -Path {{PsLiteral(stagingDir)}} -Recurse -Force
+                Remove-Item -Path {{PsLiteral(downloadPath)}} -Force
                 Remove-Item -Path $MyInvocation.MyCommand.Path -Force
                 """;
         }
@@ -363,10 +369,10 @@ public sealed partial class AutoUpdateService
                 $ErrorActionPreference = 'SilentlyContinue'
                 Wait-Process -Id {{pid}} -Timeout 15
                 Start-Sleep -Milliseconds 400
-                Copy-Item -Path "{{stagingDir}}\*" -Destination "{{appDir}}" -Recurse -Force
-                Start-Process -FilePath "{{exePath}}" -WorkingDirectory "{{appDir}}"
-                Remove-Item -Path "{{stagingDir}}" -Recurse -Force
-                Remove-Item -Path "{{downloadPath}}" -Force
+                Copy-Item -Path (Join-Path {{PsLiteral(stagingDir)}} '*') -Destination {{PsLiteral(appDir)}} -Recurse -Force
+                Start-Process -FilePath {{PsLiteral(exePath)}} -WorkingDirectory {{PsLiteral(appDir)}}
+                Remove-Item -Path {{PsLiteral(stagingDir)}} -Recurse -Force
+                Remove-Item -Path {{PsLiteral(downloadPath)}} -Force
                 Remove-Item -Path $MyInvocation.MyCommand.Path -Force
                 """;
         }
