@@ -115,12 +115,12 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
 
 ## D. Validación por tanda
 
-- [ ] Compilar Windows (`dotnet build AnimeW.csproj -c Debug`).
-- [ ] Compilar tests (`dotnet build AnimeW.Tests\AnimeW.Tests.csproj -c Debug`).
-- [ ] `--hls-test` → 9/9.
-- [ ] `--hls-route-test` → 15/15 (repetir dos veces por A2).
-- [ ] `--downloads-test` → 18/18.
-- [ ] `--subtitle-test` → 11/11.
+- [x] Compilar Windows (`dotnet build AnimeW.csproj -c Debug`).
+- [x] Compilar tests (`dotnet build AnimeW.Tests\AnimeW.Tests.csproj -c Debug`).
+- [x] `--hls-test` → 9/9.
+- [x] `--hls-route-test` → 15/15 (dos veces seguidas tras A2).
+- [x] `--downloads-test` → 18/18.
+- [x] `--subtitle-test` → 11/11.
 
 ---
 
@@ -134,5 +134,15 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
 | `1488a7c` | base | Instancia única. |
 | `3c297c8` | base | Rutas escapadas del actualizador. |
 | `f0de6eb` | base | Cache-bust de assets (v=257). |
-| pendiente | A1 | Guard SSRF para streams resueltos por scraper. |
-| pendiente | A2 | Cierre de sesión antes de borrar la caché HLS. |
+| `a82814c` | A1 | Guard SSRF para streams resueltos por scraper. |
+| `188c94e` | A2 | Cierre de sesión antes de borrar la caché HLS. |
+| `8a80078` | A3 | `ep`/`episodio` solo como token completo. |
+| `c25654d` | A4 | Fallback de nombre de archivo. |
+| `d24e1c2` | A5 | AdBlock por host exacto/subdominio. |
+| `10af890` | A6 | Telegram sin truncar por bloque corto. |
+| `5da9294` | A7 | Buffer de remux según `max-input-size`. |
+| `0ded960` | A8 | Poda del lockout de PIN. |
+| `b1b553b` | A9 | Caché de artwork/programación atómica. |
+| `f8a76cb` | B1 | Respaldo local restaurado en Ajustes. |
+| `eef527f` | B2 | Bloque muerto del QR LAN retirado. |
+| `-` | D | Validación completa (builds + 4 tests). |
