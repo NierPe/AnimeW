@@ -833,8 +833,11 @@ public class MainActivity : Activity
         settings.TextZoom = 100;
         settings.BuiltInZoomControls = false;
         settings.DisplayZoomControls = false;
-        settings.MixedContentMode = MixedContentHandling.AlwaysAllow;
-        settings.AllowFileAccess = true;
+        // La UI se sirve por http://127.0.0.1, así que no necesita contenido mixto
+        // ni acceso a file://; limitarlo reduce la superficie si algo navega fuera.
+        settings.MixedContentMode = MixedContentHandling.CompatibilityMode;
+        settings.AllowFileAccess = false;
+        settings.AllowContentAccess = false;
 
         wv.SetWebViewClient(new AnimeWebViewClient(this));
         wv.SetWebChromeClient(new WebChromeClient());
@@ -2626,9 +2629,17 @@ public class MainActivity : Activity
         [Java.Interop.Export("openPcRemote")]
         public void OpenPcRemote()
         {
+            // El objeto puente vive en el WebView y no está atado al origen:
+            // solo se atiende si la página cargada sigue siendo la UI local.
+            if (!IsAppLocalUrl(activity._webView?.Url)) return;
             activity.RunOnUiThread(() => activity._remoteController?.Show());
         }
     }
+
+    private static bool IsAppLocalUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url) &&
+        (url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+         url.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase));
 
     private sealed class AnimeWebViewClient(MainActivity activity) : WebViewClient
     {
@@ -2640,9 +2651,7 @@ public class MainActivity : Activity
         public override void OnPageFinished(WebView? view, string? url)
         {
             base.OnPageFinished(view, url);
-            if (!string.IsNullOrWhiteSpace(url) &&
-                (url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
-                 url.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase)))
+            if (IsAppLocalUrl(url))
             {
                 activity._appUiReady = true;
                 activity.DismissStartupSplash();
@@ -2765,6 +2774,16 @@ public sealed class ApkContentProvider : ContentProvider
         var path = ActiveApkPath;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             throw new Java.IO.FileNotFoundException("APK no disponible");
+
+        // La URI debe apuntar al APK activo; no se sirve cualquier ruta pedida.
+        var requested = uri.LastPathSegment ?? string.Empty;
+        var expected = Path.GetFileName(path);
+        if (!string.Equals(requested, expected, StringComparison.Ordinal) &&
+            !string.Equals(Uri.UnescapeDataString(requested), expected, StringComparison.Ordinal))
+        {
+            throw new Java.IO.FileNotFoundException("APK no disponible");
+        }
+
         return ParcelFileDescriptor.Open(new Java.IO.File(path), ParcelFileMode.ReadOnly);
     }
 

@@ -236,6 +236,7 @@ public sealed partial class LocalApiServer
         if (headers.TryGetValue("Transfer-Encoding", out var teStr) &&
             teStr.Contains("chunked", StringComparison.OrdinalIgnoreCase))
         {
+            const int maxChunkedBody = 10 * 1024 * 1024;
             using var ms = new MemoryStream();
             while (true)
             {
@@ -246,6 +247,11 @@ public sealed partial class LocalApiServer
                 if (!int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkLen) || chunkLen <= 0)
                 {
                     await ReadAsciiLineAsync(stream, ct).ConfigureAwait(false);
+                    break;
+                }
+                // Un chunked sin tope permitía agotar la memoria del proceso.
+                if (chunkLen > maxChunkedBody - ms.Length)
+                {
                     break;
                 }
                 var chunk = new byte[chunkLen];
