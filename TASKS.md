@@ -78,14 +78,15 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   `importBackupBtn` e `importBackupFileInput`. El JS y el backend ya existían en
   Windows y Android.
 
-- [ ] **B2. Cerrar código muerto de la UI**
+- [x] **B2. Cerrar código muerto de la UI**
   `wwwroot/app.js`
-  IDs que ya no existen en `index.html`: `homeBrandBtn`, `clearSearchBtn`,
-  `lightweightToggleBtn`, `refreshBtn`, `qualityChips`, `sortSelect`,
-  `lanQrImg`, `lanUrlInput`, `copyLanUrlBtn`, `activeDlSubText`,
-  `activeDlBarFill`, `activeDlRing`.
-  Decisión: eliminar el bloque de QR LAN y dejar el resto de bindings muertos
-  documentados (todos tienen guardas de null y no afectan la UI actual).
+  Eliminado el bloque de QR LAN (`refreshLanQrInfo`, listeners y los `el`
+  `lanQrImg`/`lanUrlInput`/`copyLanUrlBtn`). Los IDs `activeDlSubText`,
+  `activeDlBarFill` y `activeDlRing` sí existen: se crean dinámicamente en
+  `app.js`.
+  Quedan bindings muertos inocuos (con guarda de null) de controles retirados en
+  el rediseño: `homeBrandBtn`, `clearSearchBtn`, `lightweightToggleBtn`,
+  `refreshBtn`, `qualityChips` y `sortSelect`. No afectan a la UI actual.
 
 - [~] **B3. `installer.iss`**
   Pendiente de limpieza según AGENTS §9.1. Fuera del alcance de esta revisión.

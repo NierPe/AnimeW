@@ -164,9 +164,6 @@
     libraryStatusTabs: document.getElementById("libraryStatusTabs"),
     surpriseMeBtn: document.getElementById("surpriseMeBtn"),
     metaLibraryStatusGroup: document.getElementById("metaLibraryStatusGroup"),
-    lanQrImg: document.getElementById("lanQrImg"),
-    lanUrlInput: document.getElementById("lanUrlInput"),
-    copyLanUrlBtn: document.getElementById("copyLanUrlBtn"),
     themePrimaryInput: document.getElementById("themePrimaryInput"),
     themeAccentInput: document.getElementById("themeAccentInput"),
     themeBgInput: document.getElementById("themeBgInput"),
@@ -3892,32 +3889,6 @@
     });
   }
 
-  async function refreshLanQrInfo() {
-    if (!el.lanUrlInput || !el.lanQrImg) return;
-    try {
-      const info = await api("/api/lan/info");
-      const primaryUrl = (info.urls && info.urls[0]) || window.location.origin;
-      el.lanUrlInput.value = primaryUrl;
-      el.lanQrImg.src = `/api/lan/qr.svg?text=${encodeURIComponent(primaryUrl)}`;
-    } catch { }
-  }
-
-  if (el.openSettingsBtn) {
-    el.openSettingsBtn.addEventListener("click", refreshLanQrInfo);
-  }
-
-  if (el.copyLanUrlBtn && el.lanUrlInput) {
-    el.copyLanUrlBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(el.lanUrlInput.value);
-        el.copyLanUrlBtn.textContent = "¡Copiado!";
-        setTimeout(() => { el.copyLanUrlBtn.textContent = "Copiar"; }, 1600);
-      } catch {
-        el.lanUrlInput.select();
-      }
-    });
-  }
-
   window.addEventListener("focus", async () => {
     try {
       state.config = await api("/api/config");
@@ -5007,7 +4978,6 @@
       initMobileNavigation();
       state.config = await api("/api/config");
       await refreshDownloads();
-      refreshLanQrInfo();
       void setupRemoteControlUi();
       updateSearchVisualState(false);
       if (el.welcomeModal && !state.config.hasSeenWelcome) {
