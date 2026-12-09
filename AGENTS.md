@@ -258,6 +258,7 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 - Preferir `File.Move(..., overwrite: true)` y `.part` para archivos que se publican.
 - No bloquear hilos de UI; usar `RunOnUiThread`/`Dispatcher` para tocar vistas.
 - Evitar dependencias nuevas si la BCL o la plataforma ya lo resuelven.
+- Iconos: Hugeicons (MIT). En web, SVG inline con clase `hi-icon`; en Android, vector drawables `Resources/drawable/hi_*.xml` tintados desde C#. No usar emojis en la UI.
 - Mantener compatibilidad con el código compartido entre Windows y Android (`#if ANDROID` solo cuando sea necesario).
 - Los commits del repo están en español y describen el cambio funcional; se pushean a `origin/main`.
 

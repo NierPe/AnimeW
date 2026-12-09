@@ -209,11 +209,12 @@ public sealed class PcRemoteController : IDisposable
 
         var titleText = new TextView(_activity)
         {
-            Text = "📱 Mando PC",
+            Text = "Mando PC",
             TextSize = 20
         };
         titleText.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
         titleText.SetTextColor(Color.White);
+        SetLeadingHiIcon(titleText, Resource.Drawable.hi_phone, 20, "#FFFFFF");
         header.AddView(titleText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WrapContent, 1f));
 
         _headerStatusBadge = new TextView(_activity)
@@ -231,13 +232,14 @@ public sealed class PcRemoteController : IDisposable
 
         var closeBtn = new Button(_activity)
         {
-            Text = "✕",
+            Text = string.Empty,
             TextSize = 15
         };
         closeBtn.SetAllCaps(false);
         closeBtn.SetTextColor(Color.White);
         closeBtn.Background = MakeRoundedBg("#1E2029", 10f, "#2E3240", 1f);
         closeBtn.SetPadding(0, 0, 0, 0);
+        SetOnlyHiIcon(closeBtn, Resource.Drawable.hi_close, 17, "#FFFFFF");
         closeBtn.Click += (_, _) => Hide();
         header.AddView(closeBtn, new LinearLayout.LayoutParams(Dp(38), Dp(38)));
 
@@ -253,14 +255,18 @@ public sealed class PcRemoteController : IDisposable
             Orientation = Orientation.Horizontal,
             Visibility = ViewStates.Gone
         };
-        _tabRemoteBtn = new Button(_activity) { Text = "🎮 Mando", TextSize = 13 };
+        _tabRemoteBtn = new Button(_activity) { Text = "Mando", TextSize = 13, Gravity = GravityFlags.Start | GravityFlags.CenterVertical };
         _tabRemoteBtn.SetAllCaps(false);
         _tabRemoteBtn.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        _tabRemoteBtn.SetPadding(Dp(14), 0, Dp(10), 0);
+        SetLeadingHiIcon(_tabRemoteBtn, Resource.Drawable.hi_gamepad, 17, "#FFFFFF");
         _tabRemoteBtn.Click += (_, _) => { HapticTick(_tabRemoteBtn); SwitchTab(false); };
 
-        _tabSearchBtn = new Button(_activity) { Text = "🔍 Buscar Anime", TextSize = 13 };
+        _tabSearchBtn = new Button(_activity) { Text = "Buscar Anime", TextSize = 13, Gravity = GravityFlags.Start | GravityFlags.CenterVertical };
         _tabSearchBtn.SetAllCaps(false);
         _tabSearchBtn.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
+        _tabSearchBtn.SetPadding(Dp(14), 0, Dp(10), 0);
+        SetLeadingHiIcon(_tabSearchBtn, Resource.Drawable.hi_search, 17, "#FFFFFF");
         _tabSearchBtn.Click += (_, _) => { HapticTick(_tabSearchBtn); SwitchTab(true); };
 
         _connectedTabBar.AddView(_tabRemoteBtn, MakeGridCellLp(true));
@@ -302,12 +308,15 @@ public sealed class PcRemoteController : IDisposable
 
         _discoverBtn = new Button(_activity)
         {
-            Text = "🔍 Buscar PC en Wi-Fi",
-            TextSize = 14
+            Text = "Buscar PC en Wi-Fi",
+            TextSize = 14,
+            Gravity = GravityFlags.Start | GravityFlags.CenterVertical
         };
         _discoverBtn.SetAllCaps(false);
         _discoverBtn.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
         _discoverBtn.SetTextColor(Color.White);
+        _discoverBtn.SetPadding(Dp(16), 0, Dp(16), 0);
+        SetLeadingHiIcon(_discoverBtn, Resource.Drawable.hi_search, 18, "#FFFFFF");
         _discoverBtn.Background = MakeRoundedBg("#1F2430", 12f, "#F47521", 1.2f);
         _discoverBtn.Click += (_, _) =>
         {
@@ -484,19 +493,23 @@ public sealed class PcRemoteController : IDisposable
         rw30Btn.Click += (_, _) => { HapticTick(rw30Btn); _ = SendCommandAsync("seekRelative", -30_000); };
         transportRow.AddView(rw30Btn, MakeTransportLp(Dp(50), Dp(46), 6));
 
-        var rw10Btn = MakeTransportBtn("⏪ 10s", 12.5f, false);
+        var rw10Btn = MakeTransportBtn(string.Empty, 12.5f, false);
+        SetOnlyHiIcon(rw10Btn, Resource.Drawable.hi_back10, 22, "#E5E7EB");
         rw10Btn.Click += (_, _) => { HapticTick(rw10Btn); _ = SendCommandAsync("seekRelative", -10_000); };
         transportRow.AddView(rw10Btn, MakeTransportLp(Dp(62), Dp(50), 8));
 
-        _playPauseBtn = MakeTransportBtn("▶", 24f, true);
+        _playPauseBtn = MakeTransportBtn(string.Empty, 24f, true);
+        SetOnlyHiIcon(_playPauseBtn, Resource.Drawable.hi_play, 30, "#FFFFFF");
         _playPauseBtn.Click += (_, _) => { HapticTick(_playPauseBtn); _ = SendCommandAsync("toggle"); };
         transportRow.AddView(_playPauseBtn, MakeTransportLp(Dp(72), Dp(72), 10));
 
-        var fw10Btn = MakeTransportBtn("10s ⏩", 12.5f, false);
+        var fw10Btn = MakeTransportBtn(string.Empty, 12.5f, false);
+        SetOnlyHiIcon(fw10Btn, Resource.Drawable.hi_forward10, 22, "#E5E7EB");
         fw10Btn.Click += (_, _) => { HapticTick(fw10Btn); _ = SendCommandAsync("seekRelative", 10_000); };
         transportRow.AddView(fw10Btn, MakeTransportLp(Dp(62), Dp(50), 8));
 
-        _nextEpBtn = MakeTransportBtn("⏭", 16f, false);
+        _nextEpBtn = MakeTransportBtn(string.Empty, 16f, false);
+        SetOnlyHiIcon(_nextEpBtn, Resource.Drawable.hi_next, 24, "#FFFFFF");
         _nextEpBtn.Click += (_, _) => { HapticTick(_nextEpBtn); _ = SendCommandAsync("nextEpisode"); };
         transportRow.AddView(_nextEpBtn, MakeTransportLp(Dp(50), Dp(46), 6));
 
@@ -514,12 +527,13 @@ public sealed class PcRemoteController : IDisposable
 
         _muteBtn = new Button(_activity)
         {
-            Text = "🔊",
+            Text = string.Empty,
             TextSize = 16
         };
         _muteBtn.SetAllCaps(false);
         _muteBtn.SetTextColor(Color.White);
         _muteBtn.Background = MakeRoundedBg("#1E222D", 10f);
+        SetOnlyHiIcon(_muteBtn, Resource.Drawable.hi_volume, 20, "#FFFFFF");
         _muteBtn.Click += (_, _) => { HapticTick(_muteBtn); _ = SendCommandAsync("mute"); };
         volRow.AddView(_muteBtn, new LinearLayout.LayoutParams(Dp(42), Dp(38)));
 
@@ -564,9 +578,11 @@ public sealed class PcRemoteController : IDisposable
 
         // 6) Acciones Rápidas (2 filas x 2 columnas)
         var gridRow1 = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
-        _fullscreenBtn = MakeQuickBtn("⛶ Pantalla Completa");
+        _fullscreenBtn = MakeQuickBtn("Pantalla Completa");
+        SetLeadingHiIcon(_fullscreenBtn, Resource.Drawable.hi_fullscreen, 17);
         _fullscreenBtn.Click += (_, _) => { HapticTick(_fullscreenBtn); _ = SendCommandAsync("fullscreen"); };
-        _subBtn = MakeQuickBtn("💬 Subtítulos");
+        _subBtn = MakeQuickBtn("Subtítulos");
+        SetLeadingHiIcon(_subBtn, Resource.Drawable.hi_subtitle, 17);
         _subBtn.Click += (_, _) => { HapticTick(_subBtn); _ = SendCommandAsync("cycleSubtitle"); };
         gridRow1.AddView(_fullscreenBtn, MakeGridCellLp(true));
         gridRow1.AddView(_subBtn, MakeGridCellLp(false));
@@ -575,9 +591,11 @@ public sealed class PcRemoteController : IDisposable
         col.AddView(gridRow1, r1Lp);
 
         var gridRow2 = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
-        _audioBtn = MakeQuickBtn("🔊 Audio");
+        _audioBtn = MakeQuickBtn("Audio");
+        SetLeadingHiIcon(_audioBtn, Resource.Drawable.hi_volume, 17);
         _audioBtn.Click += (_, _) => { HapticTick(_audioBtn); _ = SendCommandAsync("cycleAudio"); };
-        _speedBtn = MakeQuickBtn("⚡ 1.0x");
+        _speedBtn = MakeQuickBtn("1.0x");
+        SetLeadingHiIcon(_speedBtn, Resource.Drawable.hi_speed, 17);
         _speedBtn.Click += (_, _) => { HapticTick(_speedBtn); _ = SendCommandAsync("cycleSpeed"); };
         gridRow2.AddView(_audioBtn, MakeGridCellLp(true));
         gridRow2.AddView(_speedBtn, MakeGridCellLp(false));
@@ -587,11 +605,13 @@ public sealed class PcRemoteController : IDisposable
 
         // 7) Cerrar Reproductor / Desconectar
         var bottomRow = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
-        _closePlayerBtn = MakeQuickBtn("⏹ Cerrar Reproductor PC");
+        _closePlayerBtn = MakeQuickBtn("Cerrar Reproductor PC");
         _closePlayerBtn.SetTextColor(Color.ParseColor("#FCA5A5"));
+        SetLeadingHiIcon(_closePlayerBtn, Resource.Drawable.hi_stop, 17, "#FCA5A5");
         _closePlayerBtn.Click += (_, _) => { HapticTick(_closePlayerBtn); _ = SendCommandAsync("closePlayer"); };
 
-        var disconnectBtn = MakeQuickBtn("🔌 Desconectar");
+        var disconnectBtn = MakeQuickBtn("Desconectar");
+        SetLeadingHiIcon(disconnectBtn, Resource.Drawable.hi_unplug, 17);
         disconnectBtn.Click += (_, _) =>
         {
             HapticTick(disconnectBtn);
@@ -604,6 +624,31 @@ public sealed class PcRemoteController : IDisposable
 
         scroll.AddView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent));
         return scroll;
+    }
+
+    private Drawable? CreateHiIcon(int resourceId, int sizeDp, Color tint)
+    {
+        var drawable = _activity.GetDrawable(resourceId);
+        if (drawable is null) return null;
+        drawable = drawable.Mutate();
+        drawable.SetTint(tint.ToArgb());
+        var size = Dp(sizeDp);
+        drawable.SetBounds(0, 0, size, size);
+        return drawable;
+    }
+
+    private void SetLeadingHiIcon(TextView view, int resourceId, int sizeDp = 18, string tintHex = "#E5E7EB")
+    {
+        var icon = CreateHiIcon(resourceId, sizeDp, Color.ParseColor(tintHex));
+        view.SetCompoundDrawablesRelative(icon, null, null, null);
+        view.CompoundDrawablePadding = Dp(8);
+    }
+
+    private void SetOnlyHiIcon(TextView view, int resourceId, int sizeDp, string tintHex)
+    {
+        var icon = CreateHiIcon(resourceId, sizeDp, Color.ParseColor(tintHex));
+        view.SetCompoundDrawablesRelative(icon, null, null, null);
+        view.CompoundDrawablePadding = 0;
     }
 
     private Button MakeTransportBtn(string text, float textSize, bool primary)
@@ -636,13 +681,14 @@ public sealed class PcRemoteController : IDisposable
         var btn = new Button(_activity)
         {
             Text = text,
-            TextSize = 12.5f
+            TextSize = 12.5f,
+            Gravity = GravityFlags.Start | GravityFlags.CenterVertical
         };
         btn.SetAllCaps(false);
         btn.SetMaxLines(1);
         btn.SetTextColor(Color.ParseColor("#E5E7EB"));
         btn.Background = MakeRoundedBg("#14161D", 12f, "#262A36", 1f);
-        btn.SetPadding(Dp(10), 0, Dp(10), 0);
+        btn.SetPadding(Dp(12), 0, Dp(10), 0);
         return btn;
     }
 
@@ -689,7 +735,7 @@ public sealed class PcRemoteController : IDisposable
             if (_discoverBtn is not null)
             {
                 _discoverBtn.Enabled = false;
-                _discoverBtn.Text = "🔍 Buscando PCs en tu Wi-Fi...";
+                _discoverBtn.Text = "Buscando PCs en tu Wi-Fi...";
             }
             _discoveredList?.RemoveAllViews();
         });
@@ -791,7 +837,7 @@ public sealed class PcRemoteController : IDisposable
             if (_discoverBtn is not null)
             {
                 _discoverBtn.Enabled = true;
-                _discoverBtn.Text = "🔍 Buscar PC en Wi-Fi";
+                _discoverBtn.Text = "Buscar PC en Wi-Fi";
             }
 
             if (_discoveredList is null) return;
@@ -813,7 +859,7 @@ public sealed class PcRemoteController : IDisposable
             {
                 var itemBtn = new Button(_activity)
                 {
-                    Text = $"🖥 {pc.Name}   ·   {pc.Ip}:{pc.Port}",
+                    Text = $"{pc.Name}   ·   {pc.Ip}:{pc.Port}",
                     TextSize = 13.5f,
                     Gravity = GravityFlags.Start | GravityFlags.CenterVertical
                 };
@@ -822,6 +868,7 @@ public sealed class PcRemoteController : IDisposable
                 itemBtn.SetTextColor(Color.White);
                 itemBtn.SetPadding(Dp(14), Dp(10), Dp(14), Dp(10));
                 itemBtn.Background = MakeRoundedBg("#19221C", 12f, "#22C55E", 1f);
+                SetLeadingHiIcon(itemBtn, Resource.Drawable.hi_desktop, 18, "#86EFAC");
                 itemBtn.Click += (_, _) =>
                 {
                     HapticTick(itemBtn);
@@ -1048,7 +1095,7 @@ public sealed class PcRemoteController : IDisposable
 
             if (_playPauseBtn is not null)
             {
-                _playPauseBtn.Text = isPlaying ? "⏸" : "▶";
+                SetOnlyHiIcon(_playPauseBtn, isPlaying ? Resource.Drawable.hi_pause : Resource.Drawable.hi_play, 30, "#FFFFFF");
                 _playPauseBtn.Enabled = isActive;
             }
             if (_nextEpBtn is not null)
@@ -1057,13 +1104,20 @@ public sealed class PcRemoteController : IDisposable
                 _nextEpBtn.Alpha = isActive && hasNext ? 1.0f : 0.45f;
             }
 
-            if (_muteBtn is not null) _muteBtn.Text = isMuted ? "🔇" : "🔊";
+            if (_muteBtn is not null)
+            {
+                SetOnlyHiIcon(_muteBtn, isMuted ? Resource.Drawable.hi_volume_mute : Resource.Drawable.hi_volume, 20, "#FFFFFF");
+            }
             if (!_isDraggingVolume && _volumeSeek is not null) _volumeSeek.Progress = Math.Clamp(volume, 0, 100);
             if (!_isDraggingVolume && _volumePctText is not null) _volumePctText.Text = $"{Math.Clamp(volume, 0, 100)}%";
 
             if (_fullscreenBtn is not null)
             {
-                _fullscreenBtn.Text = isFullscreen ? "⛶ Salir Pantalla Comp." : "⛶ Pantalla Completa";
+                _fullscreenBtn.Text = isFullscreen ? "Salir Pantalla Comp." : "Pantalla Completa";
+                SetLeadingHiIcon(
+                    _fullscreenBtn,
+                    isFullscreen ? Resource.Drawable.hi_fullscreen_exit : Resource.Drawable.hi_fullscreen,
+                    17);
                 _fullscreenBtn.Background = isFullscreen
                     ? MakeRoundedBg("#243047", 12f, "#3B82F6", 1f)
                     : MakeRoundedBg("#14161D", 12f, "#262A36", 1f);
@@ -1071,15 +1125,15 @@ public sealed class PcRemoteController : IDisposable
 
             if (_subBtn is not null)
             {
-                _subBtn.Text = string.IsNullOrWhiteSpace(subTrack) ? "💬 Subtítulos" : $"💬 {subTrack}";
+                _subBtn.Text = string.IsNullOrWhiteSpace(subTrack) ? "Subtítulos" : subTrack;
             }
             if (_audioBtn is not null)
             {
-                _audioBtn.Text = string.IsNullOrWhiteSpace(audioTrack) ? "🔊 Audio" : $"🔊 {audioTrack}";
+                _audioBtn.Text = string.IsNullOrWhiteSpace(audioTrack) ? "Audio" : audioTrack;
             }
             if (_speedBtn is not null)
             {
-                _speedBtn.Text = $"⚡ {speed:0.##}x";
+                _speedBtn.Text = $"{speed:0.##}x";
             }
             if (_closePlayerBtn is not null)
             {
@@ -1181,15 +1235,17 @@ public sealed class PcRemoteController : IDisposable
         {
             if (_isConnected)
             {
-                _headerStatusBadge.Text = $"● {_connectedMachineName}";
+                _headerStatusBadge.Text = _connectedMachineName;
                 _headerStatusBadge.SetTextColor(Color.ParseColor("#4ADE80"));
                 _headerStatusBadge.Background = MakeRoundedBg("#14281D", 999f, "#22C55E", 1f);
+                SetLeadingHiIcon(_headerStatusBadge, Resource.Drawable.hi_dot, 9, "#4ADE80");
             }
             else
             {
                 _headerStatusBadge.Text = "Desconectado";
                 _headerStatusBadge.SetTextColor(Color.ParseColor("#9CA3AF"));
                 _headerStatusBadge.Background = MakeRoundedBg("#1A1C24", 999f, "#2B2F3C", 1f);
+                _headerStatusBadge.SetCompoundDrawablesRelative(null, null, null, null);
             }
         }
     }
@@ -1492,7 +1548,7 @@ public sealed class PcRemoteController : IDisposable
 
         var backBtn = new Button(_activity)
         {
-            Text = $"← Volver  ·  {ordered[0].AnimeTitle}",
+            Text = $"Volver  ·  {ordered[0].AnimeTitle}",
             TextSize = 13.5f,
             Gravity = GravityFlags.Start | GravityFlags.CenterVertical
         };
@@ -1501,6 +1557,7 @@ public sealed class PcRemoteController : IDisposable
         backBtn.SetTextColor(Color.White);
         backBtn.Background = MakeRoundedBg("#1E222D", 12f, "#303647", 1f);
         backBtn.SetPadding(Dp(12), Dp(8), Dp(12), Dp(8));
+        SetLeadingHiIcon(backBtn, Resource.Drawable.hi_back, 17, "#FFFFFF");
         backBtn.Click += (_, _) => { HapticTick(backBtn); RenderSearchGroups(allGroups); };
         var backLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent);
         backLp.SetMargins(0, 0, 0, Dp(10));
@@ -1512,7 +1569,7 @@ public sealed class PcRemoteController : IDisposable
             var idx = i;
             var epBtn = new Button(_activity)
             {
-                Text = $"▶  {(string.IsNullOrWhiteSpace(ep.EpisodeTag) ? ep.Title : $"{ep.EpisodeTag} — {ep.Title}")}",
+                Text = string.IsNullOrWhiteSpace(ep.EpisodeTag) ? ep.Title : $"{ep.EpisodeTag} — {ep.Title}",
                 TextSize = 13.5f,
                 Gravity = GravityFlags.Start | GravityFlags.CenterVertical
             };
@@ -1520,6 +1577,7 @@ public sealed class PcRemoteController : IDisposable
             epBtn.SetTextColor(Color.ParseColor("#E5E7EB"));
             epBtn.Background = MakeRoundedBg("#14161D", 10f, "#262A36", 1f);
             epBtn.SetPadding(Dp(12), Dp(10), Dp(12), Dp(10));
+            SetLeadingHiIcon(epBtn, Resource.Drawable.hi_play, 15, "#F47521");
             epBtn.Click += (_, _) =>
             {
                 HapticTick(epBtn);
@@ -1541,7 +1599,7 @@ public sealed class PcRemoteController : IDisposable
             if (_searchStatusText is not null)
             {
                 _searchStatusText.SetTextColor(Color.ParseColor("#4ADE80"));
-                _searchStatusText.Text = $"▶ Abriendo en el PC: {ep.AnimeTitle}...";
+                _searchStatusText.Text = $"Abriendo en el PC: {ep.AnimeTitle}...";
             }
         });
 

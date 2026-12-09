@@ -1196,7 +1196,7 @@
       nm.textContent = entry.animeTitle;
       const sb = document.createElement("div");
       sb.className = "stremio-poster-sub";
-      sb.textContent = "Buscar capítulos recientes →";
+      sb.innerHTML = `Buscar capítulos recientes <svg class="hi-icon hi-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.5 12L4.99997 12"/><path d="M13 18C13 18 19 13.5811 19 12C19 10.4188 13 6 13 6"/></svg>`;
 
       const libActions = document.createElement("div");
       libActions.className = "card-actions";
@@ -4510,7 +4510,7 @@
       prevBtn.type = "button";
       prevBtn.className = "desktop-hero-arrow prev";
       prevBtn.setAttribute("aria-label", "Anterior");
-      prevBtn.textContent = "‹";
+      prevBtn.innerHTML = `<svg class="hi-icon hi-icon-md" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18C15 18 9.00001 13.5811 9 12C8.99999 10.4188 15 6 15 6"/></svg>`;
       prevBtn.addEventListener("click", () => {
         goToSlide(desktopHeroIndex - 1);
         restartAutoAdvance();
@@ -4520,7 +4520,7 @@
       nextBtn.type = "button";
       nextBtn.className = "desktop-hero-arrow next";
       nextBtn.setAttribute("aria-label", "Siguiente");
-      nextBtn.textContent = "›";
+      nextBtn.innerHTML = `<svg class="hi-icon hi-icon-md" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.00005 18C9.00005 18 15 13.5811 15 12C15 10.4188 9 6 9 6"/></svg>`;
       nextBtn.addEventListener("click", () => {
         goToSlide(desktopHeroIndex + 1);
         restartAutoAdvance();
@@ -4668,11 +4668,11 @@
       const prev = document.createElement("button");
       prev.type = "button";
       prev.className = "desktop-row-nav-btn";
-      prev.textContent = "‹";
+      prev.innerHTML = `<svg class="hi-icon hi-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18C15 18 9.00001 13.5811 9 12C8.99999 10.4188 15 6 15 6"/></svg>`;
       const next = document.createElement("button");
       next.type = "button";
       next.className = "desktop-row-nav-btn";
-      next.textContent = "›";
+      next.innerHTML = `<svg class="hi-icon hi-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.00005 18C9.00005 18 15 13.5811 15 12C15 10.4188 9 6 9 6"/></svg>`;
       nav.append(prev, next);
 
       header.append(h3, nav);

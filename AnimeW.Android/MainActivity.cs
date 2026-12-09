@@ -663,7 +663,7 @@ public class MainActivity : Activity
             if (_loadingStatusText is not null)
             {
                 _loadingStatusText.SetTextColor(Color.ParseColor("#FCA5A5"));
-                _loadingStatusText.Text = $"Este códec requiere reproductor externo ({e.What}). Pulsa '↗ App Externa'.";
+                _loadingStatusText.Text = $"Este códec requiere reproductor externo ({e.What}). Pulsa 'App Externa'.";
             }
             if (_bufferingCard is not null) _bufferingCard.Visibility = ViewStates.Visible;
             e.Handled = true;

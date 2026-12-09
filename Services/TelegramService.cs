@@ -650,17 +650,17 @@ public sealed class TelegramService : IAsyncDisposable
 
             var cfg = await _store.GetConfigAsync();
             if (cfg.TelegramApiId is not > 0 || string.IsNullOrWhiteSpace(cfg.TelegramApiHash))
-                throw new InvalidOperationException("Telegram no está configurado. Abre ⚙ Opciones → Telegram para introducir tu API ID, API Hash e iniciar sesión.");
+                throw new InvalidOperationException("Telegram no está configurado. Abre Opciones > Telegram para introducir tu API ID, API Hash e iniciar sesión.");
 
             if (!File.Exists(GetSessionPath()))
-                throw new InvalidOperationException("No hay sesión de Telegram iniciada. Abre ⚙ Opciones → Telegram para iniciar sesión con tu cuenta.");
+                throw new InvalidOperationException("No hay sesión de Telegram iniciada. Abre Opciones > Telegram para iniciar sesión con tu cuenta.");
 
             _client ??= CreateClient(cfg.TelegramApiId.Value, cfg.TelegramApiHash, cfg.TelegramPhone ?? string.Empty);
             var next = await _client.Login(cfg.TelegramPhone ?? string.Empty);
             UpdateAuthStateFromLoginResult(next);
 
             if (_authState != "connected" || _client.User is null)
-                throw new InvalidOperationException("La sesión de Telegram requiere verificación. Abre ⚙ Opciones → Telegram para completar el código.");
+                throw new InvalidOperationException("La sesión de Telegram requiere verificación. Abre Opciones > Telegram para completar el código.");
 
             return _client;
         }

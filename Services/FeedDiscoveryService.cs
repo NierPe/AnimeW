@@ -109,7 +109,7 @@ public sealed partial class FeedDiscoveryService
         var input = rawSourceUrl.Trim();
         if (string.IsNullOrWhiteSpace(input))
         {
-            throw new ArgumentException("Primero configura la URL de la web o feed RSS en ⚙ Opciones.");
+            throw new ArgumentException("Primero configura la URL de la web o feed RSS en Opciones.");
         }
 
         // 1) Enlace Magnet directo

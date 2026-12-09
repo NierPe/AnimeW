@@ -435,7 +435,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
             Interlocked.Exchange(ref _torrentFinalizedToDownloads, 0);
 
             // En modo streaming principal usamos caché temporal en cache\streams;
-            // solo se guarda en downloads\ si el usuario pulsa "⬇ Descargar".
+            // solo se guarda en downloads\ si el usuario pulsa "Descargar".
             var saveDir = Path.Combine(_store.CacheDirectory, "streams", _sessionId);
             _currentSaveDir = saveDir;
             Directory.CreateDirectory(saveDir);
