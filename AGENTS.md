@@ -253,6 +253,7 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 - Player nativo: `VideoView` reproduce `.ts`; para fMP4 se sirve init + segmentos.
 - El player usa la URL local del servidor propio (`http://127.0.0.1:<port>`), no el proxy del PC.
 - `OnDirectStreamReady` decide entre player nativo y WebView.
+- Subtítulos en el player nativo: botón `CC` en el OSD abre el selector, descarga el WebVTT del servidor Android y un `TextView` sobre el video muestra la cue activa según `CurrentPosition`.
 - El remux TS→MP4 se registra en `MainActivity.OnCreate` con `TsMp4Remuxer.Register()`.
 - El servidor TCP debe replicar las rutas nuevas de Kestrel. Si agregas una ruta, actualiza **ambos** servidores.
 - Para probar en device real:
@@ -282,12 +283,11 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 ## 9. Deuda técnica conocida / pendientes
 
 1. **Reproductor externo**: `OpenInExternalPlayer` sigue sin implementar (el botón devuelve "stream no listo").
-2. **Subtítulos en Android**: el endpoint y los tracks ya existen, pero el player nativo (`VideoView`) todavía no dibuja ni permite elegir subtítulos.
-3. **Instalador**:
+2. **Instalador**:
    - `installer.iss` ya usa rutas relativas y recibe la versión por `/DMyAppVersion=...`.
-4. **HLS en vivo** no se cachea; se sirve por proxy.
-5. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
-6. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
+3. **HLS en vivo** no se cachea; se sirve por proxy.
+4. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
+5. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
 
 ---
 

@@ -1,7 +1,9 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Android.App;
@@ -58,6 +60,11 @@ public class MainActivity : Activity
     // Escenario nativo del Reproductor + Pantalla de Carga Cinematográfica
     private FrameLayout? _playerOverlay;
     private VideoView? _videoView;
+    private TextView? _subtitleOverlay;
+    private List<SubtitleCue> _subtitleCues = [];
+    private int _subtitleLoadGeneration;
+
+    private readonly record struct SubtitleCue(long StartMs, long EndMs, string Text);
 
     // BufferingCard (igual que en PC: Backdrop + Póster + Nombre del Anime + Episodio + Progreso)
     private FrameLayout? _bufferingCard;
@@ -1196,9 +1203,14 @@ public class MainActivity : Activity
             ToggleOrientation();
         };
 
+        var bottomSubBtn = MakeMinimalOsdButton("CC", "#14FFFFFF", null, density);
+        bottomSubBtn.ContentDescription = "Subtítulos";
+        bottomSubBtn.Click += (_, _) => ShowSubtitlePicker();
+
         cmdLeft.AddView(bottomRewBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
         cmdLeft.AddView(_bottomPlayPauseBtn, new LinearLayout.LayoutParams(Dp(32), Dp(32)) { RightMargin = Dp(6) });
         cmdLeft.AddView(bottomFwdBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
+        cmdLeft.AddView(bottomSubBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent) { RightMargin = Dp(6) });
         cmdLeft.AddView(bottomRotateBtn, new LinearLayout.LayoutParams(Dp(32), Dp(32)));
 
         _nextEpisodeBtn = MakeMinimalOsdButton("Siguiente", "#E6F47521", "#FF9F43", density);
@@ -1215,6 +1227,26 @@ public class MainActivity : Activity
         });
 
         _playerOverlay.AddView(_osdContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
+
+        // Subtítulos del capítulo (encima de la barra inferior)
+        _subtitleOverlay = new TextView(this)
+        {
+            Gravity = GravityFlags.Center,
+            TextSize = 17f,
+            Visibility = ViewStates.Gone
+        };
+        _subtitleOverlay.SetTextColor(Color.White);
+        _subtitleOverlay.SetShadowLayer(5f, 0f, 2f, Color.Black);
+        _subtitleOverlay.SetBackgroundColor(Color.Argb(115, 0, 0, 0));
+        _subtitleOverlay.SetPadding(Dp(12), Dp(4), Dp(12), Dp(4));
+        _playerOverlay.AddView(_subtitleOverlay, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            Gravity = GravityFlags.Bottom,
+            LeftMargin = Dp(28),
+            RightMargin = Dp(28),
+            BottomMargin = Dp(92)
+        });
 
         // HUD flotante minimalista para Brillo / Volumen / Doble toque
         _gestureHudText = new TextView(this)
@@ -1573,6 +1605,7 @@ public class MainActivity : Activity
             {
                 EnsurePlayerOverlayBuilt();
                 _currentMeta = meta;
+                ClearActiveSubtitle();
                 _activePlaybackUrl = null;
                 _isVideoPlayingReady = false;
                 _isPlayerVisible = true;
@@ -1820,6 +1853,203 @@ public class MainActivity : Activity
         }
     }
 
+    private void ShowSubtitlePicker()
+    {
+        _lastUserInteraction = DateTimeOffset.UtcNow;
+        var tracks = _server?.Streamer.GetStatus().SubtitleTracks ?? [];
+        if (tracks.Count == 0)
+        {
+            Toast.MakeText(this, "Este capítulo no trae subtítulos.", ToastLength.Short)?.Show();
+            return;
+        }
+
+        var options = new string[tracks.Count + 1];
+        options[0] = "Desactivado";
+        for (var i = 0; i < tracks.Count; i++)
+        {
+            options[i + 1] = tracks[i].Label;
+        }
+
+        var builder = new AlertDialog.Builder(this);
+        builder.SetTitle("Subtítulos");
+        builder.SetItems(options, (_, args) =>
+        {
+            if (args.Which == 0)
+            {
+                ClearActiveSubtitle();
+                return;
+            }
+
+            _ = LoadSubtitleTrackAsync(tracks[args.Which - 1]);
+        });
+        builder.Show();
+    }
+
+    private async Task LoadSubtitleTrackAsync(SubtitleTrackInfo track)
+    {
+        var server = _server;
+        if (server is null)
+        {
+            return;
+        }
+
+        var generation = Interlocked.Increment(ref _subtitleLoadGeneration);
+        Toast.MakeText(this, "Cargando subtítulo...", ToastLength.Short)?.Show();
+
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(75) };
+            var url = track.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? track.Url
+                : server.BaseUrl.TrimEnd('/') + (track.Url.StartsWith('/') ? track.Url : "/" + track.Url);
+
+            var vtt = await http.GetStringAsync(url).ConfigureAwait(false);
+            var cues = ParseVtt(vtt);
+            if (generation != Volatile.Read(ref _subtitleLoadGeneration))
+            {
+                return;
+            }
+
+            RunOnUiThread(() =>
+            {
+                if (generation != _subtitleLoadGeneration)
+                {
+                    return;
+                }
+
+                _subtitleCues = cues;
+                if (_subtitleOverlay is not null)
+                {
+                    _subtitleOverlay.Text = "";
+                }
+                UpdateSubtitleOverlay(_videoView?.CurrentPosition ?? 0);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (generation != Volatile.Read(ref _subtitleLoadGeneration))
+            {
+                return;
+            }
+
+            RunOnUiThread(() => Toast.MakeText(
+                this,
+                $"No se pudo cargar el subtítulo: {ex.Message}",
+                ToastLength.Long)?.Show());
+        }
+    }
+
+    private void ClearActiveSubtitle()
+    {
+        Interlocked.Increment(ref _subtitleLoadGeneration);
+        _subtitleCues = [];
+        if (_subtitleOverlay is not null)
+        {
+            _subtitleOverlay.Text = "";
+            _subtitleOverlay.Visibility = ViewStates.Gone;
+        }
+    }
+
+    private static List<SubtitleCue> ParseVtt(string vtt)
+    {
+        var cues = new List<SubtitleCue>();
+        var normalized = vtt.Replace("\r\n", "\n").Replace('\r', '\n');
+        foreach (var block in normalized.Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var lines = block.Split('\n');
+            var timingIndex = Array.FindIndex(lines, l => l.Contains("-->", StringComparison.Ordinal));
+            if (timingIndex < 0)
+            {
+                continue;
+            }
+
+            var timing = lines[timingIndex];
+            var arrow = timing.IndexOf("-->", StringComparison.Ordinal);
+            if (arrow < 0)
+            {
+                continue;
+            }
+
+            var startText = timing[..arrow].Trim();
+            var endText = timing[(arrow + 3)..].Trim().Split(' ')[0];
+            if (!TryParseVttTime(startText, out var start) || !TryParseVttTime(endText, out var end))
+            {
+                continue;
+            }
+
+            var text = string.Join("\n", lines.Skip(timingIndex + 1)).Trim();
+            if (text.Length == 0)
+            {
+                continue;
+            }
+
+            text = Regex.Replace(text, "<[^>]+>", string.Empty);
+            cues.Add(new SubtitleCue((long)start.TotalMilliseconds, (long)end.TotalMilliseconds, text));
+        }
+
+        cues.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
+        return cues;
+    }
+
+    private static bool TryParseVttTime(string value, out TimeSpan result)
+        => TimeSpan.TryParse(value.Trim(), CultureInfo.InvariantCulture, out result) && result >= TimeSpan.Zero;
+
+    private void UpdateSubtitleOverlay(int positionMs)
+    {
+        if (_subtitleOverlay is null)
+        {
+            return;
+        }
+
+        if (_subtitleCues.Count == 0)
+        {
+            if (_subtitleOverlay.Visibility != ViewStates.Gone)
+            {
+                _subtitleOverlay.Text = "";
+                _subtitleOverlay.Visibility = ViewStates.Gone;
+            }
+            return;
+        }
+
+        SubtitleCue? active = null;
+        var lo = 0;
+        var hi = _subtitleCues.Count - 1;
+        while (lo <= hi)
+        {
+            var mid = (lo + hi) / 2;
+            var cue = _subtitleCues[mid];
+            if (positionMs < cue.StartMs)
+            {
+                hi = mid - 1;
+            }
+            else if (positionMs > cue.EndMs)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                active = cue;
+                break;
+            }
+        }
+
+        if (active is null)
+        {
+            if (_subtitleOverlay.Visibility != ViewStates.Gone)
+            {
+                _subtitleOverlay.Text = "";
+                _subtitleOverlay.Visibility = ViewStates.Gone;
+            }
+            return;
+        }
+
+        if (_subtitleOverlay.Text != active.Value.Text)
+        {
+            _subtitleOverlay.Text = active.Value.Text;
+        }
+        _subtitleOverlay.Visibility = ViewStates.Visible;
+    }
+
     private void StartTelemetryAndProgressTicker()
     {
         if (_uiHandler is null) return;
@@ -1864,6 +2094,7 @@ public class MainActivity : Activity
                     }
                     if (_playerTimeCurrent is not null) _playerTimeCurrent.Text = FormatMs(pos);
                     if (_playerTimeTotal is not null) _playerTimeTotal.Text = FormatMs(len);
+                    UpdateSubtitleOverlay(pos);
 
                     // Auto-ocultar OSD tras 4 segundos de reproducción continua
                     if (vv.IsPlaying && _osdContainer is { Visibility: ViewStates.Visible } &&
@@ -1922,6 +2153,7 @@ public class MainActivity : Activity
         _isPlayerVisible = false;
         _isVideoPlayingReady = false;
         _artworkLoadCts?.Cancel();
+        ClearActiveSubtitle();
 
         if (_uiHandler is not null && _telemetryRunnable is not null)
             _uiHandler.RemoveCallbacks(_telemetryRunnable);
