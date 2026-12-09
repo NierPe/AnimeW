@@ -28,9 +28,10 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   primero y la caché se borra en segundo plano. `--hls-route-test` 15/15 en dos
   ejecuciones seguidas.
 
-- [ ] **A3. `NormalizeForMatch` mutila palabras con "ep"**
+- [x] **A3. `NormalizeForMatch` mutila palabras con "ep"**
   `Services/TorrentStreamService.cs:1801`
-  Quitar solo el token `ep`/`episodio` completo, no la subcadena.
+  Ahora quita `ep`/`episodio` solo como token completo; "Deep", "Step" o
+  "Leopard" ya no se mutilan.
 
 - [ ] **A4. `SanitizeFileName` sin fallback de nombre vacío**
   `Services/TorrentStreamService.cs:1807`

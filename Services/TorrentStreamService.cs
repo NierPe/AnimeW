@@ -1806,8 +1806,35 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
     private static string NormalizeForMatch(string s)
     {
-        var lower = s.ToLowerInvariant().Replace("episodio", "").Replace("ep", "");
-        return new string(lower.Where(char.IsLetterOrDigit).ToArray());
+        // Quita "ep"/"episodio" solo como token completo: antes se borraba la
+        // subcadena y palabras como "Deep" o "Step" quedaban mutiladas.
+        var lower = s.ToLowerInvariant();
+        var sb = new StringBuilder(lower.Length);
+        var token = new StringBuilder();
+        void FlushToken()
+        {
+            if (token.Length == 0) return;
+            var text = token.ToString();
+            if (text is not "ep" and not "episodio")
+            {
+                sb.Append(text);
+            }
+            token.Clear();
+        }
+
+        foreach (var ch in lower)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                token.Append(ch);
+            }
+            else
+            {
+                FlushToken();
+            }
+        }
+        FlushToken();
+        return sb.ToString();
     }
 
     private static async Task EnsureScrapedStreamUrlAllowedAsync(string url, CancellationToken ct)
