@@ -207,7 +207,7 @@ public class MainActivity : Activity
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
-            return Android.OS.Environment.IsExternalStorageManager;
+            return global::Android.OS.Environment.IsExternalStorageManager;
         }
 
         // API 29 usa requestLegacyExternalStorage en el manifest.
@@ -224,8 +224,8 @@ public class MainActivity : Activity
         try
         {
 #pragma warning disable CA1422
-            var publicDownloads = Android.OS.Environment.GetExternalStoragePublicDirectory(
-                Android.OS.Environment.DirectoryDownloads)?.AbsolutePath;
+            var publicDownloads = global::Android.OS.Environment.GetExternalStoragePublicDirectory(
+                global::Android.OS.Environment.DirectoryDownloads)?.AbsolutePath;
 #pragma warning restore CA1422
             if (string.IsNullOrWhiteSpace(publicDownloads))
             {
@@ -252,13 +252,14 @@ public class MainActivity : Activity
         _storagePermissionPromptShown = true;
         try
         {
-            using var dialog = new AlertDialog.Builder(this)
-                .SetTitle("Carpeta de descargas")
-                .SetMessage("Para guardar los capítulos en la carpeta Descargas del dispositivo, AnimeW necesita acceso a todos los archivos. Sin este permiso se guardarán dentro del almacenamiento privado de la app.")
-                .SetPositiveButton("Conceder", (_, _) => OpenAllFilesAccessSettings())
-                .SetNegativeButton("Ahora no", (_, _) => { })
-                .Create();
-            dialog.Show();
+            var builder = new AlertDialog.Builder(this);
+            builder.SetTitle("Carpeta de descargas");
+            builder.SetMessage("Para guardar los capítulos en la carpeta Descargas del dispositivo, AnimeW necesita acceso a todos los archivos. Sin este permiso se guardarán dentro del almacenamiento privado de la app.");
+            builder.SetPositiveButton("Conceder", (_, _) => OpenAllFilesAccessSettings());
+            builder.SetNegativeButton("Ahora no", (_, _) => { });
+
+            using var dialog = builder.Create();
+            dialog?.Show();
         }
         catch
         {
@@ -267,10 +268,16 @@ public class MainActivity : Activity
 
     private void OpenAllFilesAccessSettings()
     {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            return;
+        }
+
+#pragma warning disable CA1416 // Solo se invoca en Android 11+.
         try
         {
             var intent = new Intent(
-                Android.Provider.Settings.ActionManageAppAllFilesAccessPermission,
+                global::Android.Provider.Settings.ActionManageAppAllFilesAccessPermission,
                 AndroidUri.Parse("package:" + PackageName));
             StartActivity(intent);
         }
@@ -278,12 +285,13 @@ public class MainActivity : Activity
         {
             try
             {
-                StartActivity(new Intent(Android.Provider.Settings.ActionManageAllFilesAccessPermission));
+                StartActivity(new Intent(global::Android.Provider.Settings.ActionManageAllFilesAccessPermission));
             }
             catch
             {
             }
         }
+#pragma warning restore CA1416
     }
 
     private void RefreshDownloadsDirectoryIfNeeded()

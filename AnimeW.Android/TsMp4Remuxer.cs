@@ -62,7 +62,7 @@ public static class TsMp4Remuxer
                 audio.SelectTrack(audioTrack);
             }
 
-            muxer = new MediaMuxer(tmp, MediaMuxer.OutputFormat.MuxerOutputMpeg4);
+            muxer = new MediaMuxer(tmp, MuxerOutputType.Mpeg4);
             var outVideo = muxer.AddTrack(videoFormat);
             var outAudio = audioTrack >= 0 ? muxer.AddTrack(audio!.GetTrackFormat(audioTrack)) : -1;
 
@@ -100,9 +100,9 @@ public static class TsMp4Remuxer
                 info.Offset = 0;
                 info.Size = size;
                 info.PresentationTimeUs = extractor.SampleTime;
-                info.Flags = (extractor.SampleFlags & MediaExtractor.SampleFlagSync) != 0
-                    ? MediaCodec.BufferFlagKeyFrame
-                    : 0;
+                info.Flags = (extractor.SampleFlags & MediaExtractorSampleFlags.Sync) != 0
+                    ? MediaCodecBufferFlags.KeyFrame
+                    : MediaCodecBufferFlags.None;
 
                 muxer.WriteSampleData(outTrack, buffer, info);
                 extractor.Advance();
