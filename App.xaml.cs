@@ -7,10 +7,27 @@ namespace AnimeW;
 public partial class App : System.Windows.Application
 {
     private const string LogFileName = "crash.log";
+    private const string SingleInstanceMutexName = @"Local\AnimeW.SingleInstance";
     private static readonly object LogLock = new();
+
+    // Mantiene el mutex vivo mientras dure el proceso. Sin esto, dos
+    // instancias comparten data/config.json y la caché HLS.
+    private readonly Mutex? _singleInstanceMutex;
 
     public App()
     {
+        _singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var isFirstInstance);
+        if (!isFirstInstance)
+        {
+            MessageBox.Show(
+                "AnimeW ya está abierto. Usa la ventana existente.",
+                "AnimeW",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            Shutdown(0);
+            return;
+        }
+
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
