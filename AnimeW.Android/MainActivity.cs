@@ -43,6 +43,14 @@ public class MainActivity : Activity
     private FrameLayout? _rootLayout;
     private PcRemoteController? _remoteController;
     private bool _storagePermissionPromptShown;
+    private bool _privateDownloadsWarningShown;
+    private int _downloadsRefreshRunning;
+    private const int StoragePermissionRequestCode = 4711;
+
+    private static readonly HashSet<string> DownloadableVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".mkv", ".webm", ".avi", ".m4v", ".ts"
+    };
 
     // Escenario nativo del Reproductor + Pantalla de Carga Cinematográfica
     private FrameLayout? _playerOverlay;
@@ -189,6 +197,7 @@ public class MainActivity : Activity
             {
                 _webView?.LoadUrl(srv.BaseUrl);
                 EnsurePublicDownloadsAccess();
+                RefreshDownloadsDirectoryIfNeeded();
             });
         }
         catch (Exception ex)
@@ -203,6 +212,15 @@ public class MainActivity : Activity
         RefreshDownloadsDirectoryIfNeeded();
     }
 
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == StoragePermissionRequestCode)
+        {
+            RefreshDownloadsDirectoryIfNeeded();
+        }
+    }
+
     private static bool HasPublicDownloadsAccess()
     {
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
@@ -210,7 +228,13 @@ public class MainActivity : Activity
             return global::Android.OS.Environment.IsExternalStorageManager;
         }
 
-        // API 29 usa requestLegacyExternalStorage en el manifest.
+        if (OperatingSystem.IsAndroidVersionAtLeast(29))
+        {
+            // Android 10 usa almacenamiento heredado: hace falta el permiso clásico.
+            return global::Android.App.Application.Context.CheckSelfPermission(
+                global::Android.Manifest.Permission.WriteExternalStorage) == Permission.Granted;
+        }
+
         return true;
     }
 
@@ -250,13 +274,28 @@ public class MainActivity : Activity
         }
 
         _storagePermissionPromptShown = true;
+
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            try
+            {
+                RequestPermissions(
+                    new[] { global::Android.Manifest.Permission.WriteExternalStorage },
+                    StoragePermissionRequestCode);
+            }
+            catch
+            {
+            }
+            return;
+        }
+
         try
         {
             var builder = new AlertDialog.Builder(this);
             builder.SetTitle("Carpeta de descargas");
-            builder.SetMessage("Para guardar los capítulos en la carpeta Descargas del dispositivo, AnimeW necesita acceso a todos los archivos. Sin este permiso se guardarán dentro del almacenamiento privado de la app.");
+            builder.SetMessage("AnimeW guarda los capítulos en Descargas/AnimeW. Sin el permiso de \"Todos los archivos\" quedan en el almacenamiento privado de la app y no se ven desde el explorador de archivos.");
             builder.SetPositiveButton("Conceder", (_, _) => OpenAllFilesAccessSettings());
-            builder.SetNegativeButton("Ahora no", (_, _) => { });
+            builder.SetNegativeButton("Guardar en carpeta privada", (_, _) => { });
 
             using var dialog = builder.Create();
             dialog?.Show();
@@ -297,9 +336,12 @@ public class MainActivity : Activity
     private void RefreshDownloadsDirectoryIfNeeded()
     {
         var store = _server?.Store;
-        var target = ResolveAndroidDownloadsDirectory();
-        if (store is null || target is null ||
-            string.Equals(store.DownloadsDirectory, target, StringComparison.Ordinal))
+        if (store is null)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _downloadsRefreshRunning, 1) == 1)
         {
             return;
         }
@@ -308,12 +350,93 @@ public class MainActivity : Activity
         {
             try
             {
-                await store.RefreshDefaultDownloadsDirectoryAsync().ConfigureAwait(false);
+                var target = ResolveAndroidDownloadsDirectory();
+                if (target is not null &&
+                    !string.Equals(store.DownloadsDirectory, target, StringComparison.Ordinal))
+                {
+                    await store.RefreshDefaultDownloadsDirectoryAsync().ConfigureAwait(false);
+                }
+
+                await MigratePrivateDownloadsAsync(store).ConfigureAwait(false);
             }
             catch
             {
             }
+            finally
+            {
+                Interlocked.Exchange(ref _downloadsRefreshRunning, 0);
+            }
         });
+    }
+
+    /// <summary>
+    /// Cuando el usuario concede "Todos los archivos", mueve los capítulos que
+    /// quedaron en el almacenamiento privado a Descargas/AnimeW.
+    /// </summary>
+    private async Task MigratePrivateDownloadsAsync(SourceStoreService store)
+    {
+        if (!HasPublicDownloadsAccess())
+        {
+            return;
+        }
+
+        var target = ResolveAndroidDownloadsDirectory();
+        if (string.IsNullOrWhiteSpace(target) ||
+            !string.Equals(store.DownloadsDirectory, target, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var privateDir = store.ResolvePrivateDownloadsDirectory();
+        if (string.Equals(privateDir, target, StringComparison.OrdinalIgnoreCase) ||
+            !Directory.Exists(privateDir))
+        {
+            return;
+        }
+
+        var config = await store.GetConfigAsync().ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(config.CustomDownloadsDir))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(target);
+        var moved = 0;
+        foreach (var source in Directory.EnumerateFiles(privateDir))
+        {
+            if (!DownloadableVideoExtensions.Contains(Path.GetExtension(source)))
+            {
+                continue;
+            }
+
+            var destination = Path.Combine(target, Path.GetFileName(source));
+            if (File.Exists(destination))
+            {
+                continue;
+            }
+
+            try
+            {
+                using (var input = File.OpenRead(source))
+                using (var output = File.Create(destination))
+                {
+                    await input.CopyToAsync(output).ConfigureAwait(false);
+                }
+
+                File.Delete(source);
+                moved++;
+            }
+            catch
+            {
+                try { File.Delete(destination); } catch { }
+            }
+        }
+
+        if (moved > 0)
+        {
+            RunOnUiThread(() =>
+                Toast.MakeText(this, $"{moved} capítulo(s) movido(s) a Descargas/AnimeW.", ToastLength.Long)?.Show());
+        }
     }
 
     private void ConfigureSystemBarsAndInsets(View rootView)
@@ -1754,6 +1877,15 @@ public class MainActivity : Activity
 
     private void OnDownloadStateChanged(bool isDownloading, string? title, double progressPct, int queuedCount)
     {
+        if (isDownloading && !_privateDownloadsWarningShown && !HasPublicDownloadsAccess())
+        {
+            _privateDownloadsWarningShown = true;
+            RunOnUiThread(() => Toast.MakeText(
+                this,
+                "Sin acceso a Descargas, el capítulo se guarda en el almacenamiento privado de AnimeW.",
+                ToastLength.Long)?.Show());
+        }
+
         var now = DateTimeOffset.UtcNow;
         if (isDownloading && _fgDownloadServiceActive && (now - _lastNotifUpdateUtc).TotalMilliseconds < 1200)
         {

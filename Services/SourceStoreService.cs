@@ -59,6 +59,13 @@ public sealed class SourceStoreService
         return Path.Combine(ResolveUserDownloadsRoot() ?? Path.Combine(dataRoot, "downloads"), "AnimeW");
     }
 
+    /// <summary>
+    /// Ruta de descargas que usa la app cuando no hay acceso a la carpeta pública.
+    /// Android la consulta para mover los capítulos ya bajados al conceder el permiso.
+    /// </summary>
+    public string ResolvePrivateDownloadsDirectory()
+        => Path.Combine(ResolveUserDownloadsRoot() ?? Path.Combine(DataDirectory, "downloads"), "AnimeW");
+
     private static string? ResolveUserDownloadsRoot()
     {
         if (OperatingSystem.IsWindows())

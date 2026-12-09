@@ -200,12 +200,14 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 ### Android
 - `Download/AnimeW` cuando hay acceso:
-  - API 29: `requestLegacyExternalStorage="true"` en el manifest.
+  - API 29: `requestLegacyExternalStorage="true"` + permiso `WRITE_EXTERNAL_STORAGE` en runtime.
   - API 30+: permiso `MANAGE_EXTERNAL_STORAGE` concedido.
 - Si no hay permiso: almacenamiento privado de la app.
 - La app muestra un diálogo al arrancar y abre `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`.
+- Al conceder el permiso, `MainActivity` mueve los capítulos que quedaron en el
+  almacenamiento privado a `Download/AnimeW` y refresca la carpeta activa.
 - Al volver de Ajustes (`OnResume`) se llama `RefreshDefaultDownloadsDirectoryAsync()`.
-- El manifest incluye también `WRITE_EXTERNAL_STORAGE` con `maxSdkVersion=28`.
+- El manifest incluye también `WRITE_EXTERNAL_STORAGE` con `maxSdkVersion=29`.
 
 ### Datos y caché
 - En desarrollo (hay `AnimeW.csproj` subiendo directorios): `<repo>/data`.
