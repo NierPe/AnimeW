@@ -72,11 +72,11 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
 
 ## B. Código muerto e incompleto
 
-- [ ] **B1. Restaurar respaldo local en Ajustes**
+- [x] **B1. Restaurar respaldo local en Ajustes**
   `wwwroot/index.html`
-  Volver a exponer `exportBackupBtn`, `importBackupBtn` e
-  `importBackupFileInput`. El JS (`app.js:3746-3784`) y el backend
-  (`/api/config/export` e `/api/config/import`) ya existen en Windows y Android.
+  Añadida sección "Respaldo de configuración" con `exportBackupBtn`,
+  `importBackupBtn` e `importBackupFileInput`. El JS y el backend ya existían en
+  Windows y Android.
 
 - [ ] **B2. Cerrar código muerto de la UI**
   `wwwroot/app.js`
