@@ -17,6 +17,24 @@ using AnimeW.Services;
 
 namespace AnimeW.Server;
 
+public enum DownloadAccessDecision
+{
+    Proceed,
+    Deferred,
+    Cancelled
+}
+
+/// <summary>
+/// Descarga pendiente de permiso: se guarda en disco para sobrevivir si Android
+/// mata el proceso al cambiar MANAGE_EXTERNAL_STORAGE.
+/// </summary>
+public sealed class PendingDownloadPayload
+{
+    public bool IsBatch { get; set; }
+    public StartStreamRequest? Item { get; set; }
+    public List<StartStreamRequest>? Items { get; set; }
+}
+
 public sealed partial class LocalApiServer
 {
     private static readonly JsonSerializerOptions AndroidJsonOptions = new()
@@ -30,6 +48,51 @@ public sealed partial class LocalApiServer
     private Task? _listenerLoopTask;
     private string _wwwrootPath = string.Empty;
     public Action<string>? OpenDownloadsFolder { get; set; }
+
+    /// <summary>
+    /// Hook de plataforma: pide el acceso a Descargas antes de iniciar una descarga.
+    /// Recibe el pedido serializado para poder guardarlo si el usuario va a Ajustes.
+    /// </summary>
+    public Func<string, Task<DownloadAccessDecision>>? EnsureDownloadsAccessAsync { get; set; }
+
+    /// <summary>
+    /// Encola una descarga que quedó pendiente de permiso. Devuelve false si el
+    /// payload no es válido.
+    /// </summary>
+    public bool ResumePendingDownload(string json)
+    {
+        try
+        {
+            var payload = JsonSerializer.Deserialize<PendingDownloadPayload>(json, AndroidJsonOptions);
+            if (payload is null)
+            {
+                return false;
+            }
+
+            if (payload.IsBatch)
+            {
+                if (payload.Items is not { Count: > 0 })
+                {
+                    return false;
+                }
+
+                Streamer.EnqueueDownloadBatch(payload.Items);
+                return true;
+            }
+
+            if (payload.Item is null)
+            {
+                return false;
+            }
+
+            Streamer.EnqueueDownload(payload.Item);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     public Task StartAsync(CancellationToken ct = default)
     {
@@ -249,10 +312,12 @@ public sealed partial class LocalApiServer
         var reason = statusCode switch
         {
             200 => "OK",
+            202 => "Accepted",
             204 => "No Content",
             206 => "Partial Content",
             400 => "Bad Request",
             404 => "Not Found",
+            409 => "Conflict",
             416 => "Range Not Satisfiable",
             503 => "Service Unavailable",
             _ => "Server Error"
@@ -767,6 +832,32 @@ public sealed partial class LocalApiServer
             {
                 var body = ParseJson<StartStreamRequest>(req);
                 if (body is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
+
+                if (EnsureDownloadsAccessAsync is not null)
+                {
+                    var gateJson = JsonSerializer.Serialize(
+                        new PendingDownloadPayload { Item = body }, AndroidJsonOptions);
+                    var decision = await EnsureDownloadsAccessAsync(gateJson);
+                    if (decision == DownloadAccessDecision.Deferred)
+                    {
+                        await WriteJsonAsync(outStream, new
+                        {
+                            queuedForPermission = true,
+                            message = "El capítulo se descargará cuando concedas el permiso."
+                        }, 202, ct: ct);
+                        return;
+                    }
+                    if (decision == DownloadAccessDecision.Cancelled)
+                    {
+                        await WriteJsonAsync(outStream, new
+                        {
+                            error = "Descarga cancelada: falta el permiso de almacenamiento.",
+                            requiresStoragePermission = true
+                        }, 409, ct: ct);
+                        return;
+                    }
+                }
+
                 await WriteJsonAsync(outStream, Streamer.EnqueueDownload(body), ct: ct);
             }
             catch (Exception ex)
@@ -782,6 +873,32 @@ public sealed partial class LocalApiServer
             {
                 var body = ParseJson<EnqueueBatchDownloadRequest>(req);
                 if (body?.Items is null) { await WriteJsonAsync(outStream, new { error = "Petición inválida." }, 400, ct); return; }
+
+                if (EnsureDownloadsAccessAsync is not null)
+                {
+                    var gateJson = JsonSerializer.Serialize(
+                        new PendingDownloadPayload { IsBatch = true, Items = body.Items }, AndroidJsonOptions);
+                    var decision = await EnsureDownloadsAccessAsync(gateJson);
+                    if (decision == DownloadAccessDecision.Deferred)
+                    {
+                        await WriteJsonAsync(outStream, new
+                        {
+                            queuedForPermission = true,
+                            message = "La temporada se descargará cuando concedas el permiso."
+                        }, 202, ct: ct);
+                        return;
+                    }
+                    if (decision == DownloadAccessDecision.Cancelled)
+                    {
+                        await WriteJsonAsync(outStream, new
+                        {
+                            error = "Descarga cancelada: falta el permiso de almacenamiento.",
+                            requiresStoragePermission = true
+                        }, 409, ct: ct);
+                        return;
+                    }
+                }
+
                 await WriteJsonAsync(outStream, Streamer.EnqueueDownloadBatch(body.Items), ct: ct);
             }
             catch (Exception ex)

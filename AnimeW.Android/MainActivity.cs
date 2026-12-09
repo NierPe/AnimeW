@@ -42,10 +42,13 @@ public class MainActivity : Activity
     private WebView? _webView;
     private FrameLayout? _rootLayout;
     private PcRemoteController? _remoteController;
-    private bool _storagePermissionPromptShown;
-    private bool _privateDownloadsWarningShown;
+    private bool _privateDownloadsAllowedForSession;
     private int _downloadsRefreshRunning;
+    private int _pendingDownloadProcessing;
+    private TaskCompletionSource<DownloadAccessDecision>? _pendingAccessTcs;
+    private readonly SemaphoreSlim _downloadsAccessGate = new(1, 1);
     private const int StoragePermissionRequestCode = 4711;
+    private const int NotificationPermissionRequestCode = 4712;
 
     private static readonly HashSet<string> DownloadableVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -188,6 +191,7 @@ public class MainActivity : Activity
             srv.Streamer.DownloadStateChanged += OnDownloadStateChanged;
             srv.Updater.AndroidApkReadyToInstall += apkPath => RunOnUiThread(() => InstallDownloadedApk(apkPath));
             srv.OpenDownloadsFolder = dir => RunOnUiThread(() => OpenAndroidDownloadsFolder(dir));
+            srv.EnsureDownloadsAccessAsync = EnsureDownloadsAccessAsync;
 
             await srv.StartAsync().ConfigureAwait(false);
             _server = srv;
@@ -196,9 +200,11 @@ public class MainActivity : Activity
             RunOnUiThread(() =>
             {
                 _webView?.LoadUrl(srv.BaseUrl);
-                EnsurePublicDownloadsAccess();
                 RefreshDownloadsDirectoryIfNeeded();
+                _uiHandler?.PostDelayed(EnsureNotificationPermission, 2500);
             });
+
+            _ = ProcessPendingDownloadAsync();
         }
         catch (Exception ex)
         {
@@ -210,6 +216,7 @@ public class MainActivity : Activity
     {
         base.OnResume();
         RefreshDownloadsDirectoryIfNeeded();
+        _ = ProcessPendingDownloadAsync();
     }
 
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
@@ -218,7 +225,41 @@ public class MainActivity : Activity
         if (requestCode == StoragePermissionRequestCode)
         {
             RefreshDownloadsDirectoryIfNeeded();
+
+            var pending = Interlocked.Exchange(ref _pendingAccessTcs, null);
+            if (pending is not null)
+            {
+                _ = CompleteLegacyAccessAsync(pending);
+            }
         }
+    }
+
+    /// <summary>
+    /// Android 10 concede WRITE_EXTERNAL_STORAGE con el diálogo del sistema; hay que
+    /// refrescar la carpeta antes de dejar que la descarga arranque.
+    /// </summary>
+    private async Task CompleteLegacyAccessAsync(TaskCompletionSource<DownloadAccessDecision> pending)
+    {
+        try
+        {
+            if (HasPublicDownloadsAccess())
+            {
+                var store = _server?.Store;
+                var target = ResolveAndroidDownloadsDirectory();
+                if (store is not null && target is not null &&
+                    !string.Equals(store.DownloadsDirectory, target, StringComparison.Ordinal))
+                {
+                    await store.RefreshDefaultDownloadsDirectoryAsync().ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        pending.TrySetResult(HasPublicDownloadsAccess()
+            ? DownloadAccessDecision.Proceed
+            : DownloadAccessDecision.Cancelled);
     }
 
     private static bool HasPublicDownloadsAccess()
@@ -266,50 +307,234 @@ public class MainActivity : Activity
         }
     }
 
-    private void EnsurePublicDownloadsAccess()
+    /// <summary>
+    /// Se invoca antes de iniciar una descarga. Si falta el permiso, guarda el pedido
+    /// para encolarlo cuando el usuario conceda el acceso (Android puede matar el
+    /// proceso al cambiar MANAGE_EXTERNAL_STORAGE).
+    /// </summary>
+    private async Task<DownloadAccessDecision> EnsureDownloadsAccessAsync(string gateJson)
     {
-        if (HasPublicDownloadsAccess() || _storagePermissionPromptShown || IsFinishing)
+        if (HasPublicDownloadsAccess() || _privateDownloadsAllowedForSession)
+        {
+            return DownloadAccessDecision.Proceed;
+        }
+
+        await _downloadsAccessGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (HasPublicDownloadsAccess() || _privateDownloadsAllowedForSession)
+            {
+                return DownloadAccessDecision.Proceed;
+            }
+
+            var tcs = new TaskCompletionSource<DownloadAccessDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+            {
+                // Android 10: el permiso clásico se pide con el diálogo del sistema.
+                RunOnUiThread(() =>
+                {
+                    if (HasPublicDownloadsAccess())
+                    {
+                        tcs.TrySetResult(DownloadAccessDecision.Proceed);
+                        return;
+                    }
+
+                    _pendingAccessTcs = tcs;
+                    try
+                    {
+                        RequestPermissions(
+                            new[] { global::Android.Manifest.Permission.WriteExternalStorage },
+                            StoragePermissionRequestCode);
+                    }
+                    catch
+                    {
+                        Interlocked.Exchange(ref _pendingAccessTcs, null);
+                        tcs.TrySetResult(DownloadAccessDecision.Cancelled);
+                    }
+                });
+
+                return await tcs.Task.ConfigureAwait(false);
+            }
+
+            RunOnUiThread(() =>
+            {
+                if (HasPublicDownloadsAccess())
+                {
+                    tcs.TrySetResult(DownloadAccessDecision.Proceed);
+                    return;
+                }
+
+                try
+                {
+                    var builder = new AlertDialog.Builder(this);
+                    builder.SetTitle("Permiso para guardar en Descargas");
+                    builder.SetMessage("Concede el permiso de \"Todos los archivos\" para guardar el capítulo en Descargas/AnimeW. La descarga se iniciará al volver de Ajustes. Si prefieres no concederlo, quedará en el almacenamiento privado de la app.");
+                    builder.SetPositiveButton("Conceder", (_, _) =>
+                    {
+                        SavePendingDownload(gateJson);
+                        if (!OpenAllFilesAccessSettings())
+                        {
+                            DeletePendingDownload();
+                            tcs.TrySetResult(DownloadAccessDecision.Cancelled);
+                        }
+                        else
+                        {
+                            tcs.TrySetResult(DownloadAccessDecision.Deferred);
+                        }
+                    });
+                    builder.SetNegativeButton("Continuar en privado", (_, _) =>
+                    {
+                        _privateDownloadsAllowedForSession = true;
+                        DeletePendingDownload();
+                        tcs.TrySetResult(DownloadAccessDecision.Proceed);
+                    });
+                    builder.SetCancelable(false);
+
+                    using var dialog = builder.Create();
+                    dialog?.Show();
+                }
+                catch
+                {
+                    tcs.TrySetResult(DownloadAccessDecision.Cancelled);
+                }
+            });
+
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _downloadsAccessGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Encola la descarga que quedó guardada tras conceder el permiso.
+    /// </summary>
+    private async Task ProcessPendingDownloadAsync()
+    {
+        var server = _server;
+        var path = GetPendingDownloadPath();
+        if (server is null || path is null || !File.Exists(path))
         {
             return;
         }
 
-        _storagePermissionPromptShown = true;
-
-        if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+        if (!HasPublicDownloadsAccess() && !_privateDownloadsAllowedForSession)
         {
-            try
-            {
-                RequestPermissions(
-                    new[] { global::Android.Manifest.Permission.WriteExternalStorage },
-                    StoragePermissionRequestCode);
-            }
-            catch
-            {
-            }
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _pendingDownloadProcessing, 1) == 1)
+        {
             return;
         }
 
         try
         {
-            var builder = new AlertDialog.Builder(this);
-            builder.SetTitle("Carpeta de descargas");
-            builder.SetMessage("AnimeW guarda los capítulos en Descargas/AnimeW. Sin el permiso de \"Todos los archivos\" quedan en el almacenamiento privado de la app y no se ven desde el explorador de archivos.");
-            builder.SetPositiveButton("Conceder", (_, _) => OpenAllFilesAccessSettings());
-            builder.SetNegativeButton("Guardar en carpeta privada", (_, _) => { });
+            var json = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                try { File.Delete(path); } catch { }
+                return;
+            }
 
-            using var dialog = builder.Create();
-            dialog?.Show();
+            try
+            {
+                var store = server.Store;
+                var target = ResolveAndroidDownloadsDirectory();
+                if (target is not null &&
+                    !string.Equals(store.DownloadsDirectory, target, StringComparison.Ordinal))
+                {
+                    await store.RefreshDefaultDownloadsDirectoryAsync().ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+            }
+
+            if (server.ResumePendingDownload(json))
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _pendingDownloadProcessing, 0);
+        }
+    }
+
+    private string? GetPendingDownloadPath()
+    {
+        var dataDir = _server?.Store.DataDirectory;
+        return string.IsNullOrWhiteSpace(dataDir)
+            ? null
+            : Path.Combine(dataDir, "pending-download.json");
+    }
+
+    private void SavePendingDownload(string json)
+    {
+        try
+        {
+            var path = GetPendingDownloadPath();
+            if (path is null)
+            {
+                return;
+            }
+
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, path, overwrite: true);
         }
         catch
         {
         }
     }
 
-    private void OpenAllFilesAccessSettings()
+    private void DeletePendingDownload()
+    {
+        try
+        {
+            var path = GetPendingDownloadPath();
+            if (path is not null && File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void EnsureNotificationPermission()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(33) || IsFinishing)
+        {
+            return;
+        }
+
+        try
+        {
+            if (CheckSelfPermission(global::Android.Manifest.Permission.PostNotifications) != Permission.Granted)
+            {
+                RequestPermissions(
+                    new[] { global::Android.Manifest.Permission.PostNotifications },
+                    NotificationPermissionRequestCode);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private bool OpenAllFilesAccessSettings()
     {
         if (!OperatingSystem.IsAndroidVersionAtLeast(30))
         {
-            return;
+            return false;
         }
 
 #pragma warning disable CA1416 // Solo se invoca en Android 11+.
@@ -319,15 +544,18 @@ public class MainActivity : Activity
                 global::Android.Provider.Settings.ActionManageAppAllFilesAccessPermission,
                 AndroidUri.Parse("package:" + PackageName));
             StartActivity(intent);
+            return true;
         }
         catch
         {
             try
             {
                 StartActivity(new Intent(global::Android.Provider.Settings.ActionManageAllFilesAccessPermission));
+                return true;
             }
             catch
             {
+                return false;
             }
         }
 #pragma warning restore CA1416
@@ -1877,15 +2105,6 @@ public class MainActivity : Activity
 
     private void OnDownloadStateChanged(bool isDownloading, string? title, double progressPct, int queuedCount)
     {
-        if (isDownloading && !_privateDownloadsWarningShown && !HasPublicDownloadsAccess())
-        {
-            _privateDownloadsWarningShown = true;
-            RunOnUiThread(() => Toast.MakeText(
-                this,
-                "Sin acceso a Descargas, el capítulo se guarda en el almacenamiento privado de AnimeW.",
-                ToastLength.Long)?.Show());
-        }
-
         var now = DateTimeOffset.UtcNow;
         if (isDownloading && _fgDownloadServiceActive && (now - _lastNotifUpdateUtc).TotalMilliseconds < 1200)
         {

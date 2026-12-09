@@ -203,7 +203,13 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
   - API 29: `requestLegacyExternalStorage="true"` + permiso `WRITE_EXTERNAL_STORAGE` en runtime.
   - API 30+: permiso `MANAGE_EXTERNAL_STORAGE` concedido.
 - Si no hay permiso: almacenamiento privado de la app.
-- La app muestra un diálogo al arrancar y abre `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`.
+- El permiso se pide al iniciar la primera descarga: diálogo propio y salto a
+  `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`. En Android 13+ también se
+  solicita `POST_NOTIFICATIONS`.
+- Como Android mata el proceso al cambiar `MANAGE_EXTERNAL_STORAGE`, el pedido se guarda
+  en `pending-download.json` y se encola al volver de Ajustes o al reiniciar la app.
+- Si el usuario elige "Continuar en privado", la descarga se hace en el almacenamiento
+  privado sin volver a preguntar en esa sesión.
 - Al conceder el permiso, `MainActivity` mueve los capítulos que quedaron en el
   almacenamiento privado a `Download/AnimeW` y refresca la carpeta activa.
 - Al volver de Ajustes (`OnResume`) se llama `RefreshDefaultDownloadsDirectoryAsync()`.
