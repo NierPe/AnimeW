@@ -130,9 +130,9 @@ dotnet run --project AnimeW.Tests\AnimeW.Tests.csproj -c Debug --no-build -- --s
 ```
 
 Resultados esperados de referencia:
-- `--hls-test`: **8/8** (incluye salida `.mp4` cuando ffmpeg está disponible).
+- `--hls-test`: **9/9** (incluye salida `.mp4` cuando ffmpeg está disponible y fase `done` al remuxear).
 - `--hls-route-test`: **15/15** (servidor Android real en proceso, Range, guardar mientras reproduce, descarga por cola).
-- `--downloads-test`: **15/15** (cola, cancelación, batch, sin reproducciones fantasma).
+- `--downloads-test`: **18/18** (cola, cancelación, batch, reinicio del worker, estado/progreso visibles, sin reproducciones fantasma).
 - `--subtitle-test`: **11/11** (SRT/ASS/VTT a WebVTT, Latin-1 de respaldo).
 
 `--serve` arranca el servidor de pruebas Android y deja la URL en `ANDROID_SERVER_URL=...`.
@@ -157,7 +157,10 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
   - En local, copiar `AnimeW.Android/signing.local.props.example` a `signing.local.props` (ignorado por git) con las claves reales.
   - Sin keystore el build sale sin firmar, así que los PRs de fork no necesitan secrets.
 - Antes de crear un tag nuevo: subir `main`, verificar que CI pasó y crear el tag (`git tag vX.Y && git push origin vX.Y`). Un tag ya existente no vuelve a disparar el workflow.
-- La versión base unificada es `2.7.0`; el próximo tag debe ser mayor (ej. `v2.8`). `v1.8` ya existe y no debe reutilizarse.
+- La versión base unificada es `2.8.0`; el próximo tag debe ser mayor (ej. `v2.9`). Un tag existente no se reutiliza.
+- `Directory.Build.props` deriva `AnimeWVersionCode` de `Version` (`major*10000 + minor*100 + patch`); Android lo usa como `ApplicationVersion` cuando no se pasa por línea de comandos. El tag sobreescribe `Version` y el workflow fija `ApplicationVersion` con el mismo cálculo.
+- `IncludeSourceRevisionInInformationalVersion=false`: la versión reportada por el updater no lleva `+hash`, así que compara y muestra exactamente el tag.
+- El paso **Verify release files** del release falla si `ProductVersion` del binario Windows o `versionName` del APK no coinciden con el tag. Sin eso, el updater puede ofrecer la misma versión en bucle.
 - Por pedido explícito del usuario, **no subir artifacts a GitHub Actions**: todo va directo al Release para no consumir el storage gratuito.
 
 ---
@@ -189,6 +192,13 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 - fMP4: init + segmentos → `.mp4` directo.
 - Audio separado: Windows remuxea el master local con ffmpeg; Android sin ffmpeg deja carpeta HLS reproducible (caso borde).
 - Nunca mostrar el `.ts` intermedio en Descargas.
+
+### Progreso y cola
+- La cola se procesa en serie con un worker (`RunDownloadQueueLoopAsync`); al vaciarse, si llegó un elemento durante el cierre, el worker se relanza para no dejar descargas colgadas.
+- `DownloadQueueItemDto.State`: `starting` → `downloading` → `remuxing` → `finalizing`. La UI muestra "Remuxeando a MP4…" mientras `HlsSession.Phase == "remuxing"` (segmentos al 100 %, ffmpeg/MediaMuxer trabajando) y "Preparando archivo final…" al cerrar la sesión.
+- El porcentaje nunca retrocede a 0 al terminar: la cola conserva el último progreso del elemento activo.
+- Velocidad: `HlsSession` mide bytes de red en vivo y aplica un EMA de 500 ms; `TorrentStreamService.SmoothDownloadSpeed` suaviza la muestra cada 400 ms. La UI además interpola porcentaje y velocidad entre ticks de 800 ms.
+- La vista de Descargas no recorre la carpeta en cada tick: solo refresca el listado cuando cambia el elemento activo.
 
 ### Buffering
 - LibVLC: `:network-caching=3000`.

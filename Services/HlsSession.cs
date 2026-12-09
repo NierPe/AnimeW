@@ -56,6 +56,12 @@ public sealed class HlsSession : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Task<byte[]>> _keyTasks = new(StringComparer.Ordinal);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _errorLock = new();
+    private readonly object _speedLock = new();
+    private long _networkBytes;
+    private long _speedLastBytes;
+    private long _speedLastMs;
+    private long _speedEma;
+    private volatile string _phase = "downloading";
     private HlsMasterInfo? _master;
     private HlsVariant? _chosenVariant;
     private int _targetDuration = 10;
@@ -156,19 +162,52 @@ public sealed class HlsSession : IAsyncDisposable
         }
     }
 
+    /// <summary>Fase actual del motor: "downloading", "remuxing" o "done".</summary>
+    public string Phase => _phase;
+
     public HlsProgressSnapshot GetProgress()
     {
         var total = _renditions.Sum(r => r.Segments.Count);
         var done = _renditions.Sum(r => Volatile.Read(ref r.CompletedCount));
         var bytes = _renditions.Sum(r => Interlocked.Read(ref r.DownloadedBytes));
-        var seconds = Math.Max(0.25, _clock.Elapsed.TotalSeconds);
-        var speed = (long)(bytes / seconds);
+        var networkBytes = Interlocked.Read(ref _networkBytes);
+
+        long speed;
+        lock (_speedLock)
+        {
+            var nowMs = _clock.ElapsedMilliseconds;
+            var dtMs = nowMs - _speedLastMs;
+            if (dtMs >= 500)
+            {
+                var delta = networkBytes - _speedLastBytes;
+                if (delta < 0)
+                {
+                    delta = 0;
+                }
+
+                var instant = (long)(delta * 1000.0 / dtMs);
+                // Suavizado exponencial: los segmentos terminan en ráfagas y el
+                // valor instantáneo saltaría demasiado en la UI.
+                _speedEma = _speedEma <= 0 ? instant : (long)(_speedEma * 0.55 + instant * 0.45);
+                _speedLastBytes = networkBytes;
+                _speedLastMs = nowMs;
+            }
+
+            speed = _speedEma;
+        }
+
+        var isComplete = total > 0 && done >= total;
+        if (isComplete && !string.Equals(_phase, "remuxing", StringComparison.Ordinal))
+        {
+            speed = 0;
+        }
+
         return new HlsProgressSnapshot(
             total,
             done,
             bytes,
-            speed,
-            total > 0 && done >= total,
+            Math.Max(0, speed),
+            isComplete,
             ErrorMessage);
     }
 
@@ -331,6 +370,22 @@ public sealed class HlsSession : IAsyncDisposable
     public async Task<string?> FinalizeDownloadAsync(string downloadsDir, string title, CancellationToken ct)
     {
         await WaitForCompletionAsync(ct).ConfigureAwait(false);
+
+        // Todos los segmentos están en disco: desde aquí solo queda concatenar y
+        // remuxear. La UI usa esta fase para no mostrar "descargando" al 100%.
+        _phase = "remuxing";
+        try
+        {
+            return await FinalizeCoreAsync(downloadsDir, title, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _phase = "done";
+        }
+    }
+
+    private async Task<string?> FinalizeCoreAsync(string downloadsDir, string title, CancellationToken ct)
+    {
         Directory.CreateDirectory(downloadsDir);
 
         var safeName = SanitizeFileName(title);
@@ -931,7 +986,21 @@ public sealed class HlsSession : IAsyncDisposable
                     throw new HttpRequestException($"HTTP {(int)response.StatusCode} al descargar segmento HLS.");
                 }
 
-                var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                // Se contabilizan los bytes según llegan para que la velocidad
+                // no dependa de cuándo termina cada segmento.
+                var buffer = new byte[64 * 1024];
+                using var accumulated = new MemoryStream();
+                await using (var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+                {
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                    {
+                        accumulated.Write(buffer, 0, read);
+                        Interlocked.Add(ref _networkBytes, read);
+                    }
+                }
+
+                var bytes = accumulated.ToArray();
 
                 if (rangeLength is > 0 &&
                     response.StatusCode == HttpStatusCode.OK &&

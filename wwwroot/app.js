@@ -56,7 +56,11 @@
     suggestTimer: null,
     activeMetaSeries: null,
     activeMetaEpisodeFilter: "ALL",
-    activeLibraryTab: "all"
+    activeLibraryTab: "all",
+    downloadsRenderSig: "",
+    displayedDlPct: null,
+    displayedDlSpeed: null,
+    lastDlActiveId: null
   };
 
   const el = {
@@ -352,6 +356,14 @@
     if (navName !== "downloads" && state.downloadsPollTimer) {
       clearTimeout(state.downloadsPollTimer);
       state.downloadsPollTimer = null;
+    }
+    if (navName === "downloads" && state.globalDlPollTimer) {
+      // La vista de Descargas ya tiene su propio poll: no duplicar peticiones.
+      clearTimeout(state.globalDlPollTimer);
+      state.globalDlPollTimer = null;
+    }
+    if (navName !== "downloads" && (state.activeDownload || (state.seasonQueue?.length ?? 0) > 0)) {
+      ensureGlobalDownloadTracker();
     }
     const awSubViews = new Set(["nsfw"]);
     for (const b of el.railBtns) {
@@ -703,6 +715,30 @@
     return `${Math.round(bps)} B/s`;
   }
 
+  // La UI suaviza el porcentaje y la velocidad: el backend entrega valores
+  // reales por muestras y sin esta interpolación la barra daba saltos.
+  function easeDownloadProgress(target) {
+    const t = Math.max(0, Math.min(100, Number(target) || 0));
+    if (state.displayedDlPct === null || !Number.isFinite(state.displayedDlPct)) {
+      state.displayedDlPct = t;
+      return t;
+    }
+    const diff = t - state.displayedDlPct;
+    state.displayedDlPct = Math.abs(diff) < 0.05 ? t : state.displayedDlPct + diff * 0.35;
+    return state.displayedDlPct;
+  }
+
+  function easeDownloadSpeed(target) {
+    const t = Math.max(0, Number(target) || 0);
+    if (state.displayedDlSpeed === null || !Number.isFinite(state.displayedDlSpeed)) {
+      state.displayedDlSpeed = t;
+      return t;
+    }
+    const diff = t - state.displayedDlSpeed;
+    state.displayedDlSpeed = Math.abs(diff) < 512 ? t : state.displayedDlSpeed + diff * 0.35;
+    return state.displayedDlSpeed;
+  }
+
   function extractSeriesAndEpFromDownloadTitle(rawTitle) {
     const clean = (rawTitle || "").replace(/^\[[^\]]+\]\s*/, "").trim();
     const epMatch = clean.match(/\s*(?:—|-|–)?\s*(?:Ep\.?|Episodio|Cap\.?|E)\s*0*(\d+(?:\.\d+)?)\b.*$/i)
@@ -767,10 +803,7 @@
       state.downloadsPollTimer = null;
     }
 
-    const [, queueSnap] = await Promise.all([
-      refreshDownloads(),
-      api("/api/downloads/queue").catch(() => null)
-    ]);
+    const queueSnap = await api("/api/downloads/queue").catch(() => null);
 
     if (queueSnap) {
       applyQueueSnapshot(queueSnap);
@@ -781,25 +814,47 @@
     const completedHeading = document.getElementById("completedDownloadsHeading");
 
     const activeItem = queueSnap?.active || null;
+    const activeItemId = activeItem?.id || null;
     const isActivelyDownloading = Boolean(activeItem);
     const queuedWaiting = Array.isArray(queueSnap?.queued) ? queueSnap.queued : [];
+
+    // El listado de archivos solo cambia al empezar/terminar una descarga; no
+    // hace falta recorrer la carpeta en cada tick de progreso.
+    if (!isPollTick || activeItemId !== state.lastDlActiveId) {
+      await refreshDownloads();
+      state.lastDlActiveId = activeItemId;
+    }
 
     const allFiles = state.downloads || [];
     const completedDownloads = allFiles.filter((d) => !d.isDownloading);
 
+    const isRemuxing = activeItem?.state === "remuxing";
+    const isFinalizing = activeItem?.state === "finalizing";
+    const isTransitioning = isRemuxing || isFinalizing;
+
     const sig = [
-      isActivelyDownloading ? `1:${activeItem.id}:${activeItem.title || ""}` : "0",
+      isActivelyDownloading ? `1:${activeItem.id}:${activeItem.state || "downloading"}:${activeItem.title || ""}` : "0",
       queuedWaiting.map((q) => `${q.id}:${q.title}`).join("|"),
       completedDownloads.map((d) => d.fileName).join("|")
     ].join("::");
 
     const pct = Math.max(0, Math.min(100, Number(activeItem?.progress ?? 0)));
-    const rounded = Math.round(pct);
-    const speedStr = formatDownloadSpeed(activeItem?.downloadSpeedBytes);
+    const displayPct = easeDownloadProgress(isRemuxing ? 100 : pct);
+    const displaySpeed = easeDownloadSpeed(isTransitioning ? 0 : (activeItem?.downloadSpeedBytes || 0));
+    const rounded = Math.round(displayPct);
     const metaParts = [];
-    if (speedStr) metaParts.push(speedStr);
-    if (activeItem?.seeds > 0) metaParts.push(`${activeItem.seeds} seeds`);
-    metaParts.push(`${pct.toFixed(1)}%`);
+    if (isRemuxing) {
+      metaParts.push("Remuxeando a MP4…");
+    } else if (isFinalizing) {
+      metaParts.push("Preparando archivo final…");
+    } else if (activeItem?.state === "starting") {
+      metaParts.push("Iniciando descarga…");
+    } else {
+      const speedStr = formatDownloadSpeed(displaySpeed);
+      if (speedStr) metaParts.push(speedStr);
+      if (activeItem?.seeds > 0) metaParts.push(`${activeItem.seeds} seeds`);
+      metaParts.push(`${displayPct.toFixed(1)}%`);
+    }
     if (queuedWaiting.length > 0) {
       metaParts.push(`+${queuedWaiting.length} en cola`);
     }
@@ -810,16 +865,23 @@
         const barFill = document.getElementById("activeDlBarFill");
         const ring = document.getElementById("activeDlRing");
         if (subEl) subEl.textContent = metaParts.join(" · ");
-        if (barFill) barFill.style.width = `${pct.toFixed(1)}%`;
+        if (barFill) {
+          barFill.style.width = isRemuxing ? "100%" : `${displayPct.toFixed(1)}%`;
+          barFill.classList.toggle("dl-bar-remux", isRemuxing);
+        }
         if (ring) {
-          setQuickDownloadRing(ring, pct);
-          ring.title = `Descargando: ${rounded}%`;
+          setQuickDownloadRing(ring, isRemuxing ? 100 : displayPct);
+          ring.title = isRemuxing
+            ? "Remuxeando a MP4…"
+            : isFinalizing
+              ? "Preparando archivo final…"
+              : `Descargando: ${rounded}%`;
         }
       }
       if ((isActivelyDownloading || queuedWaiting.length > 0) && state.activeNav === "downloads") {
         state.downloadsPollTimer = setTimeout(() => {
           if (state.activeNav === "downloads") renderDownloadsView(true);
-        }, 900);
+        }, 800);
       }
       return;
     }
@@ -860,7 +922,8 @@
         barTrack.style.cssText = "margin-top:8px;height:6px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;";
         const barFill = document.createElement("div");
         barFill.id = "activeDlBarFill";
-        barFill.style.cssText = `height:100%;width:${pct.toFixed(1)}%;background:linear-gradient(90deg,#f47521,#ff9f43);border-radius:999px;transition:width 0.35s ease;`;
+        barFill.style.cssText = `height:100%;width:${isRemuxing ? 100 : displayPct.toFixed(1)}%;background:linear-gradient(90deg,#f47521,#ff9f43);border-radius:999px;transition:width 0.35s ease;`;
+        if (isRemuxing) barFill.classList.add("dl-bar-remux");
         barTrack.appendChild(barFill);
 
         info.append(titleEl, subEl, barTrack);
@@ -868,8 +931,12 @@
         const ring = document.createElement("div");
         ring.id = "activeDlRing";
         ring.style.cssText = "width:42px;height:42px;flex-shrink:0;";
-        setQuickDownloadRing(ring, pct);
-        ring.title = `Descargando: ${rounded}%`;
+        setQuickDownloadRing(ring, isRemuxing ? 100 : displayPct);
+        ring.title = isRemuxing
+          ? "Remuxeando a MP4…"
+          : isFinalizing
+            ? "Preparando archivo final…"
+            : `Descargando: ${rounded}%`;
 
         const cancelDlBtn = document.createElement("button");
         cancelDlBtn.type = "button";
@@ -2195,9 +2262,22 @@
 
   function applyQueueSnapshot(snap) {
     if (!snap) return;
+    const previousId = state.activeDownload?.id || null;
     state.activeDownload = snap.active
-      ? { id: snap.active.id, title: snap.active.title, progress: Number(snap.active.progress ?? 0) }
+      ? {
+          id: snap.active.id,
+          title: snap.active.title,
+          progress: Number(snap.active.progress ?? 0),
+          state: snap.active.state || "downloading",
+          downloadSpeedBytes: Number(snap.active.downloadSpeedBytes ?? 0)
+        }
       : null;
+
+    if ((state.activeDownload?.id || null) !== previousId) {
+      state.displayedDlPct = snap.active ? Number(snap.active.progress ?? 0) : null;
+      state.displayedDlSpeed = snap.active ? Number(snap.active.downloadSpeedBytes ?? 0) : null;
+    }
+
     state.seasonQueue = Array.isArray(snap.queued) ? snap.queued : [];
     state.seasonQueueRunning = Boolean(snap.active || state.seasonQueue.length > 0);
     syncQuickDownloadButtonsInDom();

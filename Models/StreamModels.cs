@@ -207,6 +207,8 @@ public sealed class StreamSessionStatus
     public double ActiveFileProgress { get; set; }
     public bool IsSavingAsDownload { get; set; }
     public long DownloadSpeedBytes { get; set; }
+    /// <summary>Fase de la descarga activa: "downloading", "remuxing" o "done".</summary>
+    public string? DownloadPhase { get; set; }
     public long UploadSpeedBytes { get; set; }
     public int Seeds { get; set; }
     public int Leechs { get; set; }
@@ -380,6 +382,7 @@ public sealed class DownloadQueueItemDto
     public string Title { get; set; } = string.Empty;
     public string? AnimeTitle { get; set; }
     public string? EpisodeTag { get; set; }
+    /// <summary>queued | downloading | remuxing | finalizing</summary>
     public string State { get; set; } = "queued";
     public double Progress { get; set; }
     public long DownloadSpeedBytes { get; set; }

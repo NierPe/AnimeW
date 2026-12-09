@@ -88,6 +88,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private string? _directStreamReferer;
     private double _directDownloadPercent;
     private long _directDownloadSpeedBytes;
+    private readonly object _speedSmoothLock = new();
+    private double _smoothedDownloadSpeed;
+    private long _speedSampleAtMs;
     private double _maxActiveFileProgress;
     private bool _isDownloadOnlySession;
     private int _directDownloadStarted;
@@ -106,6 +109,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
     private readonly List<QueuedDownloadEntry> _downloadQueue = [];
     private QueuedDownloadEntry? _activeQueuedEntry;
     private CancellationTokenSource? _activeQueuedItemCts;
+    private double _lastActiveQueuedProgress;
     private Task? _downloadQueueWorker;
 
     public event Action<bool, string?, double, int>? DownloadStateChanged;
@@ -219,6 +223,9 @@ public sealed class TorrentStreamService : IAsyncDisposable
         var magnetUri = request.MagnetUri;
         var webPageUrl = request.WebStreamPageUrl;
         var directUrl = request.DirectStreamUrl;
+
+        _lastActiveQueuedProgress = 0;
+        ResetSpeedSmoothing();
 
         var isWebStream = !string.IsNullOrWhiteSpace(directUrl) || !string.IsNullOrWhiteSpace(webPageUrl);
         if (!isWebStream && string.IsNullOrWhiteSpace(torrentUrl) && string.IsNullOrWhiteSpace(magnetUri))
@@ -1056,6 +1063,52 @@ public sealed class TorrentStreamService : IAsyncDisposable
         return !string.IsNullOrEmpty(na) && na == nb;
     }
 
+    /// <summary>
+    /// Suaviza la velocidad mostrada para que la UI no baile con cada muestra.
+    /// Se recalcula como mucho cada 400 ms y conserva el último valor entre medias.
+    /// </summary>
+    private long SmoothDownloadSpeed(long rawBytesPerSecond)
+    {
+        var now = Environment.TickCount64;
+        lock (_speedSmoothLock)
+        {
+            var raw = Math.Max(0, rawBytesPerSecond);
+            if (_speedSampleAtMs == 0)
+            {
+                _smoothedDownloadSpeed = raw;
+                _speedSampleAtMs = now;
+                return raw;
+            }
+
+            if (now - _speedSampleAtMs >= 400)
+            {
+                if (raw <= 0)
+                {
+                    _smoothedDownloadSpeed *= 0.45;
+                }
+                else
+                {
+                    _smoothedDownloadSpeed = _smoothedDownloadSpeed <= 0
+                        ? raw
+                        : _smoothedDownloadSpeed * 0.65 + raw * 0.35;
+                }
+
+                _speedSampleAtMs = now;
+            }
+
+            return (long)Math.Round(Math.Max(0, _smoothedDownloadSpeed));
+        }
+    }
+
+    private void ResetSpeedSmoothing()
+    {
+        lock (_speedSmoothLock)
+        {
+            _smoothedDownloadSpeed = 0;
+            _speedSampleAtMs = 0;
+        }
+    }
+
     private void NotifyDownloadStateChanged()
     {
         try
@@ -1063,7 +1116,17 @@ public sealed class TorrentStreamService : IAsyncDisposable
             var snap = GetDownloadQueueSnapshot();
             if (snap.Active is not null)
             {
-                DownloadStateChanged?.Invoke(true, snap.Active.Title, snap.Active.Progress, snap.Queued.Count);
+                var title = snap.Active.Title;
+                if (string.Equals(snap.Active.State, "remuxing", StringComparison.OrdinalIgnoreCase))
+                {
+                    title = $"{title} · Remuxeando";
+                }
+                else if (string.Equals(snap.Active.State, "finalizing", StringComparison.OrdinalIgnoreCase))
+                {
+                    title = $"{title} · Preparando archivo";
+                }
+
+                DownloadStateChanged?.Invoke(true, title, snap.Active.Progress, snap.Queued.Count);
             }
             else if (snap.Queued.Count > 0)
             {
@@ -1080,35 +1143,45 @@ public sealed class TorrentStreamService : IAsyncDisposable
     public DownloadQueueSnapshot GetDownloadQueueSnapshot()
     {
         var st = BuildStatusSnapshot();
-        var isActiveDl = st.Active && st.IsSavingAsDownload && st.ActiveFileProgress < 99.9;
+        var isRemuxing = string.Equals(st.DownloadPhase, "remuxing", StringComparison.OrdinalIgnoreCase);
+        var activeProgress = st.ActiveFileProgress;
+        var isActiveDl = st.Active && st.IsSavingAsDownload && (activeProgress < 99.9 || isRemuxing);
 
         lock (_queueLock)
         {
             DownloadQueueItemDto? activeDto = null;
             if (isActiveDl)
             {
+                if (activeProgress > _lastActiveQueuedProgress)
+                {
+                    _lastActiveQueuedProgress = activeProgress;
+                }
+
                 activeDto = new DownloadQueueItemDto
                 {
                     Id = _activeQueuedEntry?.Id ?? "active",
                     Title = !string.IsNullOrWhiteSpace(st.Title) ? st.Title : (_activeQueuedEntry?.Title ?? "Descargando..."),
                     AnimeTitle = _activeQueuedEntry?.Request.AnimeTitle,
                     EpisodeTag = _activeQueuedEntry?.Request.EpisodeTag,
-                    State = "downloading",
-                    Progress = st.ActiveFileProgress,
-                    DownloadSpeedBytes = st.DownloadSpeedBytes,
-                    Seeds = st.Seeds
+                    State = isRemuxing ? "remuxing" : "downloading",
+                    Progress = isRemuxing ? Math.Max(100, activeProgress) : activeProgress,
+                    DownloadSpeedBytes = isRemuxing ? 0 : st.DownloadSpeedBytes,
+                    Seeds = isRemuxing ? 0 : st.Seeds
                 };
             }
             else if (_activeQueuedEntry is not null)
             {
+                // La sesión ya se detuvo pero la entrada sigue viva mientras se
+                // copia/mueve el archivo final. No retroceder el porcentaje a 0.
+                var nearEnd = Math.Max(_lastActiveQueuedProgress, st.Active ? activeProgress : 0);
                 activeDto = new DownloadQueueItemDto
                 {
                     Id = _activeQueuedEntry.Id,
                     Title = _activeQueuedEntry.Title,
                     AnimeTitle = _activeQueuedEntry.Request.AnimeTitle,
                     EpisodeTag = _activeQueuedEntry.Request.EpisodeTag,
-                    State = "downloading",
-                    Progress = 0,
+                    State = isRemuxing ? "remuxing" : nearEnd > 0 ? "finalizing" : "starting",
+                    Progress = isRemuxing ? Math.Max(100, nearEnd) : nearEnd,
                     DownloadSpeedBytes = 0,
                     Seeds = 0
                 };
@@ -1247,6 +1320,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 next = _downloadQueue[0];
                 _downloadQueue.RemoveAt(0);
                 _activeQueuedEntry = next;
+                _lastActiveQueuedProgress = 0;
                 _activeQueuedItemCts?.Dispose();
                 itemCts = new CancellationTokenSource();
                 _activeQueuedItemCts = itemCts;
@@ -1309,7 +1383,22 @@ public sealed class TorrentStreamService : IAsyncDisposable
             }
         }
 
-        NotifyDownloadStateChanged();
+        // Si llegó un elemento justo cuando este worker iba a terminar, el
+        // enqueue lo vio en ejecución y no arrancó otro: hay que relanzarlo.
+        var restarted = false;
+        lock (_queueLock)
+        {
+            if (_downloadQueue.Count > 0)
+            {
+                _downloadQueueWorker = Task.Run(RunDownloadQueueLoopAsync);
+                restarted = true;
+            }
+        }
+
+        if (!restarted)
+        {
+            NotifyDownloadStateChanged();
+        }
     }
 
     public async Task DetachPlaybackToBackgroundDownloadAsync()
@@ -1569,7 +1658,21 @@ public sealed class TorrentStreamService : IAsyncDisposable
             var sw = System.Diagnostics.Stopwatch.StartNew();
             long lastSampleBytes = 0;
             var lastSampleMs = 0L;
+            var lastNotifyMs = 0L;
             var speedLock = new object();
+
+            // La notificación/estado de Android también debe avanzar en descargas
+            // directas, que no pasan por el bucle de la cola.
+            void NotifyProgressThrottled()
+            {
+                var now = sw.ElapsedMilliseconds;
+                var last = Volatile.Read(ref lastNotifyMs);
+                if (now - last >= 1000 &&
+                    Interlocked.CompareExchange(ref lastNotifyMs, now, last) == last)
+                {
+                    NotifyDownloadStateChanged();
+                }
+            }
 
             void RecordBytes(int n)
             {
@@ -1631,6 +1734,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                                 await RandomAccess.WriteAsync(handle, buf.AsMemory(0, read), offset, ct);
                                 offset += read;
                                 RecordBytes(read);
+                                NotifyProgressThrottled();
                             }
                         }, ct);
                     }
@@ -1660,6 +1764,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     {
                         await dst.WriteAsync(buffer.AsMemory(0, read), ct);
                         RecordBytes(read);
+                        NotifyProgressThrottled();
                     }
                 }
             }
@@ -1813,6 +1918,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
         _directStreamReferer = null;
         _directDownloadPercent = 0;
         _directDownloadSpeedBytes = 0;
+        ResetSpeedSmoothing();
         _maxActiveFileProgress = 0;
         Interlocked.Exchange(ref _directDownloadStarted, 0);
         Interlocked.Exchange(ref _torrentFinalizedToDownloads, 0);
@@ -1859,7 +1965,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 Progress = 100,
                 ActiveFileProgress = progress.Percent,
                 IsSavingAsDownload = _keepAsDownload,
-                DownloadSpeedBytes = progress.SpeedBytesPerSecond,
+                DownloadSpeedBytes = SmoothDownloadSpeed(progress.SpeedBytesPerSecond),
+                DownloadPhase = _keepAsDownload ? hls.Phase : null,
                 StreamUrl = hls.RelativePlaybackPath,
                 IsHls = true,
                 HlsCachedSegments = progress.CompletedSegments,
@@ -1884,7 +1991,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     Progress = 100,
                     ActiveFileProgress = _keepAsDownload ? Math.Round(_directDownloadPercent, 1) : 0,
                     IsSavingAsDownload = _keepAsDownload,
-                    DownloadSpeedBytes = _keepAsDownload ? _directDownloadSpeedBytes : 0,
+                    DownloadSpeedBytes = _keepAsDownload ? SmoothDownloadSpeed(_directDownloadSpeedBytes) : 0,
+                    DownloadPhase = _keepAsDownload ? "downloading" : null,
                     StreamUrl = $"/api/proxy-stream/{_sessionId}",
                     ErrorMessage = _errorMessage
                 };
@@ -1991,7 +2099,8 @@ public sealed class TorrentStreamService : IAsyncDisposable
             Progress = Math.Round(manager.Progress, 2),
             ActiveFileProgress = rawActivePct,
             IsSavingAsDownload = _keepAsDownload,
-            DownloadSpeedBytes = manager.Monitor.DownloadRate,
+            DownloadSpeedBytes = SmoothDownloadSpeed(manager.Monitor.DownloadRate),
+            DownloadPhase = _keepAsDownload ? "downloading" : null,
             UploadSpeedBytes = manager.Monitor.UploadRate,
             Seeds = manager.Peers.Seeds,
             Leechs = manager.Peers.Leechs,

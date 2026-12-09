@@ -590,6 +590,7 @@ static async Task<int> RunHlsTestAsync(string? url)
         var exists = dest is not null && (File.Exists(dest) || Directory.Exists(dest));
         var size = dest is not null && File.Exists(dest) ? new FileInfo(dest).Length : 0;
         Check(exists && size > 0, $"Archivo final generado: {dest} ({size / (1024.0 * 1024.0):0.00} MB)");
+        Check(hls.Phase == "done", $"La fase del motor termina en 'done' (fase={hls.Phase})");
 
         if (ToolLocatorService.HasFfmpeg)
         {
@@ -800,7 +801,36 @@ static async Task<int> RunDownloadQueueTestsAsync()
         Check(ep6Path is not null && new FileInfo(ep6Path).Length == payloadSize && ep7Path is not null && new FileInfo(ep7Path).Length == payloadSize,
             "Detached player download (Ep 6) and queued Ep 7 both completed without stomping each other");
 
-        foreach (var extra in new[] { ep4Title, ep5Title, ep6Title, ep7Title })
+        // Cola vacía + nuevo elemento: el worker debe relanzarse (carrera de cierre).
+        var ep8Title = $"{testPrefix} — Ep. 8";
+        await apiHttp.PostAsJsonAsync("/api/downloads/start", new StartStreamRequest(ep8Title, null, null, DirectStreamUrl: $"http://127.0.0.1:{mockPort}/slow8.mp4", DownloadOnly: true));
+
+        string? ep8Path = null;
+        var sawActiveEp8 = false;
+        var sawDownloadingState = false;
+        var sawProgress = false;
+        for (var i = 0; i < 100; i++)
+        {
+            ep8Path = srv.Streamer.FindExistingDownloadedFile(ep8Title);
+            var qNow = await apiHttp.GetFromJsonAsync<DownloadQueueSnapshot>("/api/downloads/queue");
+            if (qNow?.Active is { } a && a.Title == ep8Title)
+            {
+                sawActiveEp8 = true;
+                if (a.State == "downloading") sawDownloadingState = true;
+                if (a.Progress > 0) sawProgress = true;
+            }
+            if (ep8Path is not null && qNow?.Active is null && (qNow?.Queued.Count ?? 0) == 0)
+                break;
+            await Task.Delay(250);
+        }
+
+        Check(sawActiveEp8, "El worker de la cola se relanza tras vaciarse");
+        Check(sawDownloadingState && sawProgress,
+            $"La cola reporta estado y progreso durante la descarga (estado={sawDownloadingState}, progreso={sawProgress})");
+        Check(ep8Path is not null && new FileInfo(ep8Path).Length == payloadSize,
+            "Nueva descarga encolada después de vaciar la cola se completa");
+
+        foreach (var extra in new[] { ep4Title, ep5Title, ep6Title, ep7Title, ep8Title })
         {
             var fPath = srv.Streamer.FindExistingDownloadedFile(extra);
             if (fPath is not null && File.Exists(fPath)) { try { File.Delete(fPath); } catch { } }

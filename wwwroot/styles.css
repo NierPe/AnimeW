@@ -5492,3 +5492,28 @@ body.big-picture-mode .poster-wall-grid {
   vertical-align: middle;
   margin-right: 5px;
 }
+
+/* Barra de descarga en fase de remux: el avance ya es 100%, se muestra actividad. */
+.dl-bar-remux {
+  position: relative;
+  overflow: hidden;
+  background: rgba(244, 117, 33, 0.25) !important;
+}
+
+.dl-bar-remux::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, #ff9f43, transparent);
+  animation: dl-remux-sweep 1.15s linear infinite;
+}
+
+@keyframes dl-remux-sweep {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}

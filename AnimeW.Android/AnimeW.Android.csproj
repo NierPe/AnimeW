@@ -16,7 +16,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>com.nierpe.animew</ApplicationId>
-    <ApplicationVersion>9</ApplicationVersion>
+    <ApplicationVersion Condition="'$(ApplicationVersion)' == ''">$(AnimeWVersionCode)</ApplicationVersion>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <ApplicationTitle>AnimeW</ApplicationTitle>

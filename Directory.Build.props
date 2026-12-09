@@ -1,6 +1,18 @@
 <Project>
   <!-- Versión única de AnimeW para Windows, Android y tests. -->
   <PropertyGroup>
-    <Version>2.7.0</Version>
+    <Version>2.8.0</Version>
+    <!-- Sin "+hash": la versión mostrada y la que compara el updater deben ser limpias. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+
+    <!-- versionCode Android derivado de Version: major*10000 + minor*100 + patch -->
+    <AnimeWVersionMajor>$([System.Version]::Parse('$(Version)').Major)</AnimeWVersionMajor>
+    <AnimeWVersionMinor>$([System.Version]::Parse('$(Version)').Minor)</AnimeWVersionMinor>
+    <AnimeWVersionPatch>$([System.Version]::Parse('$(Version)').Build)</AnimeWVersionPatch>
+    <AnimeWVersionPatch Condition="'$(AnimeWVersionPatch)' == '-1'">0</AnimeWVersionPatch>
+    <AnimeWVersionMajorPart>$([MSBuild]::Multiply($(AnimeWVersionMajor), 10000))</AnimeWVersionMajorPart>
+    <AnimeWVersionMinorPart>$([MSBuild]::Multiply($(AnimeWVersionMinor), 100))</AnimeWVersionMinorPart>
+    <AnimeWVersionBase>$([MSBuild]::Add($(AnimeWVersionMajorPart), $(AnimeWVersionMinorPart)))</AnimeWVersionBase>
+    <AnimeWVersionCode>$([MSBuild]::Add($(AnimeWVersionBase), $(AnimeWVersionPatch)))</AnimeWVersionCode>
   </PropertyGroup>
 </Project>

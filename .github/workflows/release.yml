@@ -202,6 +202,35 @@ jobs:
             Write-Host "$file ($size MB)"
           }
 
+          # La versión del binario y del APK debe coincidir con el tag; si no,
+          # el updater vuelve a ofrecer la misma actualización en bucle.
+          $expected = "${{ steps.version.outputs.version }}"
+
+          $dll = Get-ChildItem publish-sc -Filter 'animew.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dll) { throw 'No se encontró publish-sc\animew.dll para verificar la versión.' }
+          $product = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dll.FullName).ProductVersion
+          Write-Host "Windows ProductVersion: $product"
+          if (-not $product.StartsWith($expected, [StringComparison]::Ordinal)) {
+            throw "La versión de Windows ($product) no coincide con el tag ($expected)."
+          }
+
+          $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
+          $aapt = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'aapt.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+          if (-not $aapt) {
+            Write-Warning 'aapt no disponible; no se pudo verificar versionName del APK.'
+          }
+          else {
+            $badging = (& $aapt dump badging "AnimeW.v$expected.apk" 2>&1 | Out-String)
+            if ($badging -notmatch "versionName='$([regex]::Escape($expected))'") {
+              throw "El versionName del APK no coincide con el tag ($expected)."
+            }
+            Write-Host "APK versionName: $expected"
+          }
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
