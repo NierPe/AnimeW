@@ -478,9 +478,6 @@ public sealed class TelegramService : IAsyncDisposable
 
             await outputStream.WriteAsync(bytes.AsMemory(skipInChunk, toWrite), ct);
             currentPos += toWrite;
-
-            if (bytes.Length < chunkSize)
-                break;
         }
     }
 

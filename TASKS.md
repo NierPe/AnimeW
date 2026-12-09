@@ -43,9 +43,10 @@ Los commits van en español y se suben a `origin/main`. No se crean tags.
   Ahora compara host exacto o subdominio real; las entradas con `/` comparan
   host + path. `notbet365.com` ya no se bloquea.
 
-- [ ] **A6. Stream de Telegram se corta con lecturas cortas**
+- [x] **A6. Stream de Telegram se corta con lecturas cortas**
   `Services/TelegramService.cs:482`
-  No abandonar el bucle solo porque el bloque sea menor que `chunkSize`.
+  Se eliminó el abandono por `bytes.Length < chunkSize`; el bucle sigue hasta
+  cubrir `Content-Length` y solo corta en EOF real o falta de progreso.
 
 - [ ] **A7. Remux Android limitado a 2 MB por muestra**
   `AnimeW.Android/TsMp4Remuxer.cs`
