@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AnimeW.Services;
@@ -79,11 +80,74 @@ public sealed class RemoteControlHub : IAsyncDisposable
     public event Action? ClientConnected;
     public event Action? ClientsChanged;
 
-    private static string GeneratePin() => Random.Shared.Next(1000, 10000).ToString();
+    // Rate limit por IP para que un dispositivo en la LAN no pueda probar
+    // los 9000 PIN en segundos.
+    private const int MaxPinFailures = 6;
+    private static readonly TimeSpan PinFailureWindow = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan PinLockoutDuration = TimeSpan.FromMinutes(10);
+    private readonly ConcurrentDictionary<string, (int Count, DateTimeOffset First)> _pinFailures = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _pinLockouts = new(StringComparer.Ordinal);
+
+    // PIN de 4 dígitos generado con CSPRNG; la comparación es en tiempo constante.
+    private static string GeneratePin() => RandomNumberGenerator.GetInt32(1000, 10000).ToString();
+
+    private static bool PinEquals(string? candidate, string expected)
+    {
+        if (candidate is null) return false;
+        var a = SHA256.HashData(Encoding.UTF8.GetBytes(candidate.Trim()));
+        var b = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+        return CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private static string NormalizeRemoteIp(string? remoteIp) =>
+        string.IsNullOrWhiteSpace(remoteIp) ? "desconocida" : remoteIp.Trim();
+
+    private bool IsIpLockedOut(string ip) =>
+        _pinLockouts.TryGetValue(ip, out var until) && until > DateTimeOffset.UtcNow;
+
+    private void RegisterPinFailure(string ip)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var entry = _pinFailures.AddOrUpdate(
+            ip,
+            _ => (1, now),
+            (_, current) => (now - current.First) > PinFailureWindow ? (1, now) : (current.Count + 1, current.First));
+
+        if (entry.Count >= MaxPinFailures)
+        {
+            _pinLockouts[ip] = now + PinLockoutDuration;
+            _pinFailures.TryRemove(ip, out _);
+        }
+    }
+
+    /// <summary>
+    /// Valida el PIN del mando con comparación en tiempo constante y bloqueo
+    /// temporal por IP tras varios intentos fallidos.
+    /// </summary>
+    public bool ValidatePin(string? candidates, string? remoteIp)
+    {
+        var ip = NormalizeRemoteIp(remoteIp);
+        if (IsIpLockedOut(ip))
+        {
+            return false;
+        }
+
+        if (PinEquals(candidates, Pin))
+        {
+            _pinFailures.TryRemove(ip, out _);
+            _pinLockouts.TryRemove(ip, out _);
+            return true;
+        }
+
+        RegisterPinFailure(ip);
+        return false;
+    }
 
     public string RegeneratePin()
     {
         Pin = GeneratePin();
+        _pinFailures.Clear();
+        _pinLockouts.Clear();
         return Pin;
     }
 
@@ -134,17 +198,21 @@ public sealed class RemoteControlHub : IAsyncDisposable
         }, ct);
     }
 
-    public async Task HandleSocketAsync(WebSocket socket, string? pin, string? deviceName, CancellationToken ct)
+    public async Task HandleSocketAsync(WebSocket socket, string? pin, string? deviceName, CancellationToken ct, string? remoteIp = null)
     {
-        if (!string.Equals(pin?.Trim(), Pin, StringComparison.Ordinal))
+        var ip = NormalizeRemoteIp(remoteIp);
+        if (!ValidatePin(pin, ip))
         {
             try
             {
+                var lockedOut = IsIpLockedOut(ip);
                 var errJson = JsonSerializer.Serialize(new
                 {
                     type = "error",
-                    code = "INVALID_PIN",
-                    message = "PIN incorrecto. Verifica el código en tu PC."
+                    code = lockedOut ? "PIN_LOCKED" : "INVALID_PIN",
+                    message = lockedOut
+                        ? "Demasiados intentos fallidos. Espera unos minutos e inténtalo de nuevo."
+                        : "PIN incorrecto. Verifica el código en tu PC."
                 }, JsonOptions);
                 var errBytes = Encoding.UTF8.GetBytes(errJson);
                 await socket.SendAsync(errBytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);

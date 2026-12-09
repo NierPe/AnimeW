@@ -458,12 +458,12 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             var pin = ctx.Request.Query["pin"].FirstOrDefault();
             var device = ctx.Request.Query["device"].FirstOrDefault();
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-            await RemoteControl.HandleSocketAsync(ws, pin, device, ct);
+            await RemoteControl.HandleSocketAsync(ws, pin, device, ct, ctx.Connection.RemoteIpAddress?.ToString());
         });
 
-        app.MapGet("/api/remote/search", async (string? pin, string? q, CancellationToken ct) =>
+        app.MapGet("/api/remote/search", async (HttpContext ctx, string? pin, string? q, CancellationToken ct) =>
         {
-            if (!string.Equals(pin?.Trim(), RemoteControl.Pin, StringComparison.Ordinal))
+            if (!RemoteControl.ValidatePin(pin, ctx.Connection.RemoteIpAddress?.ToString()))
                 return Results.Unauthorized();
 
             try
@@ -506,9 +506,9 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             }
         });
 
-        app.MapPost("/api/remote/play", async (string? pin, StartStreamRequest req, CancellationToken ct) =>
+        app.MapPost("/api/remote/play", async (HttpContext ctx, string? pin, StartStreamRequest req, CancellationToken ct) =>
         {
-            if (!string.Equals(pin?.Trim(), RemoteControl.Pin, StringComparison.Ordinal))
+            if (!RemoteControl.ValidatePin(pin, ctx.Connection.RemoteIpAddress?.ToString()))
                 return Results.Unauthorized();
 
             try
