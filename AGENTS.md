@@ -283,13 +283,11 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 1. **Reproductor externo**: `OpenInExternalPlayer` sigue sin implementar (el botón devuelve "stream no listo").
 2. **Subtítulos en Android**: el endpoint y los tracks ya existen, pero el player nativo (`VideoView`) todavía no dibuja ni permite elegir subtítulos.
-3. **`BroadcastState` por cliente** puede acumular tareas si un cliente WebSocket es lento; revisar cancelación/backpressure.
-4. **Sin manejador global de excepciones** en `App.xaml.cs` para Windows (Android sí tiene).
-5. **Instalador**:
+3. **Instalador**:
    - `installer.iss` ya usa rutas relativas y recibe la versión por `/DMyAppVersion=...`.
-6. **HLS en vivo** no se cachea; se sirve por proxy.
-7. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
-8. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
+4. **HLS en vivo** no se cachea; se sirve por proxy.
+5. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
+6. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
 
 ---
 

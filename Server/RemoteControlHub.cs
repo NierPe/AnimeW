@@ -285,20 +285,32 @@ public sealed class RemoteControlHub : IAsyncDisposable
     private static async Task SendRawToClientAsync(RemoteClient client, byte[] bytes, CancellationToken ct = default)
     {
         if (client.Socket.State != WebSocketState.Open) return;
-        await client.SendLock.WaitAsync(ct).ConfigureAwait(false);
+
+        // Un cliente colgado no puede bloquear la cola de estados: cada envío
+        // tiene un límite y, si se pasa, se corta el socket para que reconecte.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+
+        var acquired = false;
         try
         {
+            await client.SendLock.WaitAsync(timeout.Token).ConfigureAwait(false);
+            acquired = true;
             if (client.Socket.State == WebSocketState.Open)
             {
-                await client.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+                await client.Socket.SendAsync(bytes, WebSocketMessageType.Text, true, timeout.Token).ConfigureAwait(false);
             }
         }
         catch
         {
+            try { client.Socket.Abort(); } catch { }
         }
         finally
         {
-            client.SendLock.Release();
+            if (acquired)
+            {
+                client.SendLock.Release();
+            }
         }
     }
 
