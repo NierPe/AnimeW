@@ -846,8 +846,79 @@ public sealed class TorrentStreamService : IAsyncDisposable
         }
     }
 
-    public Task<string> ReadSubtitleAsWebVttAsync(int subtitleFileIndex, CancellationToken ct)
-        => Task.FromResult("WEBVTT\n\n");
+    public async Task<string> ReadSubtitleAsWebVttAsync(int subtitleFileIndex, CancellationToken ct)
+    {
+        var manager = _manager;
+        var saveDir = _currentSaveDir;
+        if (manager is null || string.IsNullOrWhiteSpace(saveDir))
+        {
+            throw new InvalidOperationException("No hay un torrent activo.");
+        }
+
+        if (subtitleFileIndex < 0 || subtitleFileIndex >= manager.Files.Count)
+        {
+            throw new InvalidOperationException("Índice de subtítulo inválido.");
+        }
+
+        var file = manager.Files[subtitleFileIndex];
+        var ext = Path.GetExtension(file.Path);
+        if (!SubtitleExtensions.Contains(ext))
+        {
+            throw new InvalidOperationException("El archivo seleccionado no es un subtítulo.");
+        }
+
+        var root = Path.GetFullPath(saveDir);
+        var relative = file.Path
+            .Replace('/', Path.DirectorySeparatorChar)
+            .Replace('\\', Path.DirectorySeparatorChar);
+        var fullPath = Path.GetFullPath(Path.Combine(root, relative));
+        if (!fullPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Ruta de subtítulo inválida.");
+        }
+
+        byte[] bytes;
+
+        if (file.BitField.PercentComplete >= 99.9 && File.Exists(fullPath))
+        {
+            bytes = await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            // El proveedor de streaming solo admite un stream a la vez (el del video),
+            // así que se acelera la prioridad y se espera a que bajen sus pocas piezas.
+            try
+            {
+                if (file.Priority != Priority.Highest)
+                {
+                    await manager.SetFilePriorityAsync(file, Priority.Highest).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+            }
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+            while (file.BitField.PercentComplete < 99.9)
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw new InvalidOperationException("El subtítulo todavía se está descargando; prueba de nuevo en unos segundos.");
+                }
+
+                await Task.Delay(300, ct).ConfigureAwait(false);
+            }
+
+            if (!File.Exists(fullPath))
+            {
+                throw new FileNotFoundException("No se encontró el archivo de subtítulo.", fullPath);
+            }
+
+            bytes = await File.ReadAllBytesAsync(fullPath, ct).ConfigureAwait(false);
+        }
+
+        return SubtitleConverter.ToWebVtt(bytes, ext);
+    }
 
     public StreamSessionStatus GetStatus() => BuildStatusSnapshot();
 
@@ -1734,6 +1805,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
 
         var hasMeta = manager.HasMetadata;
         var files = new List<TorrentFileItem>();
+        var subtitleTracks = new List<SubtitleTrackInfo>();
         double activeFileProgress = 0;
         string? activeFileName = null;
 
@@ -1759,6 +1831,16 @@ public sealed class TorrentStreamService : IAsyncDisposable
                     IsVideo = isVid,
                     IsSubtitle = isSub
                 });
+
+                if (isSub && !string.IsNullOrWhiteSpace(_sessionId))
+                {
+                    subtitleTracks.Add(new SubtitleTrackInfo
+                    {
+                        FileIndex = i,
+                        Label = fileName,
+                        Url = $"/api/subtitles/{_sessionId}/{i}.vtt"
+                    });
+                }
 
                 if (i == _activeFileIndex)
                 {
@@ -1831,6 +1913,7 @@ public sealed class TorrentStreamService : IAsyncDisposable
                 ? $"/api/stream/{_sessionId}/{_activeFileIndex}/{Uri.EscapeDataString(activeFileName)}"
                 : null,
             Files = files,
+            SubtitleTracks = subtitleTracks,
             ErrorMessage = _errorMessage
         };
     }

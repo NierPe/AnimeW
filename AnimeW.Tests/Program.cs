@@ -28,6 +28,51 @@ if (args.Contains("--hls-route-test"))
     return await RunHlsRouteTestAsync();
 }
 
+if (args.Contains("--subtitle-test"))
+{
+    var subtitlePassed = 0;
+    var subtitleFailed = 0;
+    void CheckSubtitle(bool condition, string name)
+    {
+        if (condition)
+        {
+            subtitlePassed++;
+            Console.WriteLine($"[PASS] {name}");
+        }
+        else
+        {
+            subtitleFailed++;
+            Console.WriteLine($"[FAIL] {name}");
+        }
+    }
+
+    const string srt = "1\r\n00:00:01,250 --> 00:00:03,500\r\nHola <i>mundo</i>\r\n\r\n2\r\n00:01:02,000 --> 00:01:04,010\r\nSegunda línea\r\n";
+    var srtVtt = SubtitleConverter.ToWebVtt(srt, ".srt");
+    CheckSubtitle(srtVtt.StartsWith("WEBVTT", StringComparison.Ordinal), "SRT genera cabecera WEBVTT");
+    CheckSubtitle(srtVtt.Contains("00:00:01.250 --> 00:00:03.500", StringComparison.Ordinal), "SRT convierte timestamps a punto");
+    CheckSubtitle(srtVtt.Contains("00:01:02.000 --> 00:01:04.010", StringComparison.Ordinal), "SRT conserva horas y milisegundos");
+    CheckSubtitle(srtVtt.Contains("Hola <i>mundo</i>", StringComparison.Ordinal), "SRT mantiene etiquetas inline válidas");
+    CheckSubtitle(!srtVtt.Contains("\n1\n", StringComparison.Ordinal), "SRT elimina los índices numéricos");
+
+    const string ass = "[Script Info]\nTitle: Test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.25,0:00:03.50,Default,,0,0,0,,{\\i1}Hola\\Nmundo{\\i0}\nDialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,<font color=\"#fff\">Texto</font>\n";
+    var assVtt = SubtitleConverter.ToWebVtt(ass, ".ass");
+    CheckSubtitle(assVtt.Contains("00:00:01.250 --> 00:00:03.500", StringComparison.Ordinal), "ASS convierte centésimas a milisegundos");
+    CheckSubtitle(assVtt.Contains("Hola\nmundo", StringComparison.Ordinal), "ASS convierte \\N en salto de línea");
+    CheckSubtitle(!assVtt.Contains("{\\i1}", StringComparison.Ordinal), "ASS elimina los bloques de override");
+    CheckSubtitle(assVtt.Contains("Texto", StringComparison.Ordinal) && !assVtt.Contains("<font", StringComparison.Ordinal), "ASS limpia etiquetas <font>");
+
+    var vtt = SubtitleConverter.ToWebVtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHola\n", ".vtt");
+    CheckSubtitle(vtt.StartsWith("WEBVTT", StringComparison.Ordinal), "VTT se devuelve tal cual");
+
+    var latin1 = new byte[] { (byte)'H', (byte)'o', (byte)'l', (byte)'a', 0x20, 0xE9 };
+    var latin1Vtt = SubtitleConverter.ToWebVtt(latin1, ".srt");
+    CheckSubtitle(latin1Vtt.Contains("Hola é", StringComparison.Ordinal), "Decodifica Latin-1 cuando el UTF-8 es inválido");
+
+    Console.WriteLine();
+    Console.WriteLine($"Subtitle Test Summary: {subtitlePassed} passed, {subtitleFailed} failed.");
+    return subtitleFailed == 0 ? 0 : 1;
+}
+
 if (args.Contains("--serve"))
 {
     await using var liveServer = new LocalApiServer();

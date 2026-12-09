@@ -303,6 +303,7 @@ public partial class MainWindow : Window
     private DateTime _seekSuppressUntilUtc = DateTime.MinValue;
     private bool _isUpdatingCombos;
     private bool _tracksPopulatedForCurrentStream;
+    private bool _sessionSubtitlesAttached;
     private bool _hasRenderedFirstFrame;
     private bool _spanishSubAutoSelected;
     private bool _isFullscreen;
@@ -527,6 +528,7 @@ public partial class MainWindow : Window
         {
             Dispatcher.BeginInvoke(() =>
             {
+                AttachSessionSubtitlesOnce();
                 PlayPauseLabel.Text = "Pausar";
                 PauseIconPath.Visibility = Visibility.Visible;
                 PlayIconPath.Visibility = Visibility.Collapsed;
@@ -711,6 +713,7 @@ public partial class MainWindow : Window
             SyncSmtcState(forceTimeline: true);
             _pendingResumeMs = meta.ResumePositionMs;
             _tracksPopulatedForCurrentStream = false;
+            _sessionSubtitlesAttached = false;
             _hasRenderedFirstFrame = false;
             _lastDirectStreamUrl = null;
             _lastDirectStreamReferer = null;
@@ -1322,6 +1325,59 @@ public partial class MainWindow : Window
             {
                 Mouse.OverrideCursor = Cursors.None;
             }
+        }
+    }
+
+    /// <summary>
+    /// Agrega como slaves los subtítulos que vienen dentro del torrent. LibVLC los
+    /// lista como pistas SPU normales, así el combo de subtítulos ya los muestra.
+    /// </summary>
+    private void AttachSessionSubtitlesOnce()
+    {
+        if (_sessionSubtitlesAttached || _mediaPlayer is null || _server is null)
+        {
+            return;
+        }
+
+        _sessionSubtitlesAttached = true;
+        try
+        {
+            var tracks = _server.Streamer.GetStatus().SubtitleTracks;
+            if (tracks.Count == 0)
+            {
+                return;
+            }
+
+            var baseUrl = _server.BaseUrl.TrimEnd('/');
+            foreach (var track in tracks)
+            {
+                if (string.IsNullOrWhiteSpace(track.Url))
+                {
+                    continue;
+                }
+
+                var url = track.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? track.Url
+                    : baseUrl + (track.Url.StartsWith('/') ? track.Url : "/" + track.Url);
+
+                _mediaPlayer.AddSlave(MediaSlaveType.Subtitle, url, select: false);
+            }
+
+            // LibVLC carga los slaves en segundo plano; refrescar el combo después.
+            Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await Task.Delay(1500);
+                    PopulateAudioAndSubtitleTracks();
+                }
+                catch
+                {
+                }
+            });
+        }
+        catch
+        {
         }
     }
 

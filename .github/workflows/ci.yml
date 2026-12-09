@@ -71,6 +71,10 @@ jobs:
         shell: pwsh
         run: dotnet run --project AnimeW.Tests/AnimeW.Tests.csproj -c Release --no-build -- --downloads-test
 
+      - name: Subtitle conversion test
+        shell: pwsh
+        run: dotnet run --project AnimeW.Tests/AnimeW.Tests.csproj -c Release --no-build -- --subtitle-test
+
   android:
     name: Android build
     runs-on: windows-latest

@@ -126,12 +126,14 @@ dotnet build AnimeW.Tests\AnimeW.Tests.csproj -c Debug
 dotnet run --project AnimeW.Tests\AnimeW.Tests.csproj -c Debug --no-build -- --hls-test
 dotnet run --project AnimeW.Tests\AnimeW.Tests.csproj -c Debug --no-build -- --hls-route-test
 dotnet run --project AnimeW.Tests\AnimeW.Tests.csproj -c Debug --no-build -- --downloads-test
+dotnet run --project AnimeW.Tests\AnimeW.Tests.csproj -c Debug --no-build -- --subtitle-test
 ```
 
 Resultados esperados de referencia:
 - `--hls-test`: **8/8** (incluye salida `.mp4` cuando ffmpeg está disponible).
 - `--hls-route-test`: **15/15** (servidor Android real en proceso, Range, guardar mientras reproduce, descarga por cola).
 - `--downloads-test`: **15/15** (cola, cancelación, batch, sin reproducciones fantasma).
+- `--subtitle-test`: **11/11** (SRT/ASS/VTT a WebVTT, Latin-1 de respaldo).
 
 `--serve` arranca el servidor de pruebas Android y deja la URL en `ANDROID_SERVER_URL=...`.
 
@@ -279,14 +281,15 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 
 ## 9. Deuda técnica conocida / pendientes
 
-1. **Stubs de subtítulos y reproductor externo** en `TorrentStreamService.cs` (~líneas 782-787): no implementados.
-2. **`BroadcastState` por cliente** puede acumular tareas si un cliente WebSocket es lento; revisar cancelación/backpressure.
-3. **Sin manejador global de excepciones** en `App.xaml.cs` para Windows (Android sí tiene).
-4. **Instalador**:
+1. **Reproductor externo**: `OpenInExternalPlayer` sigue sin implementar (el botón devuelve "stream no listo").
+2. **Subtítulos en Android**: el endpoint y los tracks ya existen, pero el player nativo (`VideoView`) todavía no dibuja ni permite elegir subtítulos.
+3. **`BroadcastState` por cliente** puede acumular tareas si un cliente WebSocket es lento; revisar cancelación/backpressure.
+4. **Sin manejador global de excepciones** en `App.xaml.cs` para Windows (Android sí tiene).
+5. **Instalador**:
    - `installer.iss` ya usa rutas relativas y recibe la versión por `/DMyAppVersion=...`.
-5. **HLS en vivo** no se cachea; se sirve por proxy.
-6. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
-7. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
+6. **HLS en vivo** no se cachea; se sirve por proxy.
+7. **APK Android**: compila localmente con el workload `android` instalado. El CI también lo compila; requiere SDK/JDK del runner.
+8. **ffmpeg en Windows**: el release lo empaqueta en `tools/` (descargado por `scripts/fetch-ffmpeg.ps1`). En desarrollo sin ffmpeg, la descarga HLS queda en `.ts`.
 
 ---
 
