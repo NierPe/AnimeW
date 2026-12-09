@@ -150,6 +150,7 @@ Los tests usan `ANIMEW_DOWNLOADS_DIR` apuntando a `%TEMP%\animew-tests-downloads
 - Los nombres son contrato con `AutoUpdateService`: no renombrar sin ajustar el updater.
 - El instalador usa `installer.iss` con rutas relativas y recibe `/DMyAppVersion=<tag>` desde el workflow.
 - Antes de crear un tag nuevo: subir `main`, verificar que CI pasó y crear el tag (`git tag vX.Y && git push origin vX.Y`). Un tag ya existente no vuelve a disparar el workflow.
+- La versión base unificada es `2.6.0`; el próximo tag debe ser mayor (ej. `v2.7`). `v1.8` ya existe y no debe reutilizarse.
 - Por pedido explícito del usuario, **no subir artifacts a GitHub Actions**: todo va directo al Release para no consumir el storage gratuito.
 
 ---
