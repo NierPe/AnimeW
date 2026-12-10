@@ -3274,9 +3274,14 @@ internal static class Program
             if (targetAnime.Episodes.Any(e => e.MessageId == msgId))
                 return;
 
-            var epNum = ExtractEpisodeNumberFromText(epTitle) ?? (targetAnime.Episodes.Count + 1);
+            var existingDupIdx = targetAnime.Episodes.FindIndex(e =>
+                (!string.IsNullOrWhiteSpace(fileId) && string.Equals(e.FileId, fileId, StringComparison.Ordinal)) ||
+                (string.Equals(e.Title.Trim(), epTitle.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                 Math.Abs(e.SizeMb - sizeMb) < 0.05));
+
+            var epNum = ExtractEpisodeNumberFromText(epTitle) ?? (existingDupIdx >= 0 ? existingDupIdx + 1 : targetAnime.Episodes.Count + 1);
             var epLabel = $"Ep. {epNum}";
-            targetAnime.Episodes.Add(new StoredEpisode
+            var newEp = new StoredEpisode
             {
                 Title = epTitle,
                 EpisodeLabel = epLabel,
@@ -3284,7 +3289,11 @@ internal static class Program
                 MessageId = msgId,
                 FileId = fileId,
                 SizeMb = sizeMb
-            });
+            };
+            if (existingDupIdx >= 0)
+                targetAnime.Episodes[existingDupIdx] = newEp;
+            else
+                targetAnime.Episodes.Add(newEp);
             targetAnime.UpdatedAt = DateTimeOffset.UtcNow;
             await SaveStateAsync();
             Console.WriteLine($"[StorageIndex] Video indexado en {targetAnime.Title}: msg={msgId}");
