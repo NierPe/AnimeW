@@ -39,6 +39,10 @@ internal static class Program
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
     private static readonly SemaphoreSlim EnqueueBatchLock = new(1, 1);
     private static long BatchSeqCounter;
+    private static int GlobalQueueStatusMsgId;
+    private static long GlobalQueueNotifyChatId;
+    private static int GlobalQueueTotalBatches;
+    private static int GlobalQueueCompletedBatches;
     private static readonly Channel<UploadJob> UploadQueue = Channel.CreateUnbounded<UploadJob>();
     private static readonly List<UploadJob> PendingDisplay = [];
     private static UploadJob? ActiveJob;
@@ -382,6 +386,9 @@ internal static class Program
                 {
                     PendingDisplay.Clear();
                     ActiveBatches.Clear();
+                    GlobalQueueStatusMsgId = 0;
+                    GlobalQueueTotalBatches = 0;
+                    GlobalQueueCompletedBatches = 0;
                     ActiveJobCts?.Cancel();
                 }
                 await SendMessageAsync(chatId, "Subida actual cancelada y cola vaciada.", ct);
@@ -677,6 +684,9 @@ internal static class Program
                 {
                     PendingDisplay.Clear();
                     ActiveBatches.Clear();
+                    GlobalQueueStatusMsgId = 0;
+                    GlobalQueueTotalBatches = 0;
+                    GlobalQueueCompletedBatches = 0;
                     ActiveJobCts?.Cancel();
                 }
                 await EditMessageAsync(chatId, msgId, "⏹️ Subida actual cancelada y cola vaciada.", [[new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
@@ -808,33 +818,56 @@ internal static class Program
                 return;
             }
 
-            var sortedEps = items
+            var allSorted = items
                 .OrderBy(ExtractEpisodeNumber)
                 .ThenBy(i => i.Title, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            var animeName = sortedEps[0].AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(sortedEps[0].Title);
-            var batchId = $"anime_{Guid.NewGuid():N}"[..16];
-            var batch = new ActiveBatch
+            var animeName = allSorted[0].AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(allSorted[0].Title);
+            var slug = MakeSlug(animeName);
+            var sortedEps = FilterMissingEpisodesForAnime(slug, allSorted);
+            if (sortedEps.Count == 0)
             {
-                BatchId = batchId,
-                Kind = BatchKind.Anime,
-                TotalJobs = sortedEps.Count,
-                TargetChatId = State.TargetChatId.Value,
-                StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
-                NotifyChatId = chatId,
-                AnimeName = animeName,
-                OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
-            };
-            ActiveBatches[batchId] = batch;
-
-            foreach (var ep in sortedEps)
-            {
-                await EnqueueJobAsync(ep, chatId, ct, silent: true, batchId: batchId);
+                await SendMessageAsync(chatId, $"✅ Todos los capítulos de *{EscapeMd(animeName)}* ya están guardados en el almacén.", ct);
+                return;
             }
-            await SendMessageAsync(chatId,
-                $"📥 Encolados *{sortedEps.Count}* capítulos de *{EscapeMd(animeName)}* en orden.\n" +
-                $"Al terminar todos se creará un solo post en el canal.", ct);
+
+            await EnqueueBatchLock.WaitAsync(ct);
+            try
+            {
+                var batchId = $"anime_{Guid.NewGuid():N}"[..16];
+                var batch = new ActiveBatch
+                {
+                    BatchId = batchId,
+                    Kind = BatchKind.Anime,
+                    TotalJobs = sortedEps.Count,
+                    TargetChatId = State.TargetChatId.Value,
+                    StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
+                    NotifyChatId = chatId,
+                    AnimeName = animeName,
+                    OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
+                };
+                ActiveBatches[batchId] = batch;
+                if (ActiveBatches.Count == 1)
+                {
+                    GlobalQueueTotalBatches = 1;
+                    GlobalQueueCompletedBatches = 0;
+                }
+                else
+                {
+                    GlobalQueueTotalBatches++;
+                }
+
+                foreach (var ep in sortedEps)
+                {
+                    await EnqueueJobAsync(ep, chatId, ct, silent: true, batchId: batchId);
+                }
+                await UpdateGlobalQueueStatusAsync(chatId, $"➕ Encolado: *{EscapeMd(animeName)}* ({sortedEps.Count} caps)", ct);
+            }
+            finally
+            {
+                EnqueueBatchLock.Release();
+            }
         }
     }
 
@@ -975,21 +1008,25 @@ internal static class Program
                 : $"Estrenos {batch.DateDisplay}";
             var idx = Math.Min(batch.TotalJobs, batch.GetCompletedCount() + 1);
             var totalPct = Math.Clamp((batch.GetCompletedCount() + Math.Clamp(epPercent, 0, 100) / 100.0) / Math.Max(1, batch.TotalJobs) * 100.0, 0, 100);
-            return $"📦 *{EscapeMd(label)}* · Cap. {idx}/{batch.TotalJobs}\n`{RenderBar(totalPct)}` {totalPct:F1}%\n{phaseText}";
+            var totalAnimes = Math.Max(GlobalQueueTotalBatches, ActiveBatches.Count);
+            var currentAnimeNum = Math.Min(totalAnimes, GlobalQueueCompletedBatches + 1);
+            var pendingAnimes = Math.Max(0, ActiveBatches.Count - 1);
+            var queueHeader = totalAnimes > 1
+                ? $"📦 *Cola:* Anime {currentAnimeNum}/{totalAnimes} ({pendingAnimes} en espera)\n"
+                : string.Empty;
+            return $"{queueHeader}🎬 *{EscapeMd(label)}* · Cap. {idx}/{batch.TotalJobs}\n`{RenderBar(totalPct)}` {totalPct:F1}%\n{phaseText}";
         }
 
-        int statusMsgId;
+        int statusMsgId = 0;
         var initText = FormatStatus($"🔍 Preparando: {EscapeMd(item.Title)}", 0);
-        if (batch is not null && batch.StatusMessageId > 0)
+        if (batch is not null)
         {
-            statusMsgId = batch.StatusMessageId;
-            await EditMessageAsync(job.NotifyChatId, statusMsgId, initText, null, ct);
+            await UpdateGlobalQueueStatusAsync(job.NotifyChatId, initText, ct);
+            statusMsgId = GlobalQueueStatusMsgId;
         }
         else
         {
             statusMsgId = await SendMessageAsync(job.NotifyChatId, initText, ct);
-            if (batch is not null && statusMsgId > 0)
-                batch.StatusMessageId = statusMsgId;
         }
 
         var streamUrl = item.DirectStreamUrl;
@@ -1517,41 +1554,48 @@ internal static class Program
                     .ToList();
                 if (matching.Count == 0) matching = eps;
 
-                var sorted = matching
+                var allSorted = matching
                     .OrderBy(ExtractEpisodeNumber)
                     .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
-                    .Where(e =>
-                    {
-                        var k = BuildDedupKey(e);
-                        if (State.UploadedKeys.Contains(k)) return false;
-                        lock (QueueLock)
-                        {
-                            if (ActiveJob is not null && BuildDedupKey(ActiveJob.Item) == k) return false;
-                            if (PendingDisplay.Any(j => BuildDedupKey(j.Item) == k)) return false;
-                        }
-                        return true;
-                    })
                     .ToList();
+                var sorted = FilterMissingEpisodesForAnime(slug, allSorted);
 
                 if (sorted.Count == 0) continue;
 
-                var batchId = $"anime_{Guid.NewGuid():N}"[..16];
-                var batch = new ActiveBatch
+                await EnqueueBatchLock.WaitAsync(ct);
+                try
                 {
-                    BatchId = batchId,
-                    Kind = BatchKind.Anime,
-                    TotalJobs = sorted.Count,
-                    TargetChatId = State.TargetChatId.Value,
-                    StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
-                    NotifyChatId = notifyChatId,
-                    AnimeName = cleanTitle,
-                    OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
-                };
-                ActiveBatches[batchId] = batch;
+                    var batchId = $"anime_{Guid.NewGuid():N}"[..16];
+                    var batch = new ActiveBatch
+                    {
+                        BatchId = batchId,
+                        Kind = BatchKind.Anime,
+                        TotalJobs = sorted.Count,
+                        TargetChatId = State.TargetChatId.Value,
+                        StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
+                        NotifyChatId = notifyChatId,
+                        AnimeName = cleanTitle,
+                        OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
+                    };
+                    ActiveBatches[batchId] = batch;
+                    if (ActiveBatches.Count == 1)
+                    {
+                        GlobalQueueTotalBatches = 1;
+                        GlobalQueueCompletedBatches = 0;
+                    }
+                    else
+                    {
+                        GlobalQueueTotalBatches++;
+                    }
 
-                foreach (var ep in sorted)
+                    foreach (var ep in sorted)
+                    {
+                        await EnqueueJobAsync(ep, notifyChatId, ct, silent: true, batchId: batchId);
+                    }
+                }
+                finally
                 {
-                    await EnqueueJobAsync(ep, notifyChatId, ct, silent: true, batchId: batchId);
+                    EnqueueBatchLock.Release();
                 }
 
                 enqueuedAnimes++;
@@ -1569,9 +1613,8 @@ internal static class Program
             return;
         }
 
-        await SendMessageAsync(notifyChatId,
-            $"📺 *En emisión:* encolados *{enqueuedAnimes}* animes (*{enqueuedEpisodes}* capítulos en total).\n" +
-            $"Se subirán 1 a 1; al terminar cada anime se publicará su post con imagen, sinopsis y botón de descarga.", ct);
+        await UpdateGlobalQueueStatusAsync(notifyChatId,
+            $"📺 Encolados *{enqueuedAnimes}* animes (*{enqueuedEpisodes}* capítulos en total). Iniciando...", ct);
     }
 
     private static async Task ShowSeasonalAnimesListAsync(long chatId, int msgId, CancellationToken ct)
@@ -1700,31 +1743,21 @@ internal static class Program
             .ToList();
         if (matching.Count == 0) matching = eps;
 
-        var sorted = matching
+        var allSorted = matching
             .OrderBy(ExtractEpisodeNumber)
             .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
-            .Where(e =>
-            {
-                var k = BuildDedupKey(e);
-                if (State.UploadedKeys.Contains(k)) return false;
-                lock (QueueLock)
-                {
-                    if (ActiveJob is not null && BuildDedupKey(ActiveJob.Item) == k) return false;
-                    if (PendingDisplay.Any(j => BuildDedupKey(j.Item) == k)) return false;
-                }
-                return true;
-            })
             .ToList();
+
+        var sorted = FilterMissingEpisodesForAnime(slug, allSorted);
 
         if (sorted.Count == 0)
         {
             await EditMessageAsync(notifyChatId, statusMsgId,
-                $"✅ Todos los capítulos de *{EscapeMd(cleanTitle)}* ya estaban subidos o en cola.", null, ct);
+                $"✅ Todos los capítulos de *{EscapeMd(cleanTitle)}* ya están guardados en el almacén.", null, ct);
             return;
         }
 
         await EnqueueBatchLock.WaitAsync(ct);
-        int queuePos;
         try
         {
             var batchId = $"anime_{Guid.NewGuid():N}"[..16];
@@ -1740,7 +1773,15 @@ internal static class Program
                 OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
             };
             ActiveBatches[batchId] = batch;
-            queuePos = ActiveBatches.Values.Count(b => b.Kind == BatchKind.Anime);
+            if (ActiveBatches.Count == 1)
+            {
+                GlobalQueueTotalBatches = 1;
+                GlobalQueueCompletedBatches = 0;
+            }
+            else
+            {
+                GlobalQueueTotalBatches++;
+            }
 
             foreach (var ep in sorted)
             {
@@ -1752,9 +1793,86 @@ internal static class Program
             EnqueueBatchLock.Release();
         }
 
-        await EditMessageAsync(notifyChatId, statusMsgId,
-            $"➕ Añadido a la cola (#{queuePos}): *{EscapeMd(cleanTitle)}* ({sorted.Count} capítulos).\n" +
-            $"Se subirá en orden (portada + ficha al almacén → capítulos 1..{sorted.Count} → post en canal principal).", null, ct);
+        // Borrar el mensaje temporal de "Obteniendo..." y actualizar la barra única global
+        await DeleteMessageSafeAsync(notifyChatId, statusMsgId, ct);
+        await UpdateGlobalQueueStatusAsync(notifyChatId,
+            $"➕ Añadido: *{EscapeMd(cleanTitle)}* ({sorted.Count} caps) · Animes en cola: *{ActiveBatches.Count}*", ct);
+    }
+
+    private static List<CatalogItem> FilterMissingEpisodesForAnime(string slug, List<CatalogItem> sorted)
+    {
+        State.StoredAnimes.TryGetValue(slug, out var stored);
+        var existingEpNums = new HashSet<int>();
+        var existingLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (stored is not null)
+        {
+            foreach (var ep in stored.Episodes)
+            {
+                if (ep.MessageId <= 0 && string.IsNullOrWhiteSpace(ep.FileId)) continue;
+                if (!string.IsNullOrWhiteSpace(ep.EpisodeLabel))
+                    existingLabels.Add(ep.EpisodeLabel.Trim());
+                var num = ExtractEpisodeNumberFromText(ep.EpisodeLabel) ?? ExtractEpisodeNumberFromText(ep.Title);
+                if (num.HasValue) existingEpNums.Add(num.Value);
+            }
+        }
+
+        var result = new List<CatalogItem>();
+        var seenNums = new HashSet<int>();
+        foreach (var e in sorted)
+        {
+            var epLabel = (!string.IsNullOrWhiteSpace(e.EpisodeTag) ? e.EpisodeTag! : e.Title).Trim();
+            var epNum = ExtractEpisodeNumber(e);
+
+            if (epNum != int.MaxValue)
+            {
+                if (existingEpNums.Contains(epNum)) continue;
+                if (!seenNums.Add(epNum)) continue;
+            }
+            else if (existingLabels.Contains(epLabel))
+            {
+                continue;
+            }
+
+            var k = BuildDedupKey(e);
+            bool alreadyQueued;
+            lock (QueueLock)
+            {
+                alreadyQueued = (ActiveJob is not null && BuildDedupKey(ActiveJob.Item) == k)
+                    || PendingDisplay.Any(j => BuildDedupKey(j.Item) == k);
+            }
+            if (alreadyQueued) continue;
+
+            result.Add(e);
+        }
+        return result;
+    }
+
+    private static async Task UpdateGlobalQueueStatusAsync(long chatId, string text, CancellationToken ct)
+    {
+        if (GlobalQueueStatusMsgId > 0 && GlobalQueueNotifyChatId == chatId)
+        {
+            await EditMessageAsync(chatId, GlobalQueueStatusMsgId, text, null, ct);
+        }
+        else
+        {
+            GlobalQueueNotifyChatId = chatId;
+            GlobalQueueStatusMsgId = await SendMessageAsync(chatId, text, ct);
+        }
+    }
+
+    private static async Task DeleteMessageSafeAsync(long chatId, int messageId, CancellationToken ct)
+    {
+        if (messageId <= 0) return;
+        try
+        {
+            var payload = new { chat_id = chatId, message_id = messageId };
+            await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/deleteMessage",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+                ct);
+        }
+        catch { }
     }
 
     private static string BuildQueueSummary()
@@ -1764,21 +1882,17 @@ internal static class Program
 
         if (batches.Count > 0)
         {
-            sb.AppendLine($"📦 *Cola de animes ({batches.Count}):*");
-            var pos = 1;
-            foreach (var b in batches.Take(15))
-            {
-                var name = b.Kind == BatchKind.Anime
-                    ? (b.AnimeName ?? "Anime")
-                    : $"Estrenos {b.DateDisplay}";
-                var done = b.GetCompletedCount();
-                var isCurrent = ActiveJob?.BatchId == b.BatchId;
-                var icon = isCurrent ? "▶️" : "⏳";
-                var stateTxt = isCurrent ? "subiendo" : "en espera";
-                sb.AppendLine($"{pos++}. {icon} *{EscapeMd(name)}* — {done}/{b.TotalJobs} caps ({stateTxt})");
-            }
-            if (batches.Count > 15)
-                sb.AppendLine($"... y {batches.Count - 15} más");
+            var current = batches.FirstOrDefault(b => ActiveJob?.BatchId == b.BatchId) ?? batches[0];
+            var curName = current.Kind == BatchKind.Anime
+                ? (current.AnimeName ?? "Anime")
+                : $"Estrenos {current.DateDisplay}";
+            var pendingAnimes = Math.Max(0, batches.Count - 1);
+            var totalRemainingCaps = batches.Sum(b => Math.Max(0, b.TotalJobs - b.GetCompletedCount()));
+
+            sb.AppendLine($"📦 *Animes en cola:* {batches.Count} ({totalRemainingCaps} capítulos pendientes)");
+            sb.AppendLine($"▶️ *Subiendo ahora:* {EscapeMd(curName)} ({current.GetCompletedCount()}/{current.TotalJobs} caps)");
+            if (pendingAnimes > 0)
+                sb.AppendLine($"⏳ *En espera:* {pendingAnimes} anime(s)");
             sb.AppendLine();
         }
 
@@ -2090,11 +2204,9 @@ internal static class Program
                 if (editResp.IsSuccessStatusCode)
                 {
                     await SaveStateAsync();
-                    var doneEditText = $"✅ *{EscapeMd(cleanTitle)}* completado ({uploaded.Count}/{batch.TotalJobs} capítulos) y actualizado en el canal principal.";
-                    if (batch.StatusMessageId > 0)
-                        await EditMessageAsync(batch.NotifyChatId, batch.StatusMessageId, doneEditText, null, ct);
-                    else
-                        await SendMessageAsync(batch.NotifyChatId, doneEditText, ct);
+                    Interlocked.Increment(ref GlobalQueueCompletedBatches);
+                    await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
+                        $"✅ *{EscapeMd(cleanTitle)}* ({uploaded.Count}/{batch.TotalJobs} caps) publicado en el canal principal.", ct);
                     return;
                 }
             }
@@ -2134,11 +2246,9 @@ internal static class Program
             }
 
             await SaveStateAsync();
-            var doneText = $"✅ *{EscapeMd(cleanTitle)}* completado ({uploaded.Count}/{batch.TotalJobs} capítulos) y publicado en el canal principal.";
-            if (batch.StatusMessageId > 0)
-                await EditMessageAsync(batch.NotifyChatId, batch.StatusMessageId, doneText, null, ct);
-            else
-                await SendMessageAsync(batch.NotifyChatId, doneText, ct);
+            Interlocked.Increment(ref GlobalQueueCompletedBatches);
+            await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
+                $"✅ *{EscapeMd(cleanTitle)}* ({uploaded.Count}/{batch.TotalJobs} caps) publicado en el canal principal.", ct);
             return;
         }
 
@@ -2239,11 +2349,25 @@ internal static class Program
                     State.DailyBatches.Remove(oldKey);
             }
             await SaveStateAsync();
-            var doneDailyText = $"✅ Post del día publicado (*{dailyEpisodes.Count}* capítulos de *{EscapeMd(dailyBatch.DateDisplay)}*).";
-            if (batch.StatusMessageId > 0)
-                await EditMessageAsync(batch.NotifyChatId, batch.StatusMessageId, doneDailyText, null, ct);
-            else
-                await SendMessageAsync(batch.NotifyChatId, doneDailyText, ct);
+            Interlocked.Increment(ref GlobalQueueCompletedBatches);
+            await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
+                $"✅ Post del día publicado (*{dailyEpisodes.Count}* capítulos de *{EscapeMd(dailyBatch.DateDisplay)}*).", ct);
+        }
+    }
+
+    private static async Task ReportBatchCompletionToGlobalStatusAsync(long notifyChatId, string message, CancellationToken ct)
+    {
+        if (ActiveBatches.IsEmpty)
+        {
+            await UpdateGlobalQueueStatusAsync(notifyChatId, message + "\n🎉 Cola finalizada.", ct);
+            GlobalQueueStatusMsgId = 0;
+            GlobalQueueTotalBatches = 0;
+            GlobalQueueCompletedBatches = 0;
+        }
+        else
+        {
+            await UpdateGlobalQueueStatusAsync(notifyChatId,
+                message + $"\n⏳ Pasando al siguiente anime ({ActiveBatches.Count} restante(s))...", ct);
         }
     }
 
