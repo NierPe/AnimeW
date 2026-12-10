@@ -203,6 +203,10 @@ internal static class Program
                     await SaveStateAsync();
                     await NotifyAdminsAsync($"Canal detectado y configurado automáticamente:\n*{EscapeMd(chTitle)}* (`{chId}`)", ct);
                 }
+                if (State.StorageChatId == chId)
+                {
+                    await HandleStorageChannelPostAsync(chId, chPost, ct);
+                }
                 return;
             }
 
@@ -1730,9 +1734,9 @@ internal static class Program
     private static async Task ShowStorageAnimesPageAsync(long chatId, int msgId, int page, CancellationToken ct)
     {
         var list = State.StoredAnimes.Values
-            .Where(a => a.Episodes.Count > 0 && a.PublicMessageId <= 0)
+            .Where(a => (a.Episodes.Count > 0 || !string.IsNullOrWhiteSpace(a.CoverFileId)) && a.PublicMessageId <= 0)
             .OrderByDescending(a => a.UpdatedAt)
-            .ThenByDescending(a => a.Episodes.Max(e => e.MessageId))
+            .ThenByDescending(a => a.Episodes.Count > 0 ? a.Episodes.Max(e => e.MessageId) : 0)
             .ToList();
 
         if (list.Count == 0)
@@ -1751,7 +1755,7 @@ internal static class Program
 
         foreach (var anime in slice)
         {
-            var coverIcon = !string.IsNullOrWhiteSpace(anime.CoverUrl) ? "🖼️" : "🆕";
+            var coverIcon = (!string.IsNullOrWhiteSpace(anime.CoverUrl) || !string.IsNullOrWhiteSpace(anime.CoverFileId)) ? "🖼️" : "🆕";
             var label = $"{coverIcon} {anime.Title} ({anime.Episodes.Count} caps)";
             if (label.Length > 52) label = label[..49] + "...";
             buttons.Add([new InlineBtn(label, $"pubalm:{anime.Slug}:0")]);
@@ -1781,14 +1785,15 @@ internal static class Program
             return;
         }
 
-        if (!State.StoredAnimes.TryGetValue(slug, out var stored) || stored.Episodes.Count == 0)
+        if (!State.StoredAnimes.TryGetValue(slug, out var stored) || (stored.Episodes.Count == 0 && string.IsNullOrWhiteSpace(stored.CoverFileId)))
         {
             await SendMessageAsync(notifyChatId, "No se encontró ese anime en el almacén.", ct);
             return;
         }
 
         // Asegurar que tenga portada, sinopsis y ficha completa antes de publicar
-        if (string.IsNullOrWhiteSpace(stored.CoverUrl) || string.IsNullOrWhiteSpace(stored.Synopsis) || string.IsNullOrWhiteSpace(stored.Studio))
+        if ((string.IsNullOrWhiteSpace(stored.CoverUrl) && string.IsNullOrWhiteSpace(stored.CoverFileId)) ||
+            string.IsNullOrWhiteSpace(stored.Synopsis) || string.IsNullOrWhiteSpace(stored.Studio))
         {
             var meta = await FetchAniListExtraMetaAsync(stored.Title, ct);
             if (meta is not null)
@@ -2261,10 +2266,12 @@ internal static class Program
 
     private static async Task<int> UpsertAnimeCardToChatAsync(long chatId, StoredAnime stored, int existingMessageId, string caption, object? replyMarkup, CancellationToken ct)
     {
+        var hasPhoto = !string.IsNullOrWhiteSpace(stored.CoverFileId) ||
+                       (!string.IsNullOrWhiteSpace(stored.CoverUrl) && Uri.TryCreate(stored.CoverUrl, UriKind.Absolute, out _));
         if (existingMessageId > 0)
         {
-            var editEndpoint = !string.IsNullOrWhiteSpace(stored.CoverUrl) ? "editMessageCaption" : "editMessageText";
-            object editPayload = !string.IsNullOrWhiteSpace(stored.CoverUrl)
+            var editEndpoint = hasPhoto ? "editMessageCaption" : "editMessageText";
+            object editPayload = hasPhoto
                 ? (replyMarkup is not null
                     ? new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
                     : new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown" })
@@ -2285,11 +2292,15 @@ internal static class Program
 
     private static async Task<int> SendAnimeCardToChatAsync(long chatId, StoredAnime stored, string caption, object? replyMarkup, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(stored.CoverUrl) && Uri.TryCreate(stored.CoverUrl, UriKind.Absolute, out _))
+        var photoTarget = !string.IsNullOrWhiteSpace(stored.CoverFileId)
+            ? stored.CoverFileId
+            : (!string.IsNullOrWhiteSpace(stored.CoverUrl) && Uri.TryCreate(stored.CoverUrl, UriKind.Absolute, out _) ? stored.CoverUrl : null);
+
+        if (!string.IsNullOrWhiteSpace(photoTarget))
         {
             object photoPayload = replyMarkup is not null
-                ? new { chat_id = chatId, photo = stored.CoverUrl, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
-                : new { chat_id = chatId, photo = stored.CoverUrl, caption, parse_mode = "Markdown" };
+                ? new { chat_id = chatId, photo = photoTarget, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                : new { chat_id = chatId, photo = photoTarget, caption, parse_mode = "Markdown" };
 
             using var resp = await BotHttp.PostAsync(
                 $"{BotApiBase}/bot{BotToken}/sendPhoto",
@@ -3037,6 +3048,126 @@ internal static class Program
 
         var last = System.Text.RegularExpressions.Regex.Match(text, @"(\d{1,4})\s*$");
         return last.Success && int.TryParse(last.Groups[1].Value, out var n2) ? n2 : null;
+    }
+
+    private static async Task HandleStorageChannelPostAsync(long storageChatId, JsonElement chPost, CancellationToken ct)
+    {
+        try
+        {
+            var msgId = chPost.TryGetProperty("message_id", out var mEl) ? mEl.GetInt32() : 0;
+            if (msgId <= 0) return;
+
+            var caption = chPost.TryGetProperty("caption", out var capEl) ? capEl.GetString() ?? "" : "";
+
+            // 1) Portada + ficha publicada manualmente en el almacén
+            if (chPost.TryGetProperty("photo", out var photoArr) && photoArr.ValueKind == JsonValueKind.Array && photoArr.GetArrayLength() > 0)
+            {
+                var bestPhoto = photoArr[photoArr.GetArrayLength() - 1];
+                var photoFileId = bestPhoto.TryGetProperty("file_id", out var pfEl) ? pfEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(photoFileId)) return;
+
+                var titleMatch = System.Text.RegularExpressions.Regex.Match(caption, @"T[ií]tulo:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var rawTitle = titleMatch.Success
+                    ? titleMatch.Groups[1].Value.Trim()
+                    : (caption.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? $"Anime {msgId}");
+                if (string.IsNullOrWhiteSpace(rawTitle)) rawTitle = $"Anime {msgId}";
+
+                var slug = MakeSlug(rawTitle);
+                if (!State.StoredAnimes.TryGetValue(slug, out var stored))
+                {
+                    stored = new StoredAnime { Slug = slug, Title = rawTitle };
+                    State.StoredAnimes[slug] = stored;
+                }
+
+                stored.Title = rawTitle;
+                stored.CoverFileId = photoFileId;
+                stored.StorageCardPosted = true;
+                stored.UpdatedAt = DateTimeOffset.UtcNow;
+
+                var tipoMatch = System.Text.RegularExpressions.Regex.Match(caption, @"Tipo:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (tipoMatch.Success) stored.MediaType = tipoMatch.Groups[1].Value.Trim();
+
+                var estudioMatch = System.Text.RegularExpressions.Regex.Match(caption, @"Estudio:\s*(.+)|Studio:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (estudioMatch.Success)
+                    stored.Studio = !string.IsNullOrWhiteSpace(estudioMatch.Groups[1].Value) ? estudioMatch.Groups[1].Value.Trim() : estudioMatch.Groups[2].Value.Trim();
+
+                var estrenoMatch = System.Text.RegularExpressions.Regex.Match(caption, @"Estreno:.*?(\d{4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (estrenoMatch.Success && int.TryParse(estrenoMatch.Groups[1].Value, out var yr))
+                    stored.Year = yr;
+
+                var estadoMatch = System.Text.RegularExpressions.Regex.Match(caption, @"Estado:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (estadoMatch.Success) stored.AiringStatus = estadoMatch.Groups[1].Value.Trim();
+
+                var synIdx = caption.IndexOf("Sinopsis:", StringComparison.OrdinalIgnoreCase);
+                if (synIdx >= 0)
+                    stored.Synopsis = CleanSynopsis(caption[(synIdx + "Sinopsis:".Length)..].Trim());
+
+                State.ActiveManualStorageSlug = slug;
+                await SaveStateAsync();
+                Console.WriteLine($"[StorageIndex] Portada indexada: {rawTitle} ({slug})");
+                return;
+            }
+
+            // 2) Video o documento subido manualmente en el almacén
+            JsonElement mediaObj = default;
+            var hasMedia = false;
+            if (chPost.TryGetProperty("video", out var vidEl) && vidEl.ValueKind == JsonValueKind.Object)
+            {
+                mediaObj = vidEl;
+                hasMedia = true;
+            }
+            else if (chPost.TryGetProperty("document", out var docEl) && docEl.ValueKind == JsonValueKind.Object)
+            {
+                mediaObj = docEl;
+                hasMedia = true;
+            }
+            if (!hasMedia) return;
+
+            var fileId = mediaObj.TryGetProperty("file_id", out var fiEl) ? fiEl.GetString() : null;
+            var fileSize = mediaObj.TryGetProperty("file_size", out var fsEl) && fsEl.ValueKind == JsonValueKind.Number ? fsEl.GetInt64() : 0;
+            var fileName = mediaObj.TryGetProperty("file_name", out var fnEl) ? fnEl.GetString() : null;
+            var sizeMb = fileSize > 0 ? fileSize / (1024.0 * 1024.0) : 0;
+
+            var epTitle = !string.IsNullOrWhiteSpace(caption)
+                ? caption.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "Episodio"
+                : (!string.IsNullOrWhiteSpace(fileName) ? Path.GetFileNameWithoutExtension(fileName) : $"Episodio {msgId}");
+
+            var targetSlug = State.ActiveManualStorageSlug;
+            if (string.IsNullOrWhiteSpace(targetSlug) || !State.StoredAnimes.TryGetValue(targetSlug, out var targetAnime))
+            {
+                var inferredTitle = AnimeArtworkService.ExtractCleanAnimeTitle(epTitle);
+                if (string.IsNullOrWhiteSpace(inferredTitle)) inferredTitle = epTitle;
+                targetSlug = MakeSlug(inferredTitle);
+                if (!State.StoredAnimes.TryGetValue(targetSlug, out targetAnime))
+                {
+                    targetAnime = new StoredAnime { Slug = targetSlug, Title = inferredTitle };
+                    State.StoredAnimes[targetSlug] = targetAnime;
+                }
+                State.ActiveManualStorageSlug = targetSlug;
+            }
+
+            if (targetAnime.Episodes.Any(e => e.MessageId == msgId))
+                return;
+
+            var epNum = ExtractEpisodeNumberFromText(epTitle) ?? (targetAnime.Episodes.Count + 1);
+            var epLabel = $"Ep. {epNum}";
+            targetAnime.Episodes.Add(new StoredEpisode
+            {
+                Title = epTitle,
+                EpisodeLabel = epLabel,
+                StorageChatId = storageChatId,
+                MessageId = msgId,
+                FileId = fileId,
+                SizeMb = sizeMb
+            });
+            targetAnime.UpdatedAt = DateTimeOffset.UtcNow;
+            await SaveStateAsync();
+            Console.WriteLine($"[StorageIndex] Video indexado en {targetAnime.Title}: msg={msgId}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[StorageIndex] Error: {ex.Message}");
+        }
     }
 
     private static async Task<AnimeFlvService.ResolvedWebStream> ResolveWebStreamAsync(string webPageUrl, CancellationToken ct)
@@ -3887,6 +4018,7 @@ internal static class Program
         public Dictionary<string, StoredAnime> StoredAnimes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, DailyBatch> DailyBatches { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, PendingAnimeRequest> AnimeRequests { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public string? ActiveManualStorageSlug { get; set; }
     }
 
     private sealed class PendingAnimeRequest
@@ -3913,6 +4045,7 @@ internal static class Program
         public string Slug { get; set; } = string.Empty;
         public string Title { get; set; } = string.Empty;
         public string? CoverUrl { get; set; }
+        public string? CoverFileId { get; set; }
         public int? Year { get; set; }
         public int? Score { get; set; }
         public List<string> Genres { get; set; } = [];
