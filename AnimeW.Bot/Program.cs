@@ -2247,14 +2247,30 @@ internal static class Program
 
     private static int ExtractEpisodeNumber(CatalogItem item)
         => ExtractEpisodeNumberFromText(item.EpisodeTag)
+           ?? ExtractEpisodeNumberFromUrl(item.WebStreamPageUrl)
            ?? ExtractEpisodeNumberFromText(item.Title)
            ?? int.MaxValue;
+
+    private static int? ExtractEpisodeNumberFromUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(
+            url.TrimEnd('/'),
+            @"(?:/|-|ep)(\d{1,4})(?:\.html)?$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return m.Success && int.TryParse(m.Groups[1].Value, out var n) ? n : null;
+    }
 
     private static int? ExtractEpisodeNumberFromText(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var m = System.Text.RegularExpressions.Regex.Match(text, @"(?:ep\.?|cap\.?|episodio|capitulo|x|\s|^)(\d{1,4})(?:\s|$|[^\d])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (m.Success && int.TryParse(m.Groups[1].Value, out var n)) return n;
+        var explicitMatch = System.Text.RegularExpressions.Regex.Match(
+            text,
+            @"(?:ep\.?|cap\.?|episodio|capitulo|#|x)\s*(\d{1,4})(?:\b|$)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (explicitMatch.Success && int.TryParse(explicitMatch.Groups[1].Value, out var n1))
+            return n1;
+
         var last = System.Text.RegularExpressions.Regex.Match(text, @"(\d{1,4})\s*$");
         return last.Success && int.TryParse(last.Groups[1].Value, out var n2) ? n2 : null;
     }
