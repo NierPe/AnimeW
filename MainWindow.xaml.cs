@@ -2140,6 +2140,7 @@ public partial class MainWindow : Window
         {
             _ = _server.Store.SavePlayerVolumeAndSpeedAsync(vol, null);
         }
+        BroadcastRemoteState();
     }
 
     private async void OnEpisodeSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -3180,6 +3181,7 @@ public partial class MainWindow : Window
             VolumeSlider.Value = target;
             ShowHudToast($"Volumen: {target}%");
         }
+        BroadcastRemoteState();
     }
 
     private void CycleSubtitleTrack()
@@ -3500,11 +3502,17 @@ public partial class MainWindow : Window
         if (!_server.RemoteControl.HasClients) return;
 
         var mp = _mediaPlayer;
-        var posMs = mp is not null && mp.Length > 0 ? Math.Max(0, mp.Time) : 0;
-        var durMs = mp is not null && mp.Length > 0 ? mp.Length : 0;
-        var vol = mp is not null ? Math.Clamp(mp.Volume, 0, 100) : (int)Math.Round(VolumeSlider.Value);
-        var isMuted = mp?.Mute == true || vol == 0;
-        var isPlaying = _isPlayerActive && mp is not null && mp.IsPlaying;
+        var durMs = _isWebGlActive
+            ? Math.Max(0, _webGlDurationMs)
+            : (mp is not null && mp.Length > 0 ? mp.Length : 0);
+        var posMs = _isWebGlActive
+            ? Math.Max(0, _webGlCurrentMs)
+            : (mp is not null && mp.Length > 0 ? Math.Max(0, mp.Time) : 0);
+        var vol = (!_isWebGlActive && mp is not null && mp.Volume >= 0)
+            ? Math.Clamp(mp.Volume, 0, 100)
+            : Math.Clamp((int)Math.Round(VolumeSlider.Value), 0, 100);
+        var isMuted = (!_isWebGlActive && mp is not null && mp.Mute) || vol == 0;
+        var isPlaying = _isPlayerActive && (_isWebGlActive ? !_webGlPaused : (mp is not null && mp.IsPlaying));
 
         var poster = _currentSessionMeta?.CoverImageUrl;
         if (!string.IsNullOrWhiteSpace(poster) && Uri.TryCreate(poster, UriKind.Absolute, out var posterUri) &&
@@ -3567,14 +3575,26 @@ public partial class MainWindow : Window
                     break;
 
                 case "seek":
-                    if (_isPlayerActive && _mediaPlayer is not null && _mediaPlayer.Length > 0 && cmd.Value is { } targetMsRaw)
+                    if (_isPlayerActive && cmd.Value is { } targetMsRaw)
                     {
-                        var target = Math.Clamp((long)targetMsRaw, 0, Math.Max(0, _mediaPlayer.Length - 500));
-                        _lastSeekTargetMs = target;
-                        _seekSuppressUntilUtc = DateTime.UtcNow.AddMilliseconds(2200);
-                        CurrentTimeText.Text = FormatDuration(target);
-                        TimelineSlider.Value = Math.Clamp((double)target / _mediaPlayer.Length * 1000.0, 0, 1000);
-                        _mediaPlayer.Time = target;
+                        if (_isWebGlActive && _webGlDurationMs > 0 && Anime4kWebView.CoreWebView2 is not null)
+                        {
+                            var target = Math.Clamp((long)targetMsRaw, 0, Math.Max(0, _webGlDurationMs - 500));
+                            _webGlCurrentMs = target;
+                            CurrentTimeText.Text = FormatDuration(target);
+                            TimelineSlider.Value = Math.Clamp((double)target / _webGlDurationMs * 1000.0, 0, 1000);
+                            var secStr = (target / 1000.0).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            _ = Anime4kWebView.CoreWebView2.ExecuteScriptAsync($"window.a4kSeek && window.a4kSeek({secStr});");
+                        }
+                        else if (_mediaPlayer is not null && _mediaPlayer.Length > 0)
+                        {
+                            var target = Math.Clamp((long)targetMsRaw, 0, Math.Max(0, _mediaPlayer.Length - 500));
+                            _lastSeekTargetMs = target;
+                            _seekSuppressUntilUtc = DateTime.UtcNow.AddMilliseconds(2200);
+                            CurrentTimeText.Text = FormatDuration(target);
+                            TimelineSlider.Value = Math.Clamp((double)target / _mediaPlayer.Length * 1000.0, 0, 1000);
+                            _mediaPlayer.Time = target;
+                        }
                     }
                     break;
 
@@ -3586,11 +3606,14 @@ public partial class MainWindow : Window
                     break;
 
                 case "volume":
-                    if (_mediaPlayer is not null && cmd.Value is { } volRaw)
+                    if (cmd.Value is { } volRaw)
                     {
                         var v = Math.Clamp((int)Math.Round(volRaw), 0, 100);
-                        _mediaPlayer.Volume = v;
-                        if (v > 0) _mediaPlayer.Mute = false;
+                        if (_mediaPlayer is not null)
+                        {
+                            _mediaPlayer.Volume = v;
+                            if (v > 0) _mediaPlayer.Mute = false;
+                        }
                         VolumeSlider.Value = v;
                         if (_isPlayerActive) ShowHudToast($"Volumen: {v}%");
                     }

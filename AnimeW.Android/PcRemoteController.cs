@@ -109,6 +109,8 @@ public sealed class PcRemoteController : IDisposable
     private long _durationMs;
     private bool _isDraggingTimeline;
     private bool _isDraggingVolume;
+    private long _ignoreTimelineSyncUntilMs;
+    private long _ignoreVolumeSyncUntilMs;
     private bool _isConnected;
 
     public bool IsOverlayVisible => _overlay?.Visibility == ViewStates.Visible;
@@ -462,6 +464,7 @@ public sealed class PcRemoteController : IDisposable
         _timelineSeek.StopTrackingTouch += (_, _) =>
         {
             _isDraggingTimeline = false;
+            _ignoreTimelineSyncUntilMs = SystemClock.ElapsedRealtime() + 700;
             if (_durationMs > 0 && _timelineSeek is not null)
             {
                 var targetMs = (long)(_timelineSeek.Progress / 1000.0 * _durationMs);
@@ -530,6 +533,7 @@ public sealed class PcRemoteController : IDisposable
         _volumeSeek.StopTrackingTouch += (_, _) =>
         {
             _isDraggingVolume = false;
+            _ignoreVolumeSyncUntilMs = SystemClock.ElapsedRealtime() + 700;
             if (_volumeSeek is not null) _ = SendCommandAsync("volume", _volumeSeek.Progress);
         };
         _volumeSeek.ProgressChanged += (_, e) =>
@@ -1070,7 +1074,11 @@ public sealed class PcRemoteController : IDisposable
                     : "Abre un anime en tu PC para controlarlo";
             }
 
-            if (!_isDraggingTimeline && _timelineSeek is not null)
+            var nowMs = SystemClock.ElapsedRealtime();
+            var allowTimelineSync = !_isDraggingTimeline && nowMs >= _ignoreTimelineSyncUntilMs;
+            var allowVolumeSync = !_isDraggingVolume && nowMs >= _ignoreVolumeSyncUntilMs;
+
+            if (allowTimelineSync && _timelineSeek is not null)
             {
                 _timelineSeek.Enabled = isActive && durMs > 0;
                 _timelineSeek.Progress = isActive && durMs > 0
@@ -1078,7 +1086,7 @@ public sealed class PcRemoteController : IDisposable
                     : 0;
             }
 
-            if (!_isDraggingTimeline && _timeCurrentText is not null)
+            if (allowTimelineSync && _timeCurrentText is not null)
             {
                 _timeCurrentText.Text = isActive ? FormatMs(posMs) : "00:00";
             }
@@ -1102,8 +1110,8 @@ public sealed class PcRemoteController : IDisposable
             {
                 _muteBtn.SetImageDrawable(CreateHiIcon(isMuted ? Resource.Drawable.hi_volume_mute : Resource.Drawable.hi_volume, 20, Color.White));
             }
-            if (!_isDraggingVolume && _volumeSeek is not null) _volumeSeek.Progress = Math.Clamp(volume, 0, 100);
-            if (!_isDraggingVolume && _volumePctText is not null) _volumePctText.Text = $"{Math.Clamp(volume, 0, 100)}%";
+            if (allowVolumeSync && _volumeSeek is not null) _volumeSeek.Progress = Math.Clamp(volume, 0, 100);
+            if (allowVolumeSync && _volumePctText is not null) _volumePctText.Text = $"{Math.Clamp(volume, 0, 100)}%";
 
             if (_fullscreenBtn is not null)
             {
