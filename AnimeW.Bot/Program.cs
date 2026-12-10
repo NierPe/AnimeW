@@ -3021,15 +3021,7 @@ internal static class Program
         // 0) Revisar primero si el anime ya está publicado en el canal principal (@AnimeW93)
         var channelMatches = State.StoredAnimes.Values
             .Where(a => a.PublicMessageId > 0 && a.Episodes.Count > 0)
-            .Where(a =>
-            {
-                var normTitle = NormalizeSearchKey(a.Title);
-                if (string.IsNullOrWhiteSpace(normTitle)) return false;
-                if (normTitle.Contains(normQuery, StringComparison.Ordinal) ||
-                    normQuery.Contains(normTitle, StringComparison.Ordinal))
-                    return true;
-                return queryTokens.Count > 0 && queryTokens.All(tok => normTitle.Contains(tok, StringComparison.Ordinal));
-            })
+            .Where(a => MatchesAnimeQueryFuzzy(a.Title, normQuery, queryTokens))
             .OrderByDescending(a => string.Equals(NormalizeSearchKey(a.Title), normQuery, StringComparison.Ordinal))
             .ThenByDescending(a => NormalizeSearchKey(a.Title).StartsWith(normQuery, StringComparison.Ordinal))
             .ThenByDescending(a => a.UpdatedAt)
@@ -3086,16 +3078,11 @@ internal static class Program
 
         bool MatchesQuery(CatalogItem item)
         {
-            var t1 = NormalizeSearchKey(item.AnimeTitle);
-            var t2 = NormalizeSearchKey(item.Title);
-            if (t1.Contains(normQuery, StringComparison.Ordinal) || t2.Contains(normQuery, StringComparison.Ordinal))
-                return true;
-            if (queryTokens.Count > 0 && queryTokens.All(tok => t1.Contains(tok, StringComparison.Ordinal) || t2.Contains(tok, StringComparison.Ordinal)))
-                return true;
-            return false;
+            return MatchesAnimeQueryFuzzy(item.AnimeTitle, normQuery, queryTokens) ||
+                   MatchesAnimeQueryFuzzy(item.Title, normQuery, queryTokens);
         }
 
-        // Búsqueda directa en TioAnime (/directorio?q=)
+        // 1) Búsqueda directa en TioAnime (/directorio?q=)
         try
         {
             var res = await TioAnime.FetchCatalogAsync(baseUri, query, page: 1, ct: ct);
@@ -3108,7 +3095,68 @@ internal static class Program
             Console.WriteLine($"[UserAnimeSearch-TioAnime] {ex.Message}");
         }
 
-        // Respaldo: buscar en portada de TioAnime si no apareció en directorio
+        // 2) Respaldo inteligente: corregir ortografía o alias con AniList (ej. "shingeky no kiojin" -> "Shingeki no Kyojin")
+        if (matches.Count == 0)
+        {
+            try
+            {
+                var altQueries = new List<string>();
+                var aniHits = await Artwork.SuggestAnimeAsync(query, ct);
+                foreach (var h in aniHits.Take(3))
+                {
+                    if (!string.IsNullOrWhiteSpace(h.DisplayTitle))
+                        altQueries.Add(h.DisplayTitle);
+                }
+
+                // Variantes fonéticas simples y búsqueda por palabra más larga si aún falta
+                var phonetic = query.Replace('y', 'i').Replace("kio", "kyo", StringComparison.OrdinalIgnoreCase);
+                if (!string.Equals(phonetic, query, StringComparison.OrdinalIgnoreCase))
+                    altQueries.Add(phonetic);
+
+                var longestTok = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .OrderByDescending(t => t.Length)
+                    .FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(longestTok) && longestTok.Length >= 4)
+                {
+                    var fixedTok = longestTok.Replace('y', 'i').Replace("kio", "kyo", StringComparison.OrdinalIgnoreCase);
+                    if (!string.Equals(fixedTok, longestTok, StringComparison.OrdinalIgnoreCase))
+                        altQueries.Add(fixedTok);
+                    altQueries.Add(longestTok);
+                }
+
+                foreach (var alt in altQueries.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    var altRes = await TioAnime.FetchCatalogAsync(baseUri, alt, page: 1, ct: ct);
+                    if (altRes.Items.Count == 0) continue;
+
+                    var altNorm = NormalizeSearchKey(alt);
+                    var altTokens = alt.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(NormalizeSearchKey).Where(t => t.Length >= 2).ToList();
+
+                    var filtered = altRes.Items.Where(item =>
+                        MatchesQuery(item) ||
+                        MatchesAnimeQueryFuzzy(item.AnimeTitle, altNorm, altTokens) ||
+                        MatchesAnimeQueryFuzzy(item.Title, altNorm, altTokens)).ToList();
+
+                    if (filtered.Count > 0)
+                    {
+                        matches.AddRange(filtered);
+                        break;
+                    }
+                    if (aniHits.Any(h => string.Equals(h.DisplayTitle, alt, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        matches.AddRange(altRes.Items);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[UserAnimeSearch-Fuzzy] {ex.Message}");
+            }
+        }
+
+        // 3) Respaldo final: portada de TioAnime
         if (matches.Count == 0)
         {
             try
@@ -4178,6 +4226,54 @@ internal static class Program
                 buf[len++] = char.ToLowerInvariant(ch);
         }
         return new string(buf[..len]);
+    }
+
+    private static bool MatchesAnimeQueryFuzzy(string? candidateTitle, string normQuery, List<string> queryTokens)
+    {
+        var normTitle = NormalizeSearchKey(candidateTitle);
+        if (string.IsNullOrWhiteSpace(normTitle) || string.IsNullOrWhiteSpace(normQuery))
+            return false;
+        if (normTitle.Contains(normQuery, StringComparison.Ordinal) ||
+            normQuery.Contains(normTitle, StringComparison.Ordinal))
+            return true;
+        if (queryTokens.Count == 0)
+            return false;
+
+        if (queryTokens.All(tok => normTitle.Contains(tok, StringComparison.Ordinal)))
+            return true;
+
+        var titleWords = (candidateTitle ?? "")
+            .Split([' ', '-', ':', ';', ',', '.', '!', '?', '(', ')', '[', ']', '/'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(NormalizeSearchKey)
+            .Where(w => w.Length >= 2)
+            .ToList();
+        if (titleWords.Count == 0) return false;
+
+        return queryTokens.All(qt =>
+        {
+            if (normTitle.Contains(qt, StringComparison.Ordinal)) return true;
+            var maxDist = qt.Length >= 6 ? 2 : (qt.Length >= 4 ? 1 : 0);
+            if (maxDist == 0) return false;
+            return titleWords.Any(tw => Math.Abs(tw.Length - qt.Length) <= maxDist && LevenshteinDistance(tw, qt) <= maxDist);
+        });
+    }
+
+    private static int LevenshteinDistance(string a, string b)
+    {
+        var n = a.Length;
+        var m = b.Length;
+        var d = new int[n + 1, m + 1];
+        for (var i = 0; i <= n; i++) d[i, 0] = i;
+        for (var j = 0; j <= m; j++) d[0, j] = j;
+        for (var i = 1; i <= n; i++)
+        {
+            for (var j = 1; j <= m; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                d[i, j] = Math.Min(Math.Min(d[i - 1, j] + 1, d[i, j - 1] + 1), d[i - 1, j - 1] + cost);
+            }
+        }
+        return d[n, m];
     }
 
     private static string MakeSlug(string title)
