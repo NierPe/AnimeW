@@ -3080,9 +3080,9 @@ internal static class Program
             }
         }
 
-        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en todo el catálogo de AnimeAV1...", ct);
+        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en TioAnime...", ct);
         var matches = new List<CatalogItem>();
-        var baseUri = new Uri("https://animeav1.com/");
+        var baseUri = new Uri("https://tioanime.com/");
 
         bool MatchesQuery(CatalogItem item)
         {
@@ -3095,47 +3095,30 @@ internal static class Program
             return false;
         }
 
-        // 1) Búsqueda directa en /catalogo?search=
+        // Búsqueda directa en TioAnime (/directorio?q=)
         try
         {
-            var res = await AnimeAv1.FetchCatalogAsync(baseUri, query, ct: ct);
+            var res = await TioAnime.FetchCatalogAsync(baseUri, query, page: 1, ct: ct);
             matches.AddRange(res.Items.Where(MatchesQuery));
             if (matches.Count == 0 && res.Items.Count > 0)
                 matches.AddRange(res.Items);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[UserAnimeSearch-Direct] {ex.Message}");
+            Console.WriteLine($"[UserAnimeSearch-TioAnime] {ex.Message}");
         }
 
-        // 2) Si no hubo coincidencia directa, buscar en el catálogo alfabético por letra inicial y catálogo completo de AnimeAV1
+        // Respaldo: buscar en portada de TioAnime si no apareció en directorio
         if (matches.Count == 0)
         {
             try
             {
-                var firstChar = query.Trim().FirstOrDefault(char.IsLetterOrDigit);
-                if (firstChar != default)
-                {
-                    var letterArg = char.IsDigit(firstChar) ? "#" : char.ToUpperInvariant(firstChar).ToString();
-                    var byLetter = await AnimeAv1.FetchAlphabeticalAsync(baseUri, letterArg, null, ct);
-                    matches.AddRange(byLetter.Where(MatchesQuery));
-                }
-
-                if (matches.Count == 0)
-                {
-                    var allAv1 = await AnimeAv1.FetchAlphabeticalAsync(baseUri, "ALL", null, ct);
-                    matches.AddRange(allAv1.Where(MatchesQuery));
-                }
-
-                if (matches.Count == 0)
-                {
-                    var homeAv1 = await AnimeAv1.FetchCatalogAsync(baseUri, null, ct: ct);
-                    matches.AddRange(homeAv1.Items.Where(MatchesQuery));
-                }
+                var homeTio = await TioAnime.FetchCatalogAsync(baseUri, null, page: 1, ct: ct);
+                matches.AddRange(homeTio.Items.Where(MatchesQuery));
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[UserAnimeSearch-Catalog] {ex.Message}");
+                Console.WriteLine($"[UserAnimeSearch-TioAnimeHome] {ex.Message}");
             }
         }
 
@@ -3152,7 +3135,7 @@ internal static class Program
             UserRequestCache[reqKey] = best;
 
             await EditMessageAsync(chatId, statusMsgId,
-                $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: AnimeAV1",
+                $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: TioAnime",
                 [[new InlineBtn("🚀 Empezar a subir", $"ureq:start:{reqKey}")]],
                 ct);
             return;
@@ -3178,18 +3161,18 @@ internal static class Program
             }
 
             await EditMessageAsync(chatId, statusMsgId,
-                $"✅ *Encontré {options.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: AnimeAV1\n\nElige una por una la temporada que quieres subir:",
+                $"✅ *Encontré {options.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: TioAnime\n\nElige una por una la temporada que quieres subir:",
                 buttons,
                 ct);
             return;
         }
 
-        // No encontrado en animeav1.com -> notificar admin y publicar solicitud en el tema del grupo
+        // No encontrado en tioanime.com -> notificar admin y publicar solicitud en el tema del grupo
         await EditMessageAsync(chatId, statusMsgId,
-            $"❌ No se encontró *{EscapeMd(query)}* en el catálogo de AnimeAV1.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
+            $"❌ No se encontró *{EscapeMd(query)}* en TioAnime.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
             null, ct);
 
-        await CreateManualAnimeRequestAsync(query, fromId, chatId, userDisplay, "No encontrado en AnimeAV1", ct);
+        await CreateManualAnimeRequestAsync(query, fromId, chatId, userDisplay, "No encontrado en TioAnime", ct);
     }
 
     private static async Task CreateManualAnimeRequestAsync(
@@ -3254,7 +3237,7 @@ internal static class Program
 
         var eps = await Discovery.FetchAnimeEpisodesFastAsync(
             chosen.WebStreamPageUrl,
-            "https://animeav1.com/",
+            "https://tioanime.com/",
             animeName,
             chosen.CoverImageUrl,
             ct);
