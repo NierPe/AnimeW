@@ -41,6 +41,7 @@ internal static class Program
     private static readonly ConcurrentDictionary<string, CatalogItem> UserRequestCache = new();
     private static readonly ConcurrentDictionary<string, string> StoragePubCache = new();
     private static readonly ConcurrentDictionary<string, long> KnownUsernames = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<long, string> PendingStartArgAfterVerify = new();
     private static readonly ConcurrentDictionary<long, string> PendingAdminInput = new();
     private static readonly ConcurrentDictionary<long, string> PendingUserInput = new();
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
@@ -331,6 +332,17 @@ internal static class Program
         {
             await HandleGroupModerationCommandAsync(chatId, msg, cmd, arg, ct);
             return;
+        }
+
+        // Verificación obligatoria de pertenencia a @AnimeWchat para usuarios en privado
+        if (!IsAdmin(fromId) && chatType == "private")
+        {
+            if (!await IsUserMemberOfAnimeWchatAsync(fromId, ct))
+            {
+                PendingStartArgAfterVerify[fromId] = cmd == "/start" ? arg : string.Empty;
+                await SendJoinRequiredPromptAsync(chatId, 0, ct);
+                return;
+            }
         }
 
         // Cualquier usuario puede abrir /start a_<slug> o /start d_<batchKey> desde el canal público
@@ -848,13 +860,55 @@ internal static class Program
         var chatId = msg.GetProperty("chat").GetProperty("id").GetInt64();
         var msgId = msg.GetProperty("message_id").GetInt32();
 
-        await AnswerCallbackAsync(cbId, ct);
-
         var segs = data.Split(':');
-        if (segs.Length < 3) return;
+        if (segs.Length < 3)
+        {
+            await AnswerCallbackAsync(cbId, ct);
+            return;
+        }
 
         var action = segs[0];
         var key = segs[1];
+
+        if (action == "uverify")
+        {
+            if (!IsAdmin(fromId) && !await IsUserMemberOfAnimeWchatAsync(fromId, ct))
+            {
+                await AnswerCallbackAlertAsync(cbId, "❌ Aún no te has unido a @AnimeWchat. Únete primero y luego pulsa Verificar.", ct);
+                return;
+            }
+
+            await AnswerCallbackAsync(cbId, ct);
+            await EditMessageAsync(chatId, msgId, "✅ *¡Verificación completada! Ya puedes usar el bot.*", null, ct);
+
+            if (PendingStartArgAfterVerify.TryRemove(fromId, out var pendingArg) && !string.IsNullOrWhiteSpace(pendingArg))
+            {
+                if (pendingArg.StartsWith("a_", StringComparison.Ordinal))
+                {
+                    await SendStoredAnimeToUserAsync(chatId, pendingArg[2..], ct);
+                    return;
+                }
+                if (pendingArg.StartsWith("d_", StringComparison.Ordinal))
+                {
+                    await SendDailyBatchToUserAsync(chatId, pendingArg[2..], ct);
+                    return;
+                }
+            }
+
+            await SendUserMenuAsync(chatId, 0, ct);
+            return;
+        }
+
+        await AnswerCallbackAsync(cbId, ct);
+
+        if (!IsAdmin(fromId) && action is "dl" or "dlp" or "dlall" or "ureq")
+        {
+            if (!await IsUserMemberOfAnimeWchatAsync(fromId, ct))
+            {
+                await SendJoinRequiredPromptAsync(chatId, 0, ct);
+                return;
+            }
+        }
 
         // Botones de descarga desde el almacén disponibles para cualquier usuario
         if (action is "dl" or "dlp" or "dlall")
@@ -2931,6 +2985,88 @@ internal static class Program
                 : $"⏳ Tu anime *{EscapeMd(name)}* está en cola de subida.\n📍 Posición en la cola: *#{pos}*";
             await EditMessageAsync(reqChat, b.UserStatusMsgId, txt, null, ct);
         }
+    }
+
+    private static async Task<bool> IsUserMemberOfAnimeWchatAsync(long userId, CancellationToken ct)
+    {
+        if (userId <= 0) return false;
+        try
+        {
+            object targetChat = State.WelcomeGroupChatId is { } gid ? gid : "@AnimeWchat";
+            var payload = new { chat_id = targetChat, user_id = userId };
+            using var resp = await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/getChatMember",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+                ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = await resp.Content.ReadAsStringAsync(ct);
+                Console.WriteLine($"[VerifyJoin] getChatMember HTTP {(int)resp.StatusCode}: {err}");
+                return false;
+            }
+
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("ok", out var okEl) || !okEl.GetBoolean())
+                return false;
+            if (!doc.RootElement.TryGetProperty("result", out var resEl))
+                return false;
+
+            var status = resEl.TryGetProperty("status", out var stEl) ? stEl.GetString() : null;
+            if (status is "creator" or "administrator" or "member")
+                return true;
+            if (status == "restricted")
+                return resEl.TryGetProperty("is_member", out var imEl) && imEl.ValueKind == JsonValueKind.True;
+
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[VerifyJoin] Error: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static async Task SendJoinRequiredPromptAsync(long chatId, int editMsgId, CancellationToken ct)
+    {
+        var text =
+            "🔒 *Acceso al bot*\n\n" +
+            "Para poder usar el bot y descargar animes, primero debes unirte a nuestro grupo oficial:\n" +
+            "👉 https://t.me/AnimeWchat\n\n" +
+            "1️⃣ Pulsa *📢 Unirme a @AnimeWchat*\n" +
+            "2️⃣ Vuelve aquí y toca *✅ Verificar*";
+
+        var replyMarkup = new
+        {
+            inline_keyboard = new[]
+            {
+                new object[] { new { text = "📢 Unirme a @AnimeWchat", url = "https://t.me/AnimeWchat" } },
+                new object[] { new { text = "✅ Verificar", callback_data = "uverify:check:0" } }
+            }
+        };
+
+        var endpoint = editMsgId > 0 ? "editMessageText" : "sendMessage";
+        object payload = editMsgId > 0
+            ? new { chat_id = chatId, message_id = editMsgId, text, parse_mode = "Markdown", reply_markup = replyMarkup }
+            : new { chat_id = chatId, text, parse_mode = "Markdown", reply_markup = replyMarkup };
+
+        await BotHttp.PostAsync(
+            $"{BotApiBase}/bot{BotToken}/{endpoint}",
+            new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            ct);
+    }
+
+    private static async Task AnswerCallbackAlertAsync(string callbackQueryId, string alertText, CancellationToken ct)
+    {
+        try
+        {
+            var payload = new { callback_query_id = callbackQueryId, text = alertText, show_alert = true };
+            await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/answerCallbackQuery",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+                ct);
+        }
+        catch { }
     }
 
     private static async Task MaybeSendScheduledWelcomePromoAsync(CancellationToken ct)
