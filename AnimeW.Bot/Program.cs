@@ -4542,9 +4542,12 @@ internal static class Program
         return queryTokens.All(qt =>
         {
             if (normTitle.Contains(qt, StringComparison.Ordinal)) return true;
-            var maxDist = qt.Length >= 6 ? 2 : (qt.Length >= 4 ? 1 : 0);
+            var maxDist = qt.Length >= 8 ? 2 : (qt.Length >= 5 ? 1 : 0);
             if (maxDist == 0) return false;
-            return titleWords.Any(tw => Math.Abs(tw.Length - qt.Length) <= maxDist && LevenshteinDistance(tw, qt) <= maxDist);
+            return titleWords.Any(tw =>
+                tw.Length > 0 && qt.Length > 0 && tw[0] == qt[0] &&
+                Math.Abs(tw.Length - qt.Length) <= maxDist &&
+                LevenshteinDistance(tw, qt) <= maxDist);
         });
     }
 
