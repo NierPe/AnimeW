@@ -1225,33 +1225,43 @@ internal static class Program
     private static async Task<(int MessageId, string? FileId)> UploadVideoToTelegramAsync(long chatId, string filePath, string title, string caption, CancellationToken ct)
     {
         var fileName = SanitizeFileName(title) + Path.GetExtension(filePath);
-        using var form = new MultipartFormDataContent();
-        form.Add(new StringContent(chatId.ToString()), "chat_id");
-        form.Add(new StringContent(caption), "caption");
-        form.Add(new StringContent("Markdown"), "parse_mode");
-        form.Add(new StringContent("true"), "supports_streaming");
-
-        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 256 * 1024, true);
-        var streamContent = new StreamContent(fs);
-        streamContent.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
-        form.Add(streamContent, "video", fileName);
-
-        using var resp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendVideo", form, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        if (!resp.IsSuccessStatusCode)
+        for (var attempt = 0; attempt < 3; attempt++)
         {
-            throw new InvalidOperationException($"Telegram ({(int)resp.StatusCode}): {body}");
-        }
+            using var form = new MultipartFormDataContent();
+            form.Add(new StringContent(chatId.ToString()), "chat_id");
+            form.Add(new StringContent(caption), "caption");
+            form.Add(new StringContent("Markdown"), "parse_mode");
+            form.Add(new StringContent("true"), "supports_streaming");
 
-        using var doc = JsonDocument.Parse(body);
-        var res = doc.RootElement.GetProperty("result");
-        var msgId = res.TryGetProperty("message_id", out var mEl) ? mEl.GetInt32() : 0;
-        string? fileId = null;
-        if (res.TryGetProperty("video", out var vEl) && vEl.TryGetProperty("file_id", out var vf))
-            fileId = vf.GetString();
-        else if (res.TryGetProperty("document", out var dEl) && dEl.TryGetProperty("file_id", out var df))
-            fileId = df.GetString();
-        return (msgId, fileId);
+            await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 256 * 1024, true);
+            var streamContent = new StreamContent(fs);
+            streamContent.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
+            form.Add(streamContent, "video", fileName);
+
+            using var resp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendVideo", form, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if ((int)resp.StatusCode == 429 && attempt < 2)
+            {
+                var waitSec = TryParseRetryAfterSeconds(body);
+                await Task.Delay(TimeSpan.FromSeconds(waitSec), ct);
+                continue;
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException($"Telegram ({(int)resp.StatusCode}): {body}");
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var res = doc.RootElement.GetProperty("result");
+            var msgId = res.TryGetProperty("message_id", out var mEl) ? mEl.GetInt32() : 0;
+            string? fileId = null;
+            if (res.TryGetProperty("video", out var vEl) && vEl.TryGetProperty("file_id", out var vf))
+                fileId = vf.GetString();
+            else if (res.TryGetProperty("document", out var dEl) && dEl.TryGetProperty("file_id", out var df))
+                fileId = df.GetString();
+            return (msgId, fileId);
+        }
+        throw new InvalidOperationException("No se pudo subir el video tras reintentos por límite de Telegram.");
     }
 
     private static async Task RunAutoPublishLoopAsync(CancellationToken ct)
@@ -1770,10 +1780,11 @@ internal static class Program
         await SendMessageAsync(chatId,
             $"🎌 *{EscapeMd(anime.Title)}*\nEnviando {anime.Episodes.Count} capítulo(s) en 1080p...", ct);
 
+        var delayMs = anime.Episodes.Count > 30 ? 900 : 350;
         foreach (var ep in anime.Episodes)
         {
             await DeliverEpisodeFromStorageAsync(chatId, ep, ct);
-            await Task.Delay(350, ct);
+            await Task.Delay(delayMs, ct);
         }
     }
 
@@ -2088,34 +2099,71 @@ internal static class Program
     {
         if (ep.StorageChatId != 0 && ep.MessageId > 0)
         {
-            var copyPayload = new
+            for (var attempt = 0; attempt < 4; attempt++)
             {
-                chat_id = userChatId,
-                from_chat_id = ep.StorageChatId,
-                message_id = ep.MessageId
-            };
-            using var resp = await BotHttp.PostAsync(
-                $"{BotApiBase}/bot{BotToken}/copyMessage",
-                new StringContent(JsonSerializer.Serialize(copyPayload), Encoding.UTF8, "application/json"),
-                ct);
-            if (resp.IsSuccessStatusCode) return;
+                var copyPayload = new
+                {
+                    chat_id = userChatId,
+                    from_chat_id = ep.StorageChatId,
+                    message_id = ep.MessageId
+                };
+                using var resp = await BotHttp.PostAsync(
+                    $"{BotApiBase}/bot{BotToken}/copyMessage",
+                    new StringContent(JsonSerializer.Serialize(copyPayload), Encoding.UTF8, "application/json"),
+                    ct);
+                if (resp.IsSuccessStatusCode) return;
+                if ((int)resp.StatusCode == 429 && attempt < 3)
+                {
+                    var body = await resp.Content.ReadAsStringAsync(ct);
+                    await Task.Delay(TimeSpan.FromSeconds(TryParseRetryAfterSeconds(body)), ct);
+                    continue;
+                }
+                break;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(ep.FileId))
         {
-            var sendPayload = new
+            for (var attempt = 0; attempt < 4; attempt++)
             {
-                chat_id = userChatId,
-                video = ep.FileId,
-                caption = $"🎬 *{EscapeMd(ep.Title)}*\n📺 1080p FHD · {ep.SizeMb:F1} MB",
-                parse_mode = "Markdown",
-                supports_streaming = true
-            };
-            await BotHttp.PostAsync(
-                $"{BotApiBase}/bot{BotToken}/sendVideo",
-                new StringContent(JsonSerializer.Serialize(sendPayload), Encoding.UTF8, "application/json"),
-                ct);
+                var sendPayload = new
+                {
+                    chat_id = userChatId,
+                    video = ep.FileId,
+                    caption = $"🎬 *{EscapeMd(ep.Title)}*\n📺 1080p FHD · {ep.SizeMb:F1} MB",
+                    parse_mode = "Markdown",
+                    supports_streaming = true
+                };
+                using var resp = await BotHttp.PostAsync(
+                    $"{BotApiBase}/bot{BotToken}/sendVideo",
+                    new StringContent(JsonSerializer.Serialize(sendPayload), Encoding.UTF8, "application/json"),
+                    ct);
+                if (resp.IsSuccessStatusCode) return;
+                if ((int)resp.StatusCode == 429 && attempt < 3)
+                {
+                    var body = await resp.Content.ReadAsStringAsync(ct);
+                    await Task.Delay(TimeSpan.FromSeconds(TryParseRetryAfterSeconds(body)), ct);
+                    continue;
+                }
+                break;
+            }
         }
+    }
+
+    private static int TryParseRetryAfterSeconds(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("parameters", out var p) &&
+                p.TryGetProperty("retry_after", out var ra) &&
+                ra.TryGetInt32(out var sec) && sec > 0)
+            {
+                return Math.Min(sec + 1, 120);
+            }
+        }
+        catch { }
+        return 5;
     }
 
     private static async Task PostAnimeCardIfAvailableAsync(long chatId, CatalogItem item, CancellationToken ct)

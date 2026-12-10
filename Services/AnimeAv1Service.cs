@@ -262,7 +262,7 @@ public sealed partial class AnimeAv1Service
             return [];
         }
 
-        var cap = Math.Min(total, 500);
+        var cap = Math.Min(total, 5000);
         var items = new List<CatalogItem>(cap);
         for (var ep = total; ep >= total - cap + 1; ep--)
         {
