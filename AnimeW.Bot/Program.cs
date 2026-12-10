@@ -272,10 +272,16 @@ internal static class Program
                 await SendMessageAsync(chatId, $"Grupo configurado como destino (`{chatId}`).", ct);
             }
 
-            if (msg.TryGetProperty("new_chat_members", out var newMembers) && newMembers.ValueKind == JsonValueKind.Array)
+            var chatUsername = chatEl.TryGetProperty("username", out var cuEl) ? cuEl.GetString() : null;
+            if (string.Equals(chatUsername, "AnimeWchat", StringComparison.OrdinalIgnoreCase))
             {
-                var chatUsername = chatEl.TryGetProperty("username", out var cuEl) ? cuEl.GetString() : null;
-                if (string.Equals(chatUsername, "AnimeWchat", StringComparison.OrdinalIgnoreCase))
+                if (State.WelcomeGroupChatId != chatId)
+                {
+                    State.WelcomeGroupChatId = chatId;
+                    await SaveStateAsync();
+                }
+
+                if (msg.TryGetProperty("new_chat_members", out var newMembers) && newMembers.ValueKind == JsonValueKind.Array)
                 {
                     int? threadId = msg.TryGetProperty("message_thread_id", out var mtEl) && mtEl.ValueKind == JsonValueKind.Number
                         ? mtEl.GetInt32()
@@ -1503,6 +1509,7 @@ internal static class Program
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(20), ct);
+                await MaybeSendScheduledWelcomePromoAsync(ct);
                 if (!State.AutoPublishEnabled || State.TargetChatId is null) continue;
 
                 var now = DateTimeOffset.Now;
@@ -2788,6 +2795,22 @@ internal static class Program
         }
     }
 
+    private static async Task MaybeSendScheduledWelcomePromoAsync(CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (State.LastGroupPromoAt is { } last && (now - last) < TimeSpan.FromHours(8))
+            return;
+
+        object target = State.WelcomeGroupChatId is { } gid ? gid : "@AnimeWchat";
+        var sent = await PostAnimeWchatWelcomeCardAsync(target, who: null, messageThreadId: null, ct);
+        if (sent)
+        {
+            State.LastGroupPromoAt = now;
+            await SaveStateAsync();
+            Console.WriteLine($"[WelcomePromo] Publicación automática enviada a {target}");
+        }
+    }
+
     private static async Task SendAnimeWchatWelcomeAsync(long chatId, JsonElement newMembers, int? messageThreadId, CancellationToken ct)
     {
         var names = new List<string>();
@@ -2809,11 +2832,19 @@ internal static class Program
         if (names.Count == 0) return;
 
         var who = string.Join(", ", names.Select(EscapeMd));
+        await PostAnimeWchatWelcomeCardAsync(chatId, who, messageThreadId, ct);
+    }
+
+    private static async Task<bool> PostAnimeWchatWelcomeCardAsync(object chatTarget, string? who, int? messageThreadId, CancellationToken ct)
+    {
+        var greeting = string.IsNullOrWhiteSpace(who)
+            ? "👋 *¡Bienvenido/a a AnimeW!*"
+            : $"👋 ¡Bienvenido/a a *AnimeW*, {who}!";
         var botHandle = string.IsNullOrWhiteSpace(BotUsername) ? "el bot" : $"@{EscapeMd(BotUsername)}";
         var botUrl = string.IsNullOrWhiteSpace(BotUsername) ? "https://t.me/AnimeW93" : $"https://t.me/{BotUsername}?start=menu";
 
         var text =
-            $"👋 ¡Bienvenido/a a *AnimeW*, {who}!\n\n" +
+            $"{greeting}\n\n" +
             $"Pide cualquier anime usando nuestro bot ({botHandle}):\n" +
             $"1️⃣ *En el bot:* toca *🤖 Ir al bot* (si ya estás registrado escribe `/start`), pulsa *📩 Solicitar anime* y escribe el nombre correcto.\n" +
             $"2️⃣ *En el chat:* escribe `#anime` seguido del nombre (ej: `#anime Solo Leveling`).\n\n" +
@@ -2842,7 +2873,7 @@ internal static class Program
             try
             {
                 using var form = new MultipartFormDataContent();
-                form.Add(new StringContent(chatId.ToString()), "chat_id");
+                form.Add(new StringContent(chatTarget.ToString() ?? "@AnimeWchat"), "chat_id");
                 if (messageThreadId.HasValue)
                     form.Add(new StringContent(messageThreadId.Value.ToString()), "message_thread_id");
                 form.Add(new StringContent(text), "caption");
@@ -2856,7 +2887,7 @@ internal static class Program
 
                 using var photoResp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendPhoto", form, ct);
                 if (photoResp.IsSuccessStatusCode)
-                    return;
+                    return true;
 
                 var photoErr = await photoResp.Content.ReadAsStringAsync(ct);
                 Console.WriteLine($"[WelcomePhoto] Error {(int)photoResp.StatusCode}: {photoErr}");
@@ -2868,8 +2899,8 @@ internal static class Program
         }
 
         object payload = messageThreadId.HasValue
-            ? new { chat_id = chatId, message_thread_id = messageThreadId.Value, text, parse_mode = "Markdown", reply_markup = replyMarkup }
-            : new { chat_id = chatId, text, parse_mode = "Markdown", reply_markup = replyMarkup };
+            ? new { chat_id = chatTarget, message_thread_id = messageThreadId.Value, text, parse_mode = "Markdown", reply_markup = replyMarkup }
+            : new { chat_id = chatTarget, text, parse_mode = "Markdown", reply_markup = replyMarkup };
 
         using var resp = await BotHttp.PostAsync(
             $"{BotApiBase}/bot{BotToken}/sendMessage",
@@ -2879,7 +2910,9 @@ internal static class Program
         {
             var err = await resp.Content.ReadAsStringAsync(ct);
             Console.WriteLine($"[Welcome] Error {(int)resp.StatusCode}: {err}");
+            return false;
         }
+        return true;
     }
 
     private static async Task SendUserMenuAsync(long chatId, int msgId, CancellationToken ct)
@@ -4324,6 +4357,8 @@ internal static class Program
         public Dictionary<string, DailyBatch> DailyBatches { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, PendingAnimeRequest> AnimeRequests { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public string? ActiveManualStorageSlug { get; set; }
+        public long? WelcomeGroupChatId { get; set; }
+        public DateTimeOffset? LastGroupPromoAt { get; set; }
     }
 
     private sealed class PendingAnimeRequest
