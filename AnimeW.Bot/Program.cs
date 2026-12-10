@@ -3384,7 +3384,7 @@ internal static class Program
                 new[]
                 {
                     new { text = "📱 App Android", url = "https://github.com/NierPe/AnimeW/releases/download/v2.9.4/AnimeW.v2.9.4.apk" },
-                    new { text = "💻 App PC (Windows)", url = "https://github.com/NierPe/AnimeW/releases/download/v2.9.4/AnimeW-Setup.v2.9.4.exe" }
+                    new { text = "💻 App PC", url = "https://github.com/NierPe/AnimeW/releases/download/v2.9.4/AnimeW-Setup.v2.9.4.exe" }
                 }
             }
         };
@@ -3464,24 +3464,26 @@ internal static class Program
             .Where(t => t.Length >= 2)
             .ToList();
 
-        // 0) Revisar primero si el anime ya está publicado en el canal principal (@AnimeW93)
+        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}*...", ct);
+
+        // 0) Revisar primero qué entregas ya están publicadas en el canal principal (@AnimeW93)
         var channelMatches = State.StoredAnimes.Values
             .Where(a => a.PublicMessageId > 0 && a.Episodes.Count > 0)
             .Where(a => MatchesAnimeQueryFuzzy(a.Title, normQuery, queryTokens))
             .OrderByDescending(a => string.Equals(NormalizeSearchKey(a.Title), normQuery, StringComparison.Ordinal))
             .ThenByDescending(a => NormalizeSearchKey(a.Title).StartsWith(normQuery, StringComparison.Ordinal))
-            .ThenByDescending(a => a.UpdatedAt)
-            .Take(3)
+            .ThenBy(a => a.Title, StringComparer.OrdinalIgnoreCase)
+            .Take(8)
             .ToList();
 
+        var verifiedInChannel = new List<StoredAnime>();
         if (channelMatches.Count > 0 && State.TargetChatId is { } pubTargetChat)
         {
-            var verified = new List<StoredAnime>();
             var stateChanged = false;
             foreach (var cand in channelMatches)
             {
                 if (await VerifyPublicMessageExistsAsync(pubTargetChat, cand, ct))
-                    verified.Add(cand);
+                    verifiedInChannel.Add(cand);
                 else
                 {
                     cand.PublicMessageId = 0;
@@ -3489,36 +3491,8 @@ internal static class Program
                 }
             }
             if (stateChanged) await SaveStateAsync();
-
-            if (verified.Count > 0)
-            {
-                var best = verified[0];
-                var isManual = !string.IsNullOrWhiteSpace(best.ManualCaption);
-                var caption = isManual ? best.ManualCaption! : BuildPresentationCaption(best);
-                var kbRows = new List<object[]>
-                {
-                    new object[]
-                    {
-                        new { text = "📢 Ver en @AnimeW93", url = $"https://t.me/AnimeW93/{best.PublicMessageId}" },
-                        new { text = $"📥 Descargar ({best.Episodes.Count} caps)", url = $"https://t.me/{BotUsername}?start=a_{best.Slug}" }
-                    }
-                };
-                foreach (var extra in verified.Skip(1))
-                {
-                    var extraTitle = extra.Title.Length > 34 ? extra.Title[..31] + "..." : extra.Title;
-                    kbRows.Add(new object[]
-                    {
-                        new { text = $"📥 {extraTitle} ({extra.Episodes.Count} caps)", url = $"https://t.me/{BotUsername}?start=a_{extra.Slug}" }
-                    });
-                }
-                var replyMarkup = new { inline_keyboard = kbRows };
-                await SendMessageAsync(chatId, $"✅ *¡{EscapeMd(best.Title)} ya está disponible en el canal principal!* (@AnimeW93)", ct);
-                await SendAnimeCardToChatAsync(chatId, best, caption, replyMarkup, ct, useMarkdown: !isManual);
-                return;
-            }
         }
 
-        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}*...", ct);
         var matches = new List<CatalogItem>();
         var av1Uri = new Uri("https://animeav1.com/");
         var tioUri = new Uri("https://tioanime.com/");
@@ -3640,42 +3614,71 @@ internal static class Program
             .Select(g => g.First())
             .ToList();
 
-        if (grouped.Count == 1)
+        var uploadedKeys = verifiedInChannel
+            .Select(v => NormalizeSearchKey(v.Title))
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .ToHashSet(StringComparer.Ordinal);
+        var uploadedSlugs = verifiedInChannel
+            .Select(v => v.Slug)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var notYetUploaded = grouped
+            .Where(opt =>
+            {
+                var optName = (opt.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(opt.Title)).Trim();
+                var optKey = NormalizeSearchKey(optName);
+                var optSlug = MakeSlug(optName);
+                return !uploadedKeys.Contains(optKey) && !uploadedSlugs.Contains(optSlug);
+            })
+            .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normQuery)
+            .ThenByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title).StartsWith(normQuery, StringComparison.Ordinal))
+            .ThenBy(i => i.AnimeTitle ?? i.Title, StringComparer.OrdinalIgnoreCase)
+            .Take(10)
+            .ToList();
+
+        if (verifiedInChannel.Count > 0 || notYetUploaded.Count > 0)
         {
-            var best = grouped[0];
-            var animeName = best.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(best.Title);
-            var reqKey = Guid.NewGuid().ToString("N")[..8];
-            UserRequestCache[reqKey] = best;
+            var kbRows = new List<object[]>();
+            foreach (var v in verifiedInChannel.Take(6))
+            {
+                var vTitle = v.Title.Length > 30 ? v.Title[..27] + "..." : v.Title;
+                kbRows.Add(new object[]
+                {
+                    new { text = $"📥 {vTitle} ({v.Episodes.Count} caps)", url = $"https://t.me/{BotUsername}?start=a_{v.Slug}" }
+                });
+            }
 
-            await EditMessageAsync(chatId, statusMsgId,
-                $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: {foundSourceLabel}",
-                [[new InlineBtn("🚀 Empezar a subir", $"ureq:start:{reqKey}")]],
-                ct);
-            return;
-        }
-
-        if (grouped.Count > 1)
-        {
-            var options = grouped
-                .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normQuery)
-                .ThenByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title).StartsWith(normQuery, StringComparison.Ordinal))
-                .ThenBy(i => i.AnimeTitle ?? i.Title, StringComparer.OrdinalIgnoreCase)
-                .Take(10)
-                .ToList();
-
-            var buttons = new List<InlineBtn[]>();
-            foreach (var opt in options)
+            foreach (var opt in notYetUploaded)
             {
                 var optName = (opt.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(opt.Title)).Trim();
                 var reqKey = Guid.NewGuid().ToString("N")[..8];
                 UserRequestCache[reqKey] = opt;
-                var label = optName.Length > 48 ? optName[..45] + "..." : optName;
-                buttons.Add([new InlineBtn($"🚀 {label}", $"ureq:start:{reqKey}")]);
+                var label = optName.Length > 36 ? optName[..33] + "..." : optName;
+                kbRows.Add(new object[]
+                {
+                    new { text = $"🚀 Subir: {label}", callback_data = $"ureq:start:{reqKey}" }
+                });
             }
 
-            await EditMessageAsync(chatId, statusMsgId,
-                $"✅ *Encontré {options.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: {foundSourceLabel}\n\nElige una por una la temporada que quieres subir:",
-                buttons,
+            var msgText = (verifiedInChannel.Count, notYetUploaded.Count) switch
+            {
+                ( > 0, > 0) => $"🔎 *Resultados para \"{EscapeMd(query)}\":*\n\n📥 *Ya disponibles en @AnimeW93:* toca para descargar.\n🚀 *Disponibles para subir:* elige 1 a 1 la entrega que falta.",
+                ( > 0, 0) => $"✅ *Ya disponible en @AnimeW93:*\nToca abajo para recibir los capítulos:",
+                (0, 1) => $"✅ *Anime disponible:* {EscapeMd((notYetUploaded[0].AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(notYetUploaded[0].Title)).Trim())}\n📺 Fuente: {foundSourceLabel}",
+                _ => $"✅ *Encontré {notYetUploaded.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: {foundSourceLabel}\n\nElige una por una la temporada que quieres subir:"
+            };
+
+            var editPayload = new
+            {
+                chat_id = chatId,
+                message_id = statusMsgId,
+                text = msgText,
+                parse_mode = "Markdown",
+                reply_markup = new { inline_keyboard = kbRows }
+            };
+            await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/editMessageText",
+                new StringContent(JsonSerializer.Serialize(editPayload), Encoding.UTF8, "application/json"),
                 ct);
             return;
         }
