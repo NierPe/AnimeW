@@ -301,6 +301,7 @@ internal static class Program
             }
 
             var chatUsername = chatEl.TryGetProperty("username", out var cuEl) ? cuEl.GetString() : null;
+            var msgIdForClean = msg.TryGetProperty("message_id", out var micEl) ? micEl.GetInt32() : 0;
             if (string.Equals(chatUsername, "AnimeWchat", StringComparison.OrdinalIgnoreCase))
             {
                 if (State.WelcomeGroupChatId != chatId)
@@ -315,6 +316,40 @@ internal static class Program
                         ? mtEl.GetInt32()
                         : null;
                     await SendAnimeWchatWelcomeAsync(chatId, newMembers, threadId, ct);
+                    if (msgIdForClean > 0)
+                        await DeleteMessageSafeAsync(chatId, msgIdForClean, ct);
+                    return;
+                }
+
+                if (msg.TryGetProperty("left_chat_member", out _))
+                {
+                    if (msgIdForClean > 0)
+                        await DeleteMessageSafeAsync(chatId, msgIdForClean, ct);
+                    return;
+                }
+
+                // Anti-spam / Anti-enlaces para usuarios normales en @AnimeWchat
+                if (!IsAdmin(fromId) && fromId != 777000 && msgIdForClean > 0)
+                {
+                    var rawMsgText = (msg.TryGetProperty("text", out var tSpamEl) ? tSpamEl.GetString() : null)
+                        ?? (msg.TryGetProperty("caption", out var cSpamEl) ? cSpamEl.GetString() : null)
+                        ?? string.Empty;
+                    if (ContainsUnauthorizedExternalLink(msg, rawMsgText))
+                    {
+                        await DeleteMessageSafeAsync(chatId, msgIdForClean, ct);
+                        int? spamThreadId = msg.TryGetProperty("message_thread_id", out var smtEl) && smtEl.ValueKind == JsonValueKind.Number
+                            ? smtEl.GetInt32()
+                            : null;
+                        var fn = msg.TryGetProperty("from", out var sfEl) && sfEl.TryGetProperty("first_name", out var sfnEl)
+                            ? sfnEl.GetString() ?? "Usuario"
+                            : "Usuario";
+                        var un = msg.TryGetProperty("from", out var sfEl2) && sfEl2.TryGetProperty("username", out var sunEl)
+                            ? sunEl.GetString()
+                            : null;
+                        var disp = !string.IsNullOrWhiteSpace(un) ? $"{fn} (@{un})" : fn;
+                        await ApplyGroupWarnAsync(chatId, fromId, disp, "Enlace externo no permitido", spamThreadId, ct);
+                        return;
+                    }
                 }
             }
         }
@@ -328,7 +363,7 @@ internal static class Program
         var arg = parts.Length > 1 ? parts[1].Trim() : string.Empty;
 
         if (chatType is "group" or "supergroup" && IsAdmin(fromId) &&
-            cmd is "/ban" or "/unban" or "/mute" or "/tmute" or "/unmute")
+            cmd is "/ban" or "/unban" or "/mute" or "/tmute" or "/unmute" or "/warn" or "/unwarn")
         {
             await HandleGroupModerationCommandAsync(chatId, msg, cmd, arg, ct);
             return;
@@ -723,6 +758,10 @@ internal static class Program
             new[]
             {
                 new InlineBtn("🗄️ Almacén (publicar)", "adm:almacen_list:0"),
+                new InlineBtn("📈 Estadísticas", "adm:stats:0")
+            },
+            new[]
+            {
                 new InlineBtn("🔄 Actualizar", "adm:menu:0")
             }
         };
@@ -773,6 +812,10 @@ internal static class Program
 
             case "almacen_list":
                 await ShowStorageAnimesPageAsync(chatId, msgId, 0, ct);
+                break;
+
+            case "stats":
+                await ShowAdminStatsAsync(chatId, msgId, ct);
                 break;
 
             case "hoy":
@@ -2928,6 +2971,27 @@ internal static class Program
                 foreach (var oldKey in State.DailyBatches.Keys.OrderBy(k => k).Take(State.DailyBatches.Count - 60).ToList())
                     State.DailyBatches.Remove(oldKey);
             }
+
+            // Compartir también el resumen diario en @AnimeWchat
+            try
+            {
+                object groupTarget = State.WelcomeGroupChatId is { } wgId ? wgId : "@AnimeWchat";
+                var groupPayload = new
+                {
+                    chat_id = groupTarget,
+                    text = sb.ToString(),
+                    parse_mode = "Markdown",
+                    reply_markup = replyMarkup
+                };
+                await BotHttp.PostAsync(
+                    $"{BotApiBase}/bot{BotToken}/sendMessage",
+                    new StringContent(JsonSerializer.Serialize(groupPayload), Encoding.UTF8, "application/json"),
+                    ct);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[DailyGroupPost] {ex.Message}");
+            }
             await SaveStateAsync();
             Interlocked.Increment(ref GlobalQueueCompletedBatches);
             await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
@@ -3076,12 +3140,17 @@ internal static class Program
             return;
 
         object target = State.WelcomeGroupChatId is { } gid ? gid : "@AnimeWchat";
-        var sent = await PostAnimeWchatWelcomeCardAsync(target, who: null, messageThreadId: null, ct);
-        if (sent)
+        var newPromoId = await PostAnimeWchatWelcomeCardAsync(target, who: null, messageThreadId: null, ct);
+        if (newPromoId > 0)
         {
+            if (State.LastGroupPromoMessageId > 0 && State.LastGroupPromoMessageId != newPromoId && State.WelcomeGroupChatId is { } cleanGid)
+            {
+                await DeleteMessageSafeAsync(cleanGid, State.LastGroupPromoMessageId, ct);
+            }
+            State.LastGroupPromoMessageId = newPromoId;
             State.LastGroupPromoAt = now;
             await SaveStateAsync();
-            Console.WriteLine($"[WelcomePromo] Publicación automática enviada a {target}");
+            Console.WriteLine($"[WelcomePromo] Publicación automática enviada a {target} (msg={newPromoId})");
         }
     }
 
@@ -3295,8 +3364,20 @@ internal static class Program
                 var labelTxt = durationLabel is not null ? $" durante *{EscapeMd(durationLabel)}*" : " de forma *permanente*";
                 await ReplyAsync($"🔇 *Usuario muteado*{labelTxt}: {EscapeMd(targetDisplay)}");
             }
+            else if (cmd == "/warn")
+            {
+                await ApplyGroupWarnAsync(chatId, targetUserId, targetDisplay, "Advertencia de administrador", threadId, ct);
+            }
+            else if (cmd == "/unwarn")
+            {
+                State.UserWarns.Remove(targetUserId);
+                await SaveStateAsync();
+                await ReplyAsync($"✅ *Advertencias limpiadas* para {EscapeMd(targetDisplay)} (0/3).");
+            }
             else if (cmd == "/unmute")
             {
+                State.UserWarns.Remove(targetUserId);
+                await SaveStateAsync();
                 var payload = new
                 {
                     chat_id = chatId,
@@ -3357,7 +3438,7 @@ internal static class Program
         await PostAnimeWchatWelcomeCardAsync(chatId, who, messageThreadId, ct);
     }
 
-    private static async Task<bool> PostAnimeWchatWelcomeCardAsync(object chatTarget, string? who, int? messageThreadId, CancellationToken ct)
+    private static async Task<int> PostAnimeWchatWelcomeCardAsync(object chatTarget, string? who, int? messageThreadId, CancellationToken ct)
     {
         var greeting = string.IsNullOrWhiteSpace(who)
             ? "👋 *¡Bienvenido/a a AnimeW!*"
@@ -3409,7 +3490,12 @@ internal static class Program
 
                 using var photoResp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendPhoto", form, ct);
                 if (photoResp.IsSuccessStatusCode)
-                    return true;
+                {
+                    var pBody = await photoResp.Content.ReadAsStringAsync(ct);
+                    using var pDoc = JsonDocument.Parse(pBody);
+                    return pDoc.RootElement.TryGetProperty("result", out var pr) && pr.TryGetProperty("message_id", out var pm)
+                        ? pm.GetInt32() : 1;
+                }
 
                 var photoErr = await photoResp.Content.ReadAsStringAsync(ct);
                 Console.WriteLine($"[WelcomePhoto] Error {(int)photoResp.StatusCode}: {photoErr}");
@@ -3432,9 +3518,12 @@ internal static class Program
         {
             var err = await resp.Content.ReadAsStringAsync(ct);
             Console.WriteLine($"[Welcome] Error {(int)resp.StatusCode}: {err}");
-            return false;
+            return 0;
         }
-        return true;
+        var mBody = await resp.Content.ReadAsStringAsync(ct);
+        using var mDoc = JsonDocument.Parse(mBody);
+        return mDoc.RootElement.TryGetProperty("result", out var mr) && mr.TryGetProperty("message_id", out var mm)
+            ? mm.GetInt32() : 1;
     }
 
     private static async Task SendUserMenuAsync(long chatId, int msgId, CancellationToken ct)
@@ -3710,6 +3799,7 @@ internal static class Program
             CreatedAt = DateTimeOffset.UtcNow
         };
         State.AnimeRequests[reqId] = req;
+        State.TotalRequestsHandled++;
         await SaveStateAsync();
 
         await NotifyAdminsAsync(
@@ -3735,6 +3825,39 @@ internal static class Program
 
     private static async Task HandleUserStartUploadCallbackAsync(long chatId, int msgId, string reqKey, CancellationToken ct)
     {
+        if (!IsAdmin(chatId))
+        {
+            if (ActiveBatches.Values.Any(b => b.RequesterChatId == chatId))
+            {
+                await EditMessageAsync(chatId, msgId,
+                    "⏳ Ya tienes un anime en la cola de subida. Espera a que termine antes de pedir otro.",
+                    null, ct);
+                return;
+            }
+
+            var today = DateTimeOffset.Now.ToString("yyyy-MM-dd");
+            var todayCount = 0;
+            if (State.UserDailyRequests.TryGetValue(chatId, out var prevRec) && prevRec.StartsWith(today + ":", StringComparison.Ordinal))
+            {
+                int.TryParse(prevRec[(today.Length + 1)..], out todayCount);
+            }
+            if (todayCount >= 2)
+            {
+                await EditMessageAsync(chatId, msgId,
+                    "⚠️ Has alcanzado el límite de *2 pedidos automáticos por día*.\nPuedes descargar cualquier anime ya publicado en @AnimeW93 o volver mañana.",
+                    null, ct);
+                return;
+            }
+
+            State.UserDailyRequests[chatId] = $"{today}:{todayCount + 1}";
+            State.TotalRequestsHandled++;
+            await SaveStateAsync();
+        }
+        else
+        {
+            State.TotalRequestsHandled++;
+        }
+
         if (!UserRequestCache.TryRemove(reqKey, out var chosen))
         {
             await SendMessageAsync(chatId, "Esta búsqueda expiró. Vuelve a escribir `#anime Nombre del anime`.", ct);
@@ -3908,8 +4031,11 @@ internal static class Program
             return;
         }
 
+        anime.DownloadCount++;
+        await SaveStateAsync();
+
         await SendMessageAsync(chatId,
-            $"🎌 *{EscapeMd(anime.Title)}*\nEnviando {anime.Episodes.Count} capítulo(s) en 1080p...", ct);
+            $"🎌 *{EscapeMd(anime.Title)}*\nEnviando {anime.Episodes.Count} capítulo(s) en 720p...", ct);
 
         var delayMs = anime.Episodes.Count > 30 ? 900 : 350;
         foreach (var ep in anime.Episodes)
@@ -4109,6 +4235,46 @@ internal static class Program
             else
                 targetAnime.Episodes.Add(newEp);
             targetAnime.UpdatedAt = DateTimeOffset.UtcNow;
+
+            // Autocompletar portada/ficha desde AniList si se subió video manual sin portada previa
+            if (string.IsNullOrWhiteSpace(targetAnime.CoverFileId) &&
+                (string.IsNullOrWhiteSpace(targetAnime.CoverUrl) || string.IsNullOrWhiteSpace(targetAnime.Synopsis)))
+            {
+                try
+                {
+                    var meta = await FetchAniListExtraMetaAsync(targetAnime.Title, ct);
+                    if (meta is not null)
+                    {
+                        targetAnime.CoverUrl ??= meta.CoverUrl;
+                        if (string.IsNullOrWhiteSpace(targetAnime.Synopsis) && !string.IsNullOrWhiteSpace(meta.Synopsis))
+                            targetAnime.Synopsis = CleanSynopsis(meta.Synopsis);
+                        if (targetAnime.Genres.Count == 0 && meta.Genres.Count > 0)
+                            targetAnime.Genres = meta.Genres.Take(4).ToList();
+                        targetAnime.Year ??= meta.Year;
+                        targetAnime.MediaType ??= meta.MediaType;
+                        targetAnime.SourceMaterial ??= meta.SourceMaterial;
+                        targetAnime.Studio ??= meta.Studio;
+                        targetAnime.AiringStatus ??= meta.AiringStatus;
+                        targetAnime.TotalEpisodes ??= meta.TotalEpisodes;
+                    }
+                    if (string.IsNullOrWhiteSpace(targetAnime.CoverUrl))
+                    {
+                        var hits = await Artwork.SuggestAnimeAsync(targetAnime.Title, ct);
+                        var hit = hits.FirstOrDefault();
+                        if (hit is not null)
+                        {
+                            targetAnime.CoverUrl ??= hit.CoverUrl ?? hit.BannerUrl;
+                            if (string.IsNullOrWhiteSpace(targetAnime.Synopsis) && !string.IsNullOrWhiteSpace(hit.Synopsis))
+                                targetAnime.Synopsis = CleanSynopsis(hit.Synopsis);
+                            if (targetAnime.Genres.Count == 0 && hit.Genres.Count > 0)
+                                targetAnime.Genres = hit.Genres.Take(4).Select(TranslateGenre).ToList();
+                            targetAnime.Year ??= hit.Year;
+                        }
+                    }
+                }
+                catch { }
+            }
+
             await SaveStateAsync();
             Console.WriteLine($"[StorageIndex] Video indexado en {targetAnime.Title}: msg={msgId}");
         }
@@ -5330,6 +5496,168 @@ internal static class Program
             ct);
     }
 
+    private static bool ContainsUnauthorizedExternalLink(JsonElement msg, string text)
+    {
+        bool IsAllowedUrl(string raw)
+        {
+            return raw.Contains("t.me/AnimeW93", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("t.me/AnimeWchat", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("t.me/NierxMO_bot", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("github.com/NierPe/AnimeW", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (msg.TryGetProperty("entities", out var ents) && ents.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var ent in ents.EnumerateArray())
+            {
+                var et = ent.TryGetProperty("type", out var tEl) ? tEl.GetString() : null;
+                if (et == "text_link" && ent.TryGetProperty("url", out var uEl))
+                {
+                    var u = uEl.GetString() ?? "";
+                    if (!IsAllowedUrl(u)) return true;
+                }
+                else if (et == "url" && ent.TryGetProperty("offset", out var offEl) && ent.TryGetProperty("length", out var lenEl))
+                {
+                    var off = offEl.GetInt32();
+                    var len = lenEl.GetInt32();
+                    if (off >= 0 && off + len <= text.Length)
+                    {
+                        var sub = text.Substring(off, len);
+                        if (!IsAllowedUrl(sub)) return true;
+                    }
+                }
+            }
+        }
+
+        if (msg.TryGetProperty("caption_entities", out var cents) && cents.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var ent in cents.EnumerateArray())
+            {
+                var et = ent.TryGetProperty("type", out var tEl) ? tEl.GetString() : null;
+                if (et == "text_link" && ent.TryGetProperty("url", out var uEl))
+                {
+                    var u = uEl.GetString() ?? "";
+                    if (!IsAllowedUrl(u)) return true;
+                }
+                else if (et == "url")
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"(?:https?://|t\.me/|www\.)\S+", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            if (!IsAllowedUrl(m.Value))
+                return true;
+        }
+        return false;
+    }
+
+    private static async Task ApplyGroupWarnAsync(long chatId, long userId, string userDisplay, string reason, int? threadId, CancellationToken ct)
+    {
+        var count = State.UserWarns.TryGetValue(userId, out var cur) ? cur + 1 : 1;
+        if (count >= 3)
+        {
+            State.UserWarns[userId] = 0;
+            await SaveStateAsync();
+
+            var untilUnix = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+            var payload = new
+            {
+                chat_id = chatId,
+                user_id = userId,
+                until_date = untilUnix,
+                permissions = new
+                {
+                    can_send_messages = false,
+                    can_send_audios = false,
+                    can_send_documents = false,
+                    can_send_photos = false,
+                    can_send_videos = false,
+                    can_send_video_notes = false,
+                    can_send_voice_notes = false,
+                    can_send_polls = false,
+                    can_send_other_messages = false,
+                    can_add_web_page_previews = false
+                }
+            };
+            await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/restrictChatMember",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), ct);
+
+            var msgText = $"🔇 *{EscapeMd(userDisplay)}* fue muteado automáticamente *1 hora* tras acumular 3/3 advertencias.\n📝 Motivo: {EscapeMd(reason)}";
+            object sendPayload = threadId.HasValue
+                ? new { chat_id = chatId, message_thread_id = threadId.Value, text = msgText, parse_mode = "Markdown" }
+                : new { chat_id = chatId, text = msgText, parse_mode = "Markdown" };
+            await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendMessage",
+                new StringContent(JsonSerializer.Serialize(sendPayload), Encoding.UTF8, "application/json"), ct);
+            return;
+        }
+
+        State.UserWarns[userId] = count;
+        await SaveStateAsync();
+
+        var warnText = $"⚠️ *Advertencia ({count}/3)* para {EscapeMd(userDisplay)}.\n📝 Motivo: {EscapeMd(reason)}\n_(A las 3 advertencias se aplicará muteo automático de 1h)._";
+        object warnPayload = threadId.HasValue
+            ? new { chat_id = chatId, message_thread_id = threadId.Value, text = warnText, parse_mode = "Markdown" }
+            : new { chat_id = chatId, text = warnText, parse_mode = "Markdown" };
+        await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendMessage",
+            new StringContent(JsonSerializer.Serialize(warnPayload), Encoding.UTF8, "application/json"), ct);
+    }
+
+    private static async Task ShowAdminStatsAsync(long chatId, int msgId, CancellationToken ct)
+    {
+        var totalAnimes = State.StoredAnimes.Count;
+        var publishedAnimes = State.StoredAnimes.Values.Count(a => a.PublicMessageId > 0);
+        var totalCaps = State.StoredAnimes.Values.Sum(a => a.Episodes.Count);
+        var totalDownloads = State.StoredAnimes.Values.Sum(a => a.DownloadCount);
+
+        var topDownloaded = State.StoredAnimes.Values
+            .Where(a => a.DownloadCount > 0)
+            .OrderByDescending(a => a.DownloadCount)
+            .Take(5)
+            .ToList();
+
+        var diskInfo = "N/D";
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(DataDir)) ?? "/";
+            var di = new DriveInfo(root);
+            diskInfo = $"{di.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0):F1} GB libres";
+        }
+        catch { }
+
+        var sb = new StringBuilder();
+        sb.AppendLine("📈 *Estadísticas rápidas — AnimeW Bot*\n");
+        sb.AppendLine($"• Animes en almacén: `{totalAnimes}` (`{publishedAnimes}` publicados)");
+        sb.AppendLine($"• Capítulos indexados: `{totalCaps}`");
+        sb.AppendLine($"• Descargas enviadas: `{totalDownloads}`");
+        sb.AppendLine($"• Solicitudes atendidas: `{State.TotalRequestsHandled}` (pendientes manuales: `{State.AnimeRequests.Count}`)");
+        sb.AppendLine($"• Disco libre en VPS: `{diskInfo}`\n");
+
+        if (topDownloaded.Count > 0)
+        {
+            sb.AppendLine("🏆 *Top más descargados:*");
+            var rank = 0;
+            foreach (var item in topDownloaded)
+            {
+                rank++;
+                sb.AppendLine($"{rank}. *{EscapeMd(item.Title)}* — `{item.DownloadCount}` descargas");
+            }
+        }
+        else
+        {
+            sb.AppendLine("🏆 *Top más descargados:* aún sin descargas registradas.");
+        }
+
+        await EditMessageAsync(
+            chatId,
+            msgId,
+            sb.ToString(),
+            [[new InlineBtn("🔄 Actualizar", "adm:stats:0"), new InlineBtn("🔙 Volver al menú", "adm:menu:0")]],
+            ct);
+    }
+
     private static async Task LoadStateAsync()
     {
         await StateLock.WaitAsync();
@@ -5457,6 +5785,10 @@ internal static class Program
         public string? ActiveManualStorageSlug { get; set; }
         public long? WelcomeGroupChatId { get; set; }
         public DateTimeOffset? LastGroupPromoAt { get; set; }
+        public int LastGroupPromoMessageId { get; set; }
+        public int TotalRequestsHandled { get; set; }
+        public Dictionary<long, int> UserWarns { get; set; } = new();
+        public Dictionary<long, string> UserDailyRequests { get; set; } = new();
     }
 
     private sealed class PendingAnimeRequest
@@ -5496,6 +5828,7 @@ internal static class Program
         public int? TotalEpisodes { get; set; }
         public bool StorageCardPosted { get; set; }
         public int PublicMessageId { get; set; }
+        public int DownloadCount { get; set; }
         public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
         public List<StoredEpisode> Episodes { get; set; } = [];
     }
