@@ -721,6 +721,24 @@ public sealed partial class LocalApiServer
             return;
         }
 
+        if (method == "GET" && path == "/api/catalog/chronological")
+        {
+            try
+            {
+                req.Query.TryGetValue("page", out var pageStr);
+                req.Query.TryGetValue("perPage", out var perPageStr);
+                var page = int.TryParse(pageStr, out var p) ? p : 1;
+                var perPage = int.TryParse(perPageStr, out var pp) ? pp : 24;
+                var result = await Artwork.GetChronologicalAnimeAv1Async(Discovery.AnimeAv1, page, perPage, ct);
+                await WriteJsonAsync(outStream, result, ct: ct);
+            }
+            catch (Exception ex)
+            {
+                await WriteJsonAsync(outStream, new { error = ex.Message }, 400, ct);
+            }
+            return;
+        }
+
         if (method == "POST" && path == "/api/library/toggle")
         {
             var item = ParseJson<LibraryAnimeItem>(req);

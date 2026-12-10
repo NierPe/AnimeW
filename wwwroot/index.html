@@ -432,6 +432,28 @@
           <div id="loadMoreWrap" class="load-more-wrap hidden">
             <button type="button" id="loadMoreBtn" class="btn btn-cr-play">Ver más</button>
           </div>
+
+          <!-- Catálogo Histórico Completo (ordenado cronológicamente del estreno más reciente al más antiguo) -->
+          <section id="chronologicalSection" class="chrono-section hidden">
+            <div class="chrono-header">
+              <div class="chrono-title-row">
+                <h2>
+                  <svg class="hi-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/>
+                    <polyline points="12 7 12 12 15 15"/>
+                  </svg>
+                  Catálogo Histórico Completo
+                </h2>
+                <span id="chronoCountBadge" class="count-badge">Cargando…</span>
+              </div>
+              <p class="chrono-subtitle">Todos los animes de la historia, ordenados automáticamente por fecha original de estreno (más reciente → más antiguo).</p>
+            </div>
+            <div id="chronologicalGrid" class="chrono-grid"></div>
+            <div id="chronoSentinel" class="chrono-load-more">
+              <button type="button" id="chronoLoadMoreBtn" class="btn btn-secondary hidden">Cargar más animes</button>
+              <span id="chronoLoadingText" class="chrono-loading-text hidden">Cargando más animes…</span>
+            </div>
+          </section>
         </section>
       </main>
     </div>

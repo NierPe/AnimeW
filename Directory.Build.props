@@ -1,7 +1,7 @@
 <Project>
   <!-- Versión única de AnimeW para Windows, Android y tests. -->
   <PropertyGroup>
-    <Version>2.9.2</Version>
+    <Version>2.9.3</Version>
     <!-- Sin "+hash": la versión mostrada y la que compara el updater deben ser limpias. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 

@@ -25,6 +25,36 @@ public sealed partial class AnimeArtworkService
     private readonly SemaphoreSlim _saveLock = new(1, 1);
     private List<ScheduleEntry>? _scheduleCache;
     private DateTimeOffset _scheduleCachedAt = DateTimeOffset.MinValue;
+    private readonly ConcurrentDictionary<string, (DateTimeOffset CachedAt, ChronologicalCatalogPage Data)> _chronoCache = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _av1ChronoLock = new(1, 1);
+    private Dictionary<string, CatalogItem>? _av1Index;
+    private DateTimeOffset _av1IndexAt = DateTimeOffset.MinValue;
+    private int _av1LastFullCount;
+    private readonly List<ChronologicalAnimeItem> _av1MatchedItems = [];
+    private readonly HashSet<string> _av1MatchedUrls = new(StringComparer.OrdinalIgnoreCase);
+    private int _av1NextAniListPage = 1;
+    private bool _av1AniListHasMore = true;
+
+    public sealed record ChronologicalAnimeItem(
+        int Id,
+        string Title,
+        string? CoverUrl,
+        string? WebStreamPageUrl,
+        int? Year,
+        string StartDateDisplay,
+        int StartDateSortKey,
+        string? ShortDescription,
+        string? Format,
+        int? Episodes,
+        int? AverageScore,
+        List<string> Genres);
+
+    public sealed record ChronologicalCatalogPage(
+        int Page,
+        int PerPage,
+        bool HasNextPage,
+        int Total,
+        List<ChronologicalAnimeItem> Items);
 
     public sealed record ScheduleEntry(
         string Title,
@@ -1112,5 +1142,442 @@ public sealed partial class AnimeArtworkService
         }
 
         return null;
+    }
+
+    public async Task<ChronologicalCatalogPage> GetChronologicalCatalogAsync(
+        int page = 1,
+        int perPage = 24,
+        CancellationToken ct = default)
+    {
+        var safePage = Math.Max(1, page);
+        var safePerPage = Math.Clamp(perPage, 1, 50);
+        var cacheKey = $"p{safePage}_s{safePerPage}";
+
+        if (_chronoCache.TryGetValue(cacheKey, out var cached) &&
+            DateTimeOffset.UtcNow - cached.CachedAt < TimeSpan.FromMinutes(10))
+        {
+            return cached.Data;
+        }
+
+        // Incluir hasta mañana en UTC para cubrir zonas horarias adelantadas sin mostrar futuros estrenos sin emitir
+        var maxStartDate = int.Parse(DateTimeOffset.UtcNow.AddDays(1).ToString("yyyyMMdd"));
+
+        const string gql = """
+            query ($page: Int, $perPage: Int, $maxStartDate: FuzzyDateInt) {
+              Page(page: $page, perPage: $perPage) {
+                pageInfo {
+                  hasNextPage
+                  total
+                  currentPage
+                }
+                media(
+                  type: ANIME,
+                  isAdult: false,
+                  status_in: [FINISHED, RELEASING],
+                  startDate_greater: 19000101,
+                  startDate_lesser: $maxStartDate,
+                  sort: [START_DATE_DESC, TITLE_ROMAJI]
+                ) {
+                  id
+                  title { romaji english }
+                  startDate { year month day }
+                  seasonYear
+                  format
+                  episodes
+                  averageScore
+                  genres
+                  description(asHtml: false)
+                  coverImage { extraLarge large }
+                }
+              }
+            }
+            """;
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(8));
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            query = gql,
+            variables = new { page = safePage, perPage = safePerPage, maxStartDate }
+        });
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, AniListEndpoint)
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json")
+        };
+
+        using var resp = await _http.SendAsync(req, cts.Token);
+        resp.EnsureSuccessStatusCode();
+
+        await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+
+        var items = new List<ChronologicalAnimeItem>();
+        var hasNextPage = false;
+        var total = 0;
+
+        if (doc.RootElement.TryGetProperty("data", out var dataEl) &&
+            dataEl.TryGetProperty("Page", out var pageEl))
+        {
+            if (pageEl.TryGetProperty("pageInfo", out var pi))
+            {
+                hasNextPage = pi.TryGetProperty("hasNextPage", out var hn) && hn.GetBoolean();
+                total = pi.TryGetProperty("total", out var tot) && tot.ValueKind == JsonValueKind.Number ? tot.GetInt32() : 0;
+            }
+
+            if (pageEl.TryGetProperty("media", out var mediaArr) && mediaArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var m in mediaArr.EnumerateArray())
+                {
+                    var id = m.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number ? idEl.GetInt32() : 0;
+                    var title = ExtractChronoTitle(m);
+                    if (string.IsNullOrWhiteSpace(title)) continue;
+
+                    int? startYear = null;
+                    int? startMonth = null;
+                    int? startDay = null;
+                    if (m.TryGetProperty("startDate", out var sd) && sd.ValueKind == JsonValueKind.Object)
+                    {
+                        if (sd.TryGetProperty("year", out var sy) && sy.ValueKind == JsonValueKind.Number) startYear = sy.GetInt32();
+                        if (sd.TryGetProperty("month", out var sm) && sm.ValueKind == JsonValueKind.Number) startMonth = sm.GetInt32();
+                        if (sd.TryGetProperty("day", out var sdy) && sdy.ValueKind == JsonValueKind.Number) startDay = sdy.GetInt32();
+                    }
+
+                    int? seasonYear = m.TryGetProperty("seasonYear", out var sey) && sey.ValueKind == JsonValueKind.Number ? sey.GetInt32() : null;
+                    var year = startYear ?? seasonYear;
+                    var sortKey = (year ?? 0) * 10000 + (startMonth ?? 0) * 100 + (startDay ?? 0);
+                    var dateDisplay = FormatChronoStartDate(year, startMonth, startDay);
+
+                    string? coverUrl = null;
+                    if (m.TryGetProperty("coverImage", out var ci) && ci.ValueKind == JsonValueKind.Object)
+                    {
+                        coverUrl = GetJsonString(ci, "extraLarge") ?? GetJsonString(ci, "large");
+                    }
+
+                    var format = GetJsonString(m, "format");
+                    int? episodes = m.TryGetProperty("episodes", out var epEl) && epEl.ValueKind == JsonValueKind.Number ? epEl.GetInt32() : null;
+                    int? avgScore = m.TryGetProperty("averageScore", out var scEl) && scEl.ValueKind == JsonValueKind.Number ? scEl.GetInt32() : null;
+
+                    var genres = new List<string>();
+                    if (m.TryGetProperty("genres", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var g in gArr.EnumerateArray())
+                        {
+                            var gs = g.GetString();
+                            if (!string.IsNullOrWhiteSpace(gs)) genres.Add(gs);
+                        }
+                    }
+
+                    var rawDesc = GetJsonString(m, "description");
+                    var shortDesc = CleanShortDescription(rawDesc);
+
+                    items.Add(new ChronologicalAnimeItem(
+                        id,
+                        title,
+                        coverUrl,
+                        null,
+                        year,
+                        dateDisplay,
+                        sortKey,
+                        shortDesc,
+                        format,
+                        episodes,
+                        avgScore,
+                        genres));
+                }
+            }
+        }
+
+        var ordered = items
+            .OrderByDescending(i => i.StartDateSortKey)
+            .ThenBy(i => i.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var result = new ChronologicalCatalogPage(safePage, safePerPage, hasNextPage, total, ordered);
+        _chronoCache[cacheKey] = (DateTimeOffset.UtcNow, result);
+        return result;
+    }
+
+    public async Task<ChronologicalCatalogPage> GetChronologicalAnimeAv1Async(
+        AnimeAv1Service animeAv1,
+        int page = 1,
+        int perPage = 24,
+        CancellationToken ct = default)
+    {
+        var safePage = Math.Max(1, page);
+        var safePerPage = Math.Clamp(perPage, 1, 50);
+
+        await _av1ChronoLock.WaitAsync(ct);
+        try
+        {
+            var baseUri = new Uri("https://animeav1.com/");
+            var fullCountNow = animeAv1.FullCatalogCachedCount;
+            var needRebuildIndex = _av1Index is null ||
+                                   DateTimeOffset.UtcNow - _av1IndexAt > TimeSpan.FromMinutes(15) ||
+                                   fullCountNow > _av1LastFullCount + 100;
+
+            if (needRebuildIndex)
+            {
+                var catItems = await animeAv1.FetchAlphabeticalAsync(baseUri, "ALL", null, ct);
+                List<CatalogItem> homeItems = [];
+                try
+                {
+                    var home = await animeAv1.FetchCatalogAsync(baseUri, null, ct: ct);
+                    homeItems = home.Items;
+                }
+                catch { }
+
+                var index = new Dictionary<string, CatalogItem>(StringComparer.Ordinal);
+                foreach (var it in homeItems.Concat(catItems))
+                {
+                    if (string.IsNullOrWhiteSpace(it.WebStreamPageUrl)) continue;
+                    var t1 = NormalizeChronoMatchKey(it.AnimeTitle);
+                    var t2 = NormalizeChronoMatchKey(it.Title);
+                    if (!string.IsNullOrEmpty(t1) && !index.ContainsKey(t1)) index[t1] = it;
+                    if (!string.IsNullOrEmpty(t2) && !index.ContainsKey(t2)) index[t2] = it;
+
+                    if (Uri.TryCreate(it.WebStreamPageUrl, UriKind.Absolute, out var u))
+                    {
+                        var segs = u.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                        if (segs.Length >= 2 && segs[0].Equals("media", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var slugKey = NormalizeChronoMatchKey(segs[1]);
+                            if (!string.IsNullOrEmpty(slugKey) && !index.ContainsKey(slugKey))
+                                index[slugKey] = it;
+                        }
+                    }
+                }
+
+                _av1Index = index;
+                _av1IndexAt = DateTimeOffset.UtcNow;
+                _av1LastFullCount = animeAv1.FullCatalogCachedCount;
+                _av1MatchedItems.Clear();
+                _av1MatchedUrls.Clear();
+                _av1NextAniListPage = 1;
+                _av1AniListHasMore = true;
+            }
+
+            var targetCount = safePage * safePerPage;
+            var maxStartDate = int.Parse(DateTimeOffset.UtcNow.AddDays(1).ToString("yyyyMMdd"));
+            var scans = 0;
+
+            while (_av1MatchedItems.Count < targetCount && _av1AniListHasMore && scans < 10)
+            {
+                scans++;
+                const string gql = """
+                    query ($page: Int, $perPage: Int, $maxStartDate: FuzzyDateInt) {
+                      Page(page: $page, perPage: $perPage) {
+                        pageInfo { hasNextPage }
+                        media(
+                          type: ANIME,
+                          isAdult: false,
+                          status_in: [FINISHED, RELEASING],
+                          startDate_greater: 19000101,
+                          startDate_lesser: $maxStartDate,
+                          sort: [START_DATE_DESC, TITLE_ROMAJI]
+                        ) {
+                          id
+                          title { romaji english }
+                          synonyms
+                          startDate { year month day }
+                          seasonYear
+                          format
+                          episodes
+                          averageScore
+                          genres
+                          description(asHtml: false)
+                          coverImage { extraLarge large }
+                        }
+                      }
+                    }
+                    """;
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(TimeSpan.FromSeconds(8));
+
+                var payload = JsonSerializer.Serialize(new
+                {
+                    query = gql,
+                    variables = new { page = _av1NextAniListPage, perPage = 50, maxStartDate }
+                });
+                using var req = new HttpRequestMessage(HttpMethod.Post, AniListEndpoint)
+                {
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json")
+                };
+                using var resp = await _http.SendAsync(req, cts.Token);
+                if (!resp.IsSuccessStatusCode) break;
+
+                await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+
+                if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
+                    !dataEl.TryGetProperty("Page", out var pageEl))
+                {
+                    _av1AniListHasMore = false;
+                    break;
+                }
+
+                _av1AniListHasMore = pageEl.TryGetProperty("pageInfo", out var pi) &&
+                                     pi.TryGetProperty("hasNextPage", out var hn) &&
+                                     hn.GetBoolean();
+                _av1NextAniListPage++;
+
+                if (!pageEl.TryGetProperty("media", out var mediaArr) || mediaArr.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (var m in mediaArr.EnumerateArray())
+                {
+                    CatalogItem? av1Match = null;
+                    if (m.TryGetProperty("title", out var tObj) && tObj.ValueKind == JsonValueKind.Object)
+                    {
+                        var rKey = NormalizeChronoMatchKey(GetJsonString(tObj, "romaji"));
+                        var eKey = NormalizeChronoMatchKey(GetJsonString(tObj, "english"));
+                        if (!string.IsNullOrEmpty(rKey) && _av1Index!.TryGetValue(rKey, out var m1)) av1Match = m1;
+                        else if (!string.IsNullOrEmpty(eKey) && _av1Index!.TryGetValue(eKey, out var m2)) av1Match = m2;
+                    }
+                    if (av1Match is null && m.TryGetProperty("synonyms", out var synArr) && synArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var syn in synArr.EnumerateArray())
+                        {
+                            var sKey = NormalizeChronoMatchKey(syn.GetString());
+                            if (!string.IsNullOrEmpty(sKey) && _av1Index!.TryGetValue(sKey, out var m3))
+                            {
+                                av1Match = m3;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (av1Match is null || string.IsNullOrWhiteSpace(av1Match.WebStreamPageUrl))
+                        continue;
+
+                    // Normalizar URL de episodio (/media/slug/ep) a URL de serie (/media/slug) para deduplicar
+                    var seriesUrl = av1Match.WebStreamPageUrl;
+                    if (Uri.TryCreate(seriesUrl, UriKind.Absolute, out var u))
+                    {
+                        var segs = u.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                        if (segs.Length >= 2 && segs[0].Equals("media", StringComparison.OrdinalIgnoreCase))
+                            seriesUrl = $"{u.Scheme}://{u.Authority}/media/{segs[1]}";
+                    }
+
+                    if (!_av1MatchedUrls.Add(seriesUrl))
+                        continue;
+
+                    var id = m.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number ? idEl.GetInt32() : 0;
+                    var displayTitle = !string.IsNullOrWhiteSpace(av1Match.AnimeTitle)
+                        ? av1Match.AnimeTitle
+                        : ExtractChronoTitle(m);
+
+                    int? startYear = null, startMonth = null, startDay = null;
+                    if (m.TryGetProperty("startDate", out var sd) && sd.ValueKind == JsonValueKind.Object)
+                    {
+                        if (sd.TryGetProperty("year", out var sy) && sy.ValueKind == JsonValueKind.Number) startYear = sy.GetInt32();
+                        if (sd.TryGetProperty("month", out var sm) && sm.ValueKind == JsonValueKind.Number) startMonth = sm.GetInt32();
+                        if (sd.TryGetProperty("day", out var sdy) && sdy.ValueKind == JsonValueKind.Number) startDay = sdy.GetInt32();
+                    }
+                    int? seasonYear = m.TryGetProperty("seasonYear", out var sey) && sey.ValueKind == JsonValueKind.Number ? sey.GetInt32() : null;
+                    var year = startYear ?? seasonYear;
+                    var sortKey = (year ?? 0) * 10000 + (startMonth ?? 0) * 100 + (startDay ?? 0);
+                    var dateDisplay = FormatChronoStartDate(year, startMonth, startDay);
+
+                    string? aniCover = null;
+                    if (m.TryGetProperty("coverImage", out var ci) && ci.ValueKind == JsonValueKind.Object)
+                        aniCover = GetJsonString(ci, "extraLarge") ?? GetJsonString(ci, "large");
+
+                    var format = GetJsonString(m, "format");
+                    int? episodes = m.TryGetProperty("episodes", out var epEl) && epEl.ValueKind == JsonValueKind.Number ? epEl.GetInt32() : null;
+                    int? avgScore = m.TryGetProperty("averageScore", out var scEl) && scEl.ValueKind == JsonValueKind.Number ? scEl.GetInt32() : null;
+                    var genres = new List<string>();
+                    if (m.TryGetProperty("genres", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var g in gArr.EnumerateArray())
+                        {
+                            var gs = g.GetString();
+                            if (!string.IsNullOrWhiteSpace(gs)) genres.Add(gs);
+                        }
+                    }
+
+                    var shortDesc = CleanShortDescription(av1Match.Synopsis) ?? CleanShortDescription(GetJsonString(m, "description"));
+
+                    _av1MatchedItems.Add(new ChronologicalAnimeItem(
+                        id,
+                        displayTitle,
+                        av1Match.CoverImageUrl ?? aniCover,
+                        seriesUrl,
+                        year,
+                        dateDisplay,
+                        sortKey,
+                        shortDesc,
+                        format,
+                        episodes,
+                        avgScore,
+                        genres));
+                }
+            }
+
+            var sortedAll = _av1MatchedItems
+                .OrderByDescending(i => i.StartDateSortKey)
+                .ThenBy(i => i.Title, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var slice = sortedAll
+                .Skip((safePage - 1) * safePerPage)
+                .Take(safePerPage)
+                .ToList();
+
+            var hasMore = _av1AniListHasMore || sortedAll.Count > safePage * safePerPage;
+            var estTotal = _av1AniListHasMore ? Math.Max(sortedAll.Count, _av1Index?.Count ?? 0) : sortedAll.Count;
+            return new ChronologicalCatalogPage(safePage, safePerPage, hasMore, estTotal, slice);
+        }
+        finally
+        {
+            _av1ChronoLock.Release();
+        }
+    }
+
+    private static string NormalizeChronoMatchKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        Span<char> buf = stackalloc char[raw.Length];
+        var len = 0;
+        foreach (var ch in raw)
+        {
+            if (char.IsLetterOrDigit(ch))
+                buf[len++] = char.ToLowerInvariant(ch);
+        }
+        return new string(buf[..len]);
+    }
+
+    private static string? GetJsonString(JsonElement el, string prop)
+        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static string ExtractChronoTitle(JsonElement m)
+    {
+        if (!m.TryGetProperty("title", out var t) || t.ValueKind != JsonValueKind.Object)
+            return string.Empty;
+        return GetJsonString(t, "romaji") ?? GetJsonString(t, "english") ?? string.Empty;
+    }
+
+    private static string FormatChronoStartDate(int? year, int? month, int? day)
+    {
+        if (year is null or <= 0) return "Fecha desconocida";
+        string[] months = ["", "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+        if (month is >= 1 and <= 12)
+        {
+            if (day is >= 1 and <= 31)
+                return $"{day:00} {months[month.Value]} {year}";
+            return $"{months[month.Value]} {year}";
+        }
+        return year.Value.ToString();
+    }
+
+    private static string? CleanShortDescription(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var clean = Regex.Replace(raw, "<[^>]+>", " ");
+        clean = System.Net.WebUtility.HtmlDecode(clean);
+        clean = Regex.Replace(clean, @"\s+", " ").Trim();
+        return clean.Length > 155 ? clean[..152].TrimEnd() + "..." : clean;
     }
 }

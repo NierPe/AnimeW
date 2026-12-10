@@ -637,6 +637,19 @@ public sealed partial class LocalApiServer : IAsyncDisposable
             }
         });
 
+        app.MapGet("/api/catalog/chronological", async (int? page, int? perPage, CancellationToken ct) =>
+        {
+            try
+            {
+                var result = await Artwork.GetChronologicalAnimeAv1Async(Discovery.AnimeAv1, page ?? 1, perPage ?? 24, ct);
+                return Results.Json(result);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         app.MapPost("/api/library/toggle", async (LibraryAnimeItem item) =>
         {
             if (string.IsNullOrWhiteSpace(item.AnimeTitle))

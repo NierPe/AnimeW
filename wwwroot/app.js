@@ -2570,6 +2570,7 @@
       el.catalogGrid.classList.add("hidden");
       if (mainContainerEl) mainContainerEl.classList.add("mobile-has-hero");
       syncMobileChrome(state.activeNav);
+    syncChronologicalSection(!isSearching && !state.activeGenre && state.activeNav === "board");
       if (el.loadMoreWrap) {
         el.loadMoreWrap.classList.toggle("hidden", allGroups.length === 0);
       }
@@ -2599,6 +2600,7 @@
     }
 
     syncMobileChrome(state.activeNav);
+    syncChronologicalSection(!isSearching && !state.activeGenre && state.activeNav === "board");
 
     for (const { lead, firstEp, count } of gridGroups) {
       const seriesKey = (lead.animeTitle || lead.title || "").toLowerCase().trim();
@@ -5062,6 +5064,7 @@
           renderCatalogView();
         }
         syncMobileChrome(state.activeNav);
+    syncChronologicalSection(!isSearching && !state.activeGenre && state.activeNav === "board");
         syncDesktopScrollFade();
       });
     }
@@ -5083,4 +5086,170 @@
       showAlert("Error conectando con el motor local: " + err.message);
     }
   })();
+
+  const chronoState = {
+    page: 0,
+    hasNextPage: true,
+    loading: false,
+    loadedCount: 0,
+    total: 0,
+    observer: null
+  };
+
+  function syncChronologicalSection(visible) {
+    const sec = document.getElementById("chronologicalSection");
+    if (!sec) return;
+    sec.classList.toggle("hidden", !visible);
+    if (!visible) return;
+
+    setupChronologicalObserver();
+    if (chronoState.page === 0 && !chronoState.loading) {
+      void loadChronologicalPage();
+    }
+  }
+
+  function setupChronologicalObserver() {
+    if (chronoState.observer) return;
+    const sentinel = document.getElementById("chronoSentinel");
+    const loadBtn = document.getElementById("chronoLoadMoreBtn");
+    if (loadBtn) {
+      loadBtn.addEventListener("click", () => {
+        if (!chronoState.loading && chronoState.hasNextPage) {
+          void loadChronologicalPage();
+        }
+      });
+    }
+    if (!sentinel || typeof IntersectionObserver === "undefined") return;
+
+    chronoState.observer = new IntersectionObserver((entries) => {
+      const sec = document.getElementById("chronologicalSection");
+      if (!sec || sec.classList.contains("hidden")) return;
+      if (entries.some((e) => e.isIntersecting) && chronoState.hasNextPage && !chronoState.loading) {
+        void loadChronologicalPage();
+      }
+    }, { rootMargin: "320px 0px" });
+
+    chronoState.observer.observe(sentinel);
+  }
+
+  async function loadChronologicalPage() {
+    if (chronoState.loading || !chronoState.hasNextPage) return;
+    const grid = document.getElementById("chronologicalGrid");
+    const badge = document.getElementById("chronoCountBadge");
+    const loadBtn = document.getElementById("chronoLoadMoreBtn");
+    const loadingText = document.getElementById("chronoLoadingText");
+    if (!grid) return;
+
+    chronoState.loading = true;
+    if (loadingText) loadingText.classList.remove("hidden");
+    if (loadBtn) loadBtn.classList.add("hidden");
+
+    try {
+      const nextPage = chronoState.page + 1;
+      const data = await api(`/api/catalog/chronological?page=${nextPage}&perPage=24`);
+      const items = data.items || [];
+      chronoState.page = nextPage;
+      chronoState.hasNextPage = Boolean(data.hasNextPage) && items.length > 0;
+      if (data.total > 0) chronoState.total = data.total;
+
+      for (const item of items) {
+        chronoState.loadedCount++;
+        const rank = chronoState.loadedCount;
+
+        const card = document.createElement("article");
+        card.className = "chrono-card";
+
+        const coverWrap = document.createElement("div");
+        coverWrap.className = "chrono-card-cover";
+        coverWrap.style.background = gradientForTitle(item.title);
+
+        if (item.coverUrl) {
+          const img = document.createElement("img");
+          img.loading = "lazy";
+          img.decoding = "async";
+          img.src = resolveSafeCoverUrl(item.coverUrl);
+          img.alt = item.title;
+          img.addEventListener("error", () => img.remove());
+          coverWrap.appendChild(img);
+        }
+
+        const rankPill = document.createElement("span");
+        rankPill.className = rank <= 3 ? "chrono-rank-pill is-top" : "chrono-rank-pill";
+        rankPill.textContent = `#${rank}`;
+        coverWrap.appendChild(rankPill);
+
+        if (item.year) {
+          const yearPill = document.createElement("span");
+          yearPill.className = "chrono-year-pill";
+          yearPill.textContent = String(item.year);
+          coverWrap.appendChild(yearPill);
+        }
+
+        if (item.averageScore) {
+          const scorePill = document.createElement("span");
+          scorePill.className = "chrono-score-pill";
+          scorePill.innerHTML = `${hi("star")} ${item.averageScore}%`;
+          coverWrap.appendChild(scorePill);
+        }
+
+        const body = document.createElement("div");
+        body.className = "chrono-card-body";
+
+        const titleEl = document.createElement("h3");
+        titleEl.className = `chrono-card-title ${fontClassForTitle(item.title)}`;
+        titleEl.textContent = item.title;
+
+        const metaEl = document.createElement("div");
+        metaEl.className = "chrono-card-meta";
+        const metaParts = [`📅 ${item.startDateDisplay || item.year || "Sin fecha"}`];
+        if (item.year) metaParts.push(`${item.year}`);
+        if (item.episodes) metaParts.push(`${item.episodes} eps`);
+        metaEl.textContent = metaParts.join(" · ");
+
+        const descEl = document.createElement("p");
+        descEl.className = "chrono-card-desc";
+        descEl.textContent = item.shortDescription || "Sin descripción disponible.";
+
+        body.append(titleEl, metaEl, descEl);
+        card.append(coverWrap, body);
+
+        card.addEventListener("click", () => {
+          const existing = state.items.find(
+            (x) => (x.animeTitle || "").trim().toLowerCase() === (item.title || "").trim().toLowerCase()
+          );
+          openAllEpisodesForAnime(existing || {
+            animeTitle: item.title,
+            title: item.title,
+            webStreamPageUrl: item.webStreamPageUrl || null,
+            coverImageUrl: item.coverUrl || null,
+            year: item.year || null,
+            averageScore: item.averageScore || null,
+            genres: item.genres || [],
+            synopsis: item.shortDescription || null
+          });
+        });
+
+        grid.appendChild(card);
+      }
+
+      if (badge) {
+        badge.textContent = chronoState.total > 0
+          ? `${chronoState.loadedCount} de ${chronoState.total.toLocaleString("es-ES")} animes`
+          : `${chronoState.loadedCount} animes`;
+      }
+      if (loadBtn) {
+        loadBtn.classList.toggle("hidden", !chronoState.hasNextPage);
+      }
+    } catch (err) {
+      if (badge && chronoState.loadedCount === 0) {
+        badge.textContent = "Sin conexión al catálogo";
+      }
+      if (loadBtn && chronoState.hasNextPage) {
+        loadBtn.classList.remove("hidden");
+      }
+    } finally {
+      chronoState.loading = false;
+      if (loadingText) loadingText.classList.add("hidden");
+    }
+  }
 })();
