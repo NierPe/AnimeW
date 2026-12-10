@@ -1187,12 +1187,18 @@ internal static class Program
 
         try
         {
+            var isAnimeAv1 = IsAnimeAv1Source(item, referer);
             var isHls = streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
                         streamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
                         streamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
 
             if (isHls)
             {
+                if (isAnimeAv1)
+                {
+                    streamUrl = await Prefer720pHlsVariantAsync(streamUrl, referer, ct);
+                }
+
                 hlsCacheRoot = Path.Combine(tmpDir, $"hls_{safeId}");
                 await using var hls = new HlsSession(safeId, streamUrl, referer, hlsCacheRoot, workerCount: 8);
                 await hls.StartAsync(ct);
@@ -1239,6 +1245,19 @@ internal static class Program
                 }, ct);
             }
 
+            int actualHeight = 0;
+            if (isAnimeAv1)
+            {
+                (outPath, actualHeight) = await EnsureMax720pAsync(outPath, tmpDir, safeId, async msgText =>
+                {
+                    await UpdateProgressUiAsync(
+                        batch is not null
+                            ? msgText
+                            : $"⚙️ *Optimizando a 720p:* {EscapeMd(item.Title)}\n`{RenderBar(97)}` 97%",
+                        97);
+                }, item.Title, ct);
+            }
+
             var sizeMb = new FileInfo(outPath).Length / (1024.0 * 1024.0);
             var uploadTarget = State.StorageChatId ?? targetChat;
             await UpdateProgressUiAsync(
@@ -1247,7 +1266,8 @@ internal static class Program
                     : $"📤 *Subiendo al almacén ({sizeMb:F1} MB):* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%",
                 99);
 
-            var caption = $"🎬 *{EscapeMd(item.Title)}*\n📺 1080p FHD · {sizeMb:F1} MB";
+            var qualityLabel = actualHeight > 0 && actualHeight <= 720 ? "720p HD" : "1080p FHD";
+            var caption = $"🎬 *{EscapeMd(item.Title)}*\n📺 {qualityLabel} · {sizeMb:F1} MB";
 
             if (job.BatchId is not null && ActiveBatches.TryGetValue(job.BatchId, out var preBatch) && preBatch.Kind == BatchKind.Anime)
             {
@@ -3503,6 +3523,201 @@ internal static class Program
         catch (Exception ex)
         {
             Console.WriteLine($"[StorageIndex] Error: {ex.Message}");
+        }
+    }
+
+    private static bool IsAnimeAv1Source(CatalogItem item, string? referer)
+    {
+        return (!string.IsNullOrWhiteSpace(item.WebStreamPageUrl) && item.WebStreamPageUrl.Contains("animeav1.com", StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(item.DirectStreamUrl) && item.DirectStreamUrl.Contains("animeav1.com", StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(referer) && referer.Contains("animeav1.com", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static async Task<string> Prefer720pHlsVariantAsync(string masterUrl, string? referer, CancellationToken ct)
+    {
+        try
+        {
+            if (!Uri.TryCreate(masterUrl, UriKind.Absolute, out var masterUri))
+                return masterUrl;
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, masterUri);
+            if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+                req.Headers.Referrer = refUri;
+
+            using var resp = await BotHttp.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return masterUrl;
+
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            if (!text.Contains("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase))
+                return masterUrl;
+
+            // Si tiene pistas de audio separadas, dejamos que HlsSession maneje el master completo
+            if (text.Contains("#EXT-X-MEDIA:", StringComparison.OrdinalIgnoreCase))
+                return masterUrl;
+
+            var lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var variants = new List<(string Url, int Height, long Bandwidth)>();
+
+            for (var i = 0; i < lines.Length - 1; i++)
+            {
+                if (!lines[i].StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var info = lines[i];
+                var nextUrl = lines[i + 1];
+                if (nextUrl.StartsWith('#')) continue;
+
+                var height = 0;
+                var resMatch = System.Text.RegularExpressions.Regex.Match(info, @"RESOLUTION=\d+x(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (resMatch.Success) int.TryParse(resMatch.Groups[1].Value, out height);
+
+                long bw = 0;
+                var bwMatch = System.Text.RegularExpressions.Regex.Match(info, @"BANDWIDTH=(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (bwMatch.Success) long.TryParse(bwMatch.Groups[1].Value, out bw);
+
+                var absUrl = Uri.TryCreate(masterUri, nextUrl, out var resolved) && resolved is not null ? resolved.AbsoluteUri : nextUrl;
+                variants.Add((absUrl, height, bw));
+            }
+
+            if (variants.Count == 0) return masterUrl;
+
+            var preferred = variants
+                .Where(v => v.Height is > 0 and <= 720)
+                .OrderByDescending(v => v.Height)
+                .ThenByDescending(v => v.Bandwidth)
+                .FirstOrDefault();
+
+            if (!string.IsNullOrWhiteSpace(preferred.Url))
+            {
+                Console.WriteLine($"[720p-HLS] Variante seleccionada {preferred.Height}p ({preferred.Bandwidth} bps)");
+                return preferred.Url;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[720p-HLS] {ex.Message}");
+        }
+        return masterUrl;
+    }
+
+    private static async Task<(string Path, int Height)> EnsureMax720pAsync(
+        string inputPath,
+        string tmpDir,
+        string safeId,
+        Func<string, Task> updateProgressAsync,
+        string title,
+        CancellationToken ct)
+    {
+        var height = await ProbeVideoHeightAsync(inputPath, ct);
+        if (height <= 0 || height <= 720)
+            return (inputPath, height);
+
+        await updateProgressAsync($"⚙️ Optimizando {height}p → 720p: {EscapeMd(title)}");
+
+        var out720 = Path.Combine(tmpDir, $"{safeId}_720p.mp4");
+        var ok = await RunFfmpegScale720pAsync(inputPath, out720, copyAudio: true, ct);
+        if (!ok)
+            ok = await RunFfmpegScale720pAsync(inputPath, out720, copyAudio: false, ct);
+
+        if (ok && File.Exists(out720) && new FileInfo(out720).Length > 1024)
+        {
+            try { File.Delete(inputPath); } catch { }
+            Console.WriteLine($"[720p-Scale] {title}: {height}p -> 720p ({new FileInfo(out720).Length / 1048576.0:F1} MB)");
+            return (out720, 720);
+        }
+
+        try { if (File.Exists(out720)) File.Delete(out720); } catch { }
+        return (inputPath, height);
+    }
+
+    private static async Task<int> ProbeVideoHeightAsync(string filePath, CancellationToken ct)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "ffprobe",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add("-v");
+            psi.ArgumentList.Add("error");
+            psi.ArgumentList.Add("-select_streams");
+            psi.ArgumentList.Add("v:0");
+            psi.ArgumentList.Add("-show_entries");
+            psi.ArgumentList.Add("stream=height");
+            psi.ArgumentList.Add("-of");
+            psi.ArgumentList.Add("csv=p=0");
+            psi.ArgumentList.Add(filePath);
+
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p is null) return 0;
+            var stdout = await p.StandardOutput.ReadToEndAsync(ct);
+            await p.WaitForExitAsync(ct);
+            if (p.ExitCode == 0 && int.TryParse(stdout.Trim(), out var h))
+                return h;
+        }
+        catch { }
+        return 0;
+    }
+
+    private static async Task<bool> RunFfmpegScale720pAsync(string inputPath, string outputPath, bool copyAudio, CancellationToken ct)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "ffmpeg",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add("-y");
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(inputPath);
+            psi.ArgumentList.Add("-vf");
+            psi.ArgumentList.Add("scale=-2:720");
+            psi.ArgumentList.Add("-c:v");
+            psi.ArgumentList.Add("libx264");
+            psi.ArgumentList.Add("-preset");
+            psi.ArgumentList.Add("veryfast");
+            psi.ArgumentList.Add("-crf");
+            psi.ArgumentList.Add("24");
+            psi.ArgumentList.Add("-pix_fmt");
+            psi.ArgumentList.Add("yuv420p");
+            if (copyAudio)
+            {
+                psi.ArgumentList.Add("-c:a");
+                psi.ArgumentList.Add("copy");
+            }
+            else
+            {
+                psi.ArgumentList.Add("-c:a");
+                psi.ArgumentList.Add("aac");
+                psi.ArgumentList.Add("-b:a");
+                psi.ArgumentList.Add("128k");
+            }
+            psi.ArgumentList.Add("-movflags");
+            psi.ArgumentList.Add("+faststart");
+            psi.ArgumentList.Add(outputPath);
+
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p is null) return false;
+            var errTask = p.StandardError.ReadToEndAsync(ct);
+            await p.WaitForExitAsync(ct);
+            var err = await errTask;
+            if (p.ExitCode != 0)
+            {
+                Console.WriteLine($"[ffmpeg-720p] exit={p.ExitCode}: {(err.Length > 300 ? err[^300..] : err)}");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ffmpeg-720p] {ex.Message}");
+            return false;
         }
     }
 
