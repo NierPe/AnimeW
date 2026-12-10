@@ -588,16 +588,17 @@ internal static class Program
         {
             new[]
             {
-                new InlineBtn("📺 Subir en emisión (1 a 1)", "adm:emision:0"),
-                new InlineBtn("📅 Publicar hoy (24h)", "adm:hoy:0")
+                new InlineBtn("📋 Animes de temporada", "adm:temporada:0"),
+                new InlineBtn("📺 Subir en emisión (1 a 1)", "adm:emision:0")
             },
             new[]
             {
-                new InlineBtn("🔍 Buscar anime", "adm:buscar:0"),
-                new InlineBtn("🔗 Subir enlace", "adm:subir:0")
+                new InlineBtn("📅 Publicar hoy (24h)", "adm:hoy:0"),
+                new InlineBtn("🔍 Buscar anime", "adm:buscar:0")
             },
             new[]
             {
+                new InlineBtn("🔗 Subir enlace", "adm:subir:0"),
                 new InlineBtn(autoText, "adm:toggle_auto:0")
             },
             new[]
@@ -649,6 +650,10 @@ internal static class Program
 
             case "emision":
                 await RunAiringAnimesUploadAsync(chatId, ct);
+                break;
+
+            case "temporada":
+                await ShowSeasonalAnimesListAsync(chatId, msgId, ct);
                 break;
 
             case "hoy":
@@ -771,15 +776,27 @@ internal static class Program
             return;
         }
 
-        if (action == "s" && int.TryParse(segs[2], out var animeIdx) && animeIdx >= 0 && animeIdx < items.Count)
+        if (action == "sp" && int.TryParse(segs[2], out var sPage))
+        {
+            await ShowSeasonalAnimesPageAsync(chatId, msgId, key, items, sPage, ct);
+        }
+        else if (action == "sa" && int.TryParse(segs[2], out var saIdx) && saIdx >= 0 && saIdx < items.Count)
+        {
+            await UploadSingleAnimeAllEpisodesAsync(chatId, items[saIdx], ct);
+        }
+        else if ((action == "s" || action == "sb") && int.TryParse(segs[2], out var animeIdx) && animeIdx >= 0 && animeIdx < items.Count)
         {
             var chosen = items[animeIdx];
             var animeName = chosen.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(chosen.Title);
             await EditMessageAsync(chatId, msgId, $"Cargando episodios de *{EscapeMd(animeName)}*...", null, ct);
 
+            var sourceHint = Uri.TryCreate(chosen.WebStreamPageUrl, UriKind.Absolute, out var u)
+                ? $"{u.Scheme}://{u.Authority}/"
+                : State.Sources.FirstOrDefault();
+
             var eps = await Discovery.FetchAnimeEpisodesFastAsync(
                 chosen.WebStreamPageUrl,
-                State.Sources.FirstOrDefault(),
+                sourceHint,
                 animeName,
                 chosen.CoverImageUrl,
                 ct);
@@ -1508,6 +1525,173 @@ internal static class Program
         await SendMessageAsync(notifyChatId,
             $"📺 *En emisión:* encolados *{enqueuedAnimes}* animes (*{enqueuedEpisodes}* capítulos en total).\n" +
             $"Se subirán 1 a 1; al terminar cada anime se publicará su post con imagen, sinopsis y botón de descarga.", ct);
+    }
+
+    private static async Task ShowSeasonalAnimesListAsync(long chatId, int msgId, CancellationToken ct)
+    {
+        await EditMessageAsync(chatId, msgId, "📋 Cargando animes de temporada...", null, ct);
+
+        var seasonal = new List<CatalogItem>();
+        var seenSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var src in State.Sources)
+        {
+            try
+            {
+                var cat = await Discovery.FetchCatalogAsync(src, null, forceLightweight: false, ct: ct);
+                foreach (var ep in cat.Items)
+                {
+                    var cleanTitle = !string.IsNullOrWhiteSpace(ep.AnimeTitle)
+                        ? ep.AnimeTitle
+                        : AnimeArtworkService.ExtractCleanAnimeTitle(ep.Title);
+                    if (string.IsNullOrWhiteSpace(cleanTitle)) continue;
+
+                    var slug = MakeSlug(cleanTitle);
+                    if (!seenSlugs.Add(slug)) continue;
+
+                    seasonal.Add(ep);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Temporada] {src}: {ex.Message}");
+            }
+        }
+
+        if (seasonal.Count == 0)
+        {
+            await EditMessageAsync(chatId, msgId, "No se encontraron animes de temporada en las fuentes.",
+                [[new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
+            return;
+        }
+
+        var seasonKey = Guid.NewGuid().ToString("N")[..8];
+        SearchCache[seasonKey] = seasonal;
+        await ShowSeasonalAnimesPageAsync(chatId, msgId, seasonKey, seasonal, 0, ct);
+    }
+
+    private static async Task ShowSeasonalAnimesPageAsync(
+        long chatId, int msgId, string seasonKey, List<CatalogItem> items, int page, CancellationToken ct)
+    {
+        const int pageSize = 8;
+        var totalPages = Math.Max(1, (int)Math.Ceiling(items.Count / (double)pageSize));
+        page = Math.Clamp(page, 0, totalPages - 1);
+
+        var slice = items.Skip(page * pageSize).Take(pageSize).ToList();
+        var buttons = new List<InlineBtn[]>();
+
+        foreach (var (ep, idx) in slice.Select((e, i) => (e, page * pageSize + i)))
+        {
+            var cleanTitle = !string.IsNullOrWhiteSpace(ep.AnimeTitle)
+                ? ep.AnimeTitle
+                : AnimeArtworkService.ExtractCleanAnimeTitle(ep.Title);
+            var label = !string.IsNullOrWhiteSpace(ep.EpisodeTag)
+                ? $"🎌 {cleanTitle} ({ep.EpisodeTag})"
+                : $"🎌 {cleanTitle}";
+            if (label.Length > 52) label = label[..49] + "...";
+
+            buttons.Add([new InlineBtn(label, $"sb:{seasonKey}:{idx}")]);
+            buttons.Add([new InlineBtn("⬆️ Subir al bot", $"sa:{seasonKey}:{idx}")]);
+        }
+
+        if (totalPages > 1)
+        {
+            var nav = new List<InlineBtn>();
+            if (page > 0) nav.Add(new InlineBtn("⬅️ Anterior", $"sp:{seasonKey}:{page - 1}"));
+            if (page < totalPages - 1) nav.Add(new InlineBtn("Siguiente ➡️", $"sp:{seasonKey}:{page + 1}"));
+            if (nav.Count > 0) buttons.Add(nav.ToArray());
+        }
+
+        buttons.Add([new InlineBtn("🔙 Volver al menú", "adm:menu:0")]);
+
+        await EditMessageAsync(chatId, msgId,
+            $"📋 *Animes de temporada* ({items.Count} encontrados · Pág. {page + 1}/{totalPages}):",
+            buttons, ct);
+    }
+
+    private static async Task UploadSingleAnimeAllEpisodesAsync(long notifyChatId, CatalogItem sample, CancellationToken ct)
+    {
+        if (State.TargetChatId is null)
+        {
+            await SendMessageAsync(notifyChatId, "Primero configura el canal destino.", ct);
+            return;
+        }
+
+        var cleanTitle = !string.IsNullOrWhiteSpace(sample.AnimeTitle)
+            ? sample.AnimeTitle
+            : AnimeArtworkService.ExtractCleanAnimeTitle(sample.Title);
+        var slug = MakeSlug(cleanTitle);
+
+        var sourceHint = Uri.TryCreate(sample.WebStreamPageUrl, UriKind.Absolute, out var u)
+            ? $"{u.Scheme}://{u.Authority}/"
+            : State.Sources.FirstOrDefault();
+
+        var statusMsgId = await SendMessageAsync(notifyChatId, $"🔍 Obteniendo todos los capítulos de *{EscapeMd(cleanTitle)}*...", ct);
+
+        var eps = await Discovery.FetchAnimeEpisodesFastAsync(
+            sample.WebStreamPageUrl,
+            sourceHint,
+            cleanTitle,
+            sample.CoverImageUrl,
+            ct);
+
+        if (eps.Count == 0) eps = [sample];
+
+        var matching = eps
+            .Where(e =>
+            {
+                var t = !string.IsNullOrWhiteSpace(e.AnimeTitle)
+                    ? e.AnimeTitle
+                    : AnimeArtworkService.ExtractCleanAnimeTitle(e.Title);
+                return MakeSlug(t) == slug;
+            })
+            .ToList();
+        if (matching.Count == 0) matching = eps;
+
+        var sorted = matching
+            .OrderBy(ExtractEpisodeNumber)
+            .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
+            .Where(e =>
+            {
+                var k = BuildDedupKey(e);
+                if (State.UploadedKeys.Contains(k)) return false;
+                lock (QueueLock)
+                {
+                    if (ActiveJob is not null && BuildDedupKey(ActiveJob.Item) == k) return false;
+                    if (PendingDisplay.Any(j => BuildDedupKey(j.Item) == k)) return false;
+                }
+                return true;
+            })
+            .ToList();
+
+        if (sorted.Count == 0)
+        {
+            await EditMessageAsync(notifyChatId, statusMsgId,
+                $"✅ Todos los capítulos de *{EscapeMd(cleanTitle)}* ya estaban subidos o en cola.", null, ct);
+            return;
+        }
+
+        var batchId = $"anime_{Guid.NewGuid():N}"[..16];
+        var batch = new ActiveBatch
+        {
+            BatchId = batchId,
+            Kind = BatchKind.Anime,
+            TotalJobs = sorted.Count,
+            TargetChatId = State.TargetChatId.Value,
+            StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
+            NotifyChatId = notifyChatId,
+            AnimeName = cleanTitle
+        };
+        ActiveBatches[batchId] = batch;
+
+        foreach (var ep in sorted)
+        {
+            await EnqueueJobAsync(ep, notifyChatId, ct, silent: true, batchId: batchId);
+        }
+
+        await EditMessageAsync(notifyChatId, statusMsgId,
+            $"⬆️ *{EscapeMd(cleanTitle)}*: encolados *{sorted.Count}* capítulo(s) (hasta el último emitido).\n" +
+            $"Al terminar se publicará su post único con imagen, sinopsis y botón de descarga.", null, ct);
     }
 
     private static async Task FinalizeBatchAsync(ActiveBatch batch, CancellationToken ct)
