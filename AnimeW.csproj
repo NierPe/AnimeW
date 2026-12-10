@@ -46,6 +46,9 @@
     <Compile Remove="AnimeW.Tests\**" />
     <Content Remove="AnimeW.Tests\**" />
     <None Remove="AnimeW.Tests\**" />
+    <Compile Remove="AnimeW.Bot\**" />
+    <Content Remove="AnimeW.Bot\**" />
+    <None Remove="AnimeW.Bot\**" />
   </ItemGroup>
 
 </Project>
