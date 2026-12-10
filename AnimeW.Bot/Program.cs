@@ -1733,6 +1733,15 @@ internal static class Program
                 }
             }
 
+            var extraMeta = await FetchAniListExtraMetaAsync(cleanTitle, ct);
+            if (extraMeta is not null)
+            {
+                cover ??= extraMeta.CoverUrl;
+                if (string.IsNullOrWhiteSpace(synopsis)) synopsis = extraMeta.Synopsis;
+                if (genres.Count == 0 && extraMeta.Genres.Count > 0) genres = extraMeta.Genres;
+                year ??= extraMeta.Year;
+            }
+
             if (cover is not null && cover.StartsWith("/api/proxy-image?url=", StringComparison.OrdinalIgnoreCase))
             {
                 cover = Uri.UnescapeDataString(cover["/api/proxy-image?url=".Length..]);
@@ -1748,8 +1757,13 @@ internal static class Program
                     CoverUrl = cover,
                     Year = year,
                     Score = score,
-                    Genres = genres.Take(4).ToList(),
-                    Synopsis = CleanSynopsis(synopsis)
+                    Genres = genres.Take(4).Select(TranslateGenre).ToList(),
+                    Synopsis = CleanSynopsis(synopsis),
+                    MediaType = extraMeta?.MediaType,
+                    SourceMaterial = extraMeta?.SourceMaterial,
+                    Studio = extraMeta?.Studio,
+                    AiringStatus = extraMeta?.AiringStatus,
+                    TotalEpisodes = extraMeta?.TotalEpisodes
                 };
                 State.StoredAnimes[slug] = stored;
             }
@@ -1758,6 +1772,14 @@ internal static class Program
                 if (!string.IsNullOrWhiteSpace(cover)) stored.CoverUrl ??= cover;
                 if (string.IsNullOrWhiteSpace(stored.Synopsis) && !string.IsNullOrWhiteSpace(synopsis))
                     stored.Synopsis = CleanSynopsis(synopsis);
+                if (stored.Genres.Count == 0 && genres.Count > 0)
+                    stored.Genres = genres.Take(4).Select(TranslateGenre).ToList();
+                stored.Year ??= year;
+                stored.MediaType ??= extraMeta?.MediaType;
+                stored.SourceMaterial ??= extraMeta?.SourceMaterial;
+                stored.Studio ??= extraMeta?.Studio;
+                stored.AiringStatus ??= extraMeta?.AiringStatus;
+                stored.TotalEpisodes ??= extraMeta?.TotalEpisodes;
             }
 
             foreach (var u in uploaded.OrderBy(x => ExtractEpisodeNumber(x.Item)))
@@ -2050,6 +2072,15 @@ internal static class Program
                 }
             }
 
+            var extraMeta = await FetchAniListExtraMetaAsync(cleanTitle, ct);
+            if (extraMeta is not null)
+            {
+                cover ??= extraMeta.CoverUrl;
+                if (string.IsNullOrWhiteSpace(synopsis)) synopsis = extraMeta.Synopsis;
+                if (genres.Count == 0 && extraMeta.Genres.Count > 0) genres = extraMeta.Genres;
+                year ??= extraMeta.Year;
+            }
+
             if (cover is not null && cover.StartsWith("/api/proxy-image?url=", StringComparison.OrdinalIgnoreCase))
             {
                 cover = Uri.UnescapeDataString(cover["/api/proxy-image?url=".Length..]);
@@ -2065,8 +2096,13 @@ internal static class Program
                     CoverUrl = cover,
                     Year = year,
                     Score = score,
-                    Genres = genres.Take(4).ToList(),
-                    Synopsis = CleanSynopsis(synopsis)
+                    Genres = genres.Take(4).Select(TranslateGenre).ToList(),
+                    Synopsis = CleanSynopsis(synopsis),
+                    MediaType = extraMeta?.MediaType,
+                    SourceMaterial = extraMeta?.SourceMaterial,
+                    Studio = extraMeta?.Studio,
+                    AiringStatus = extraMeta?.AiringStatus,
+                    TotalEpisodes = extraMeta?.TotalEpisodes
                 };
                 State.StoredAnimes[slug] = stored;
             }
@@ -2075,6 +2111,14 @@ internal static class Program
                 if (!string.IsNullOrWhiteSpace(cover)) stored.CoverUrl ??= cover;
                 if (string.IsNullOrWhiteSpace(stored.Synopsis) && !string.IsNullOrWhiteSpace(synopsis))
                     stored.Synopsis = CleanSynopsis(synopsis);
+                if (stored.Genres.Count == 0 && genres.Count > 0)
+                    stored.Genres = genres.Take(4).Select(TranslateGenre).ToList();
+                stored.Year ??= year;
+                stored.MediaType ??= extraMeta?.MediaType;
+                stored.SourceMaterial ??= extraMeta?.SourceMaterial;
+                stored.Studio ??= extraMeta?.Studio;
+                stored.AiringStatus ??= extraMeta?.AiringStatus;
+                stored.TotalEpisodes ??= extraMeta?.TotalEpisodes;
             }
 
             var epLabel = !string.IsNullOrWhiteSpace(item.EpisodeTag) ? item.EpisodeTag! : item.Title;
@@ -2158,21 +2202,192 @@ internal static class Program
     private static string BuildPresentationCaption(StoredAnime anime)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"🎌 *{EscapeMd(anime.Title)}*");
-        var meta = new List<string>();
-        if (anime.Year is > 0) meta.Add($"📅 {anime.Year}");
-        if (anime.Score is > 0) meta.Add($"⭐ {anime.Score}%");
-        if (anime.Genres.Count > 0) meta.Add(string.Join(", ", anime.Genres));
-        if (meta.Count > 0) sb.AppendLine(EscapeMd(string.Join(" · ", meta)));
-        sb.AppendLine($"📺 *1080p FHD* · {anime.Episodes.Count} capítulo(s) disponibles");
+        sb.AppendLine($"🉑 *Título:* {EscapeMd(anime.Title)}");
+        sb.AppendLine($"✔️ *Tipo:* {EscapeMd(anime.MediaType ?? "Serie")}");
+        var epCountText = anime.TotalEpisodes is > 0 && anime.TotalEpisodes > anime.Episodes.Count
+            ? $"{anime.Episodes.Count}/{anime.TotalEpisodes}"
+            : $"{anime.Episodes.Count}";
+        sb.AppendLine($"👁️ *Episodios:* {epCountText}");
+        if (anime.Year is > 0)
+            sb.AppendLine($"✔️ *Estreno:* {anime.Year}");
+        if (anime.Genres.Count > 0)
+            sb.AppendLine($"✔️ *Género:* {EscapeMd(string.Join(", ", anime.Genres.Select(TranslateGenre)))}");
+        sb.AppendLine("🎺 *Audio:* Japonés");
+        if (!string.IsNullOrWhiteSpace(anime.SourceMaterial))
+            sb.AppendLine($"📖 *Fuente:* {EscapeMd(anime.SourceMaterial)}");
+        if (!string.IsNullOrWhiteSpace(anime.Studio))
+            sb.AppendLine($"⚙️ *Studio:* {EscapeMd(anime.Studio)}");
+        sb.AppendLine("📺 *Resolución:* 1920x1080");
+        sb.AppendLine($"🈲 *Estado:* {EscapeMd(anime.AiringStatus ?? "En emisión")}");
+
         if (!string.IsNullOrWhiteSpace(anime.Synopsis))
         {
             sb.AppendLine();
+            sb.AppendLine("🀄 *Sinopsis:*");
             sb.Append(EscapeMd(anime.Synopsis));
         }
         var result = sb.ToString();
         return result.Length > 1000 ? result[..997] + "..." : result;
     }
+
+    private sealed record AniListExtraMeta(
+        string? MediaType,
+        string? SourceMaterial,
+        string? Studio,
+        string? AiringStatus,
+        int? TotalEpisodes,
+        int? Year,
+        List<string> Genres,
+        string? Synopsis,
+        string? CoverUrl);
+
+    private static async Task<AniListExtraMeta?> FetchAniListExtraMetaAsync(string title, CancellationToken ct)
+    {
+        const string gql = """
+            query ($s: String) {
+              Media(search: $s, type: ANIME, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+                format
+                source
+                status
+                episodes
+                seasonYear
+                genres
+                description(asHtml: false)
+                coverImage { extraLarge large }
+                studios(isMain: true) { nodes { name } }
+              }
+            }
+            """;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(4));
+
+            var payload = JsonSerializer.Serialize(new { query = gql, variables = new { s = title } });
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://graphql.anilist.co")
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            using var resp = await MediaHttp.SendAsync(req, cts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+            if (!doc.RootElement.TryGetProperty("data", out var data) ||
+                !data.TryGetProperty("Media", out var m) ||
+                m.ValueKind != JsonValueKind.Object)
+                return null;
+
+            var format = m.TryGetProperty("format", out var fEl) ? fEl.GetString() : null;
+            var source = m.TryGetProperty("source", out var sEl) ? sEl.GetString() : null;
+            var status = m.TryGetProperty("status", out var stEl) ? stEl.GetString() : null;
+            int? eps = m.TryGetProperty("episodes", out var eEl) && eEl.ValueKind == JsonValueKind.Number ? eEl.GetInt32() : null;
+            int? yr = m.TryGetProperty("seasonYear", out var yEl) && yEl.ValueKind == JsonValueKind.Number ? yEl.GetInt32() : null;
+            var syn = m.TryGetProperty("description", out var dEl) ? dEl.GetString() : null;
+
+            string? cover = null;
+            if (m.TryGetProperty("coverImage", out var ci) && ci.ValueKind == JsonValueKind.Object)
+            {
+                cover = ci.TryGetProperty("extraLarge", out var xl) ? xl.GetString()
+                      : (ci.TryGetProperty("large", out var lg) ? lg.GetString() : null);
+            }
+
+            var genres = new List<string>();
+            if (m.TryGetProperty("genres", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var g in gArr.EnumerateArray())
+                {
+                    var gs = g.GetString();
+                    if (!string.IsNullOrWhiteSpace(gs)) genres.Add(TranslateGenre(gs));
+                }
+            }
+
+            string? studio = null;
+            if (m.TryGetProperty("studios", out var stObj) &&
+                stObj.TryGetProperty("nodes", out var nodes) &&
+                nodes.ValueKind == JsonValueKind.Array)
+            {
+                var names = nodes.EnumerateArray()
+                    .Select(n => n.TryGetProperty("name", out var nm) ? nm.GetString() : null)
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Take(2)
+                    .ToList();
+                if (names.Count > 0) studio = string.Join(" & ", names);
+            }
+
+            return new AniListExtraMeta(
+                TranslateFormat(format),
+                TranslateSource(source),
+                studio,
+                TranslateStatus(status),
+                eps,
+                yr,
+                genres,
+                syn,
+                cover);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string TranslateFormat(string? fmt) => fmt switch
+    {
+        "TV" => "Serie",
+        "TV_SHORT" => "Corto",
+        "MOVIE" => "Película",
+        "SPECIAL" => "Especial",
+        "OVA" => "OVA",
+        "ONA" => "ONA",
+        "MUSIC" => "Musical",
+        _ => "Serie"
+    };
+
+    private static string? TranslateSource(string? src) => src switch
+    {
+        "MANGA" => "Manga",
+        "LIGHT_NOVEL" => "Novela Ligera",
+        "ORIGINAL" => "Original",
+        "WEB_NOVEL" => "Novela Web",
+        "VISUAL_NOVEL" => "Novela Visual",
+        "VIDEO_GAME" => "Videojuego",
+        "NOVEL" => "Novela",
+        "DOUJINSHI" => "Doujinshi",
+        "OTHER" => "Otro",
+        _ => null
+    };
+
+    private static string TranslateStatus(string? st) => st switch
+    {
+        "FINISHED" => "Finalizado",
+        "RELEASING" => "En emisión",
+        "NOT_YET_RELEASED" => "Próximamente",
+        "CANCELLED" => "Cancelado",
+        "HIATUS" => "En pausa",
+        _ => "En emisión"
+    };
+
+    private static string TranslateGenre(string genre) => genre.Trim() switch
+    {
+        "Action" => "Acción",
+        "Adventure" => "Aventura",
+        "Comedy" => "Comedia",
+        "Drama" => "Drama",
+        "Fantasy" => "Fantasía",
+        "Horror" => "Terror",
+        "Mystery" => "Misterio",
+        "Psychological" => "Psicológico",
+        "Romance" => "Romance",
+        "Sci-Fi" => "Ciencia Ficción",
+        "Slice of Life" => "Recuentos de la vida",
+        "Sports" => "Deportes",
+        "Supernatural" => "Sobrenatural",
+        "Thriller" => "Suspenso",
+        "Music" => "Música",
+        "Mahou Shoujo" => "Chicas Mágicas",
+        _ => genre.Trim()
+    };
 
     private static string? CleanSynopsis(string? raw)
     {
@@ -2632,6 +2847,11 @@ internal static class Program
         public int? Score { get; set; }
         public List<string> Genres { get; set; } = [];
         public string? Synopsis { get; set; }
+        public string? MediaType { get; set; }
+        public string? SourceMaterial { get; set; }
+        public string? Studio { get; set; }
+        public string? AiringStatus { get; set; }
+        public int? TotalEpisodes { get; set; }
         public int PublicMessageId { get; set; }
         public List<StoredEpisode> Episodes { get; set; } = [];
     }
