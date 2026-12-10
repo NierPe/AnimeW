@@ -1730,14 +1730,14 @@ internal static class Program
     private static async Task ShowStorageAnimesPageAsync(long chatId, int msgId, int page, CancellationToken ct)
     {
         var list = State.StoredAnimes.Values
-            .Where(a => a.Episodes.Count > 0)
+            .Where(a => a.Episodes.Count > 0 && a.PublicMessageId <= 0)
             .OrderByDescending(a => a.UpdatedAt)
             .ThenByDescending(a => a.Episodes.Max(e => e.MessageId))
             .ToList();
 
         if (list.Count == 0)
         {
-            await EditMessageAsync(chatId, msgId, "🗄️ No hay animes guardados en el almacén todavía.",
+            await EditMessageAsync(chatId, msgId, "✅ No hay animes pendientes por publicar en el almacén.",
                 [[new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
             return;
         }
@@ -1751,9 +1751,8 @@ internal static class Program
 
         foreach (var anime in slice)
         {
-            var statusIcon = anime.PublicMessageId > 0 ? "✅" : "🆕";
-            var coverIcon = !string.IsNullOrWhiteSpace(anime.CoverUrl) ? "🖼️" : "";
-            var label = $"{statusIcon}{coverIcon} {anime.Title} ({anime.Episodes.Count} caps)";
+            var coverIcon = !string.IsNullOrWhiteSpace(anime.CoverUrl) ? "🖼️" : "🆕";
+            var label = $"{coverIcon} {anime.Title} ({anime.Episodes.Count} caps)";
             if (label.Length > 52) label = label[..49] + "...";
             buttons.Add([new InlineBtn(label, $"pubalm:{anime.Slug}:0")]);
         }
@@ -1769,9 +1768,8 @@ internal static class Program
         buttons.Add([new InlineBtn("🔙 Volver al menú", "adm:menu:0")]);
 
         await EditMessageAsync(chatId, msgId,
-            $"🗄️ *Animes en el almacén* ({list.Count} total · Pág. {page + 1}/{totalPages})\n" +
-            $"Toca cualquier anime para *publicarlo en el canal principal* con su portada y ficha:\n" +
-            $"🆕 Sin publicar · ✅ Ya publicado",
+            $"🗄️ *Pendientes en almacén* ({list.Count} sin publicar · Pág. {page + 1}/{totalPages})\n" +
+            $"Toca cualquier anime para *publicarlo en el canal principal* con su portada y ficha:",
             buttons, ct);
     }
 
