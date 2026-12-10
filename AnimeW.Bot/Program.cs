@@ -599,7 +599,7 @@ internal static class Program
             new[]
             {
                 new InlineBtn(autoText, "adm:toggle_auto:0"),
-                new InlineBtn("🕒 Cambiar hora", "adm:hora:0")
+                new InlineBtn("🌐 Fuentes", "adm:fuente:0")
             },
             new[]
             {
@@ -608,12 +608,6 @@ internal static class Program
             },
             new[]
             {
-                new InlineBtn("📢 Canal público", "adm:canal:0"),
-                new InlineBtn("🗄️ Canal almacén", "adm:almacen:0")
-            },
-            new[]
-            {
-                new InlineBtn("🌐 Fuentes", "adm:fuente:0"),
                 new InlineBtn("🔄 Actualizar", "adm:menu:0")
             }
         };
