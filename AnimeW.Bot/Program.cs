@@ -2838,6 +2838,37 @@ internal static class Program
             }
         };
 
+        var welcomeImgPath = Path.Combine(AppContext.BaseDirectory, "welcome.jpg");
+        if (File.Exists(welcomeImgPath))
+        {
+            try
+            {
+                using var form = new MultipartFormDataContent();
+                form.Add(new StringContent(chatId.ToString()), "chat_id");
+                if (messageThreadId.HasValue)
+                    form.Add(new StringContent(messageThreadId.Value.ToString()), "message_thread_id");
+                form.Add(new StringContent(text), "caption");
+                form.Add(new StringContent("Markdown"), "parse_mode");
+                form.Add(new StringContent(JsonSerializer.Serialize(replyMarkup)), "reply_markup");
+
+                await using var fs = File.OpenRead(welcomeImgPath);
+                var imgContent = new StreamContent(fs);
+                imgContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+                form.Add(imgContent, "photo", "welcome.jpg");
+
+                using var photoResp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendPhoto", form, ct);
+                if (photoResp.IsSuccessStatusCode)
+                    return;
+
+                var photoErr = await photoResp.Content.ReadAsStringAsync(ct);
+                Console.WriteLine($"[WelcomePhoto] Error {(int)photoResp.StatusCode}: {photoErr}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[WelcomePhoto] Excepción: {ex.Message}");
+            }
+        }
+
         object payload = messageThreadId.HasValue
             ? new { chat_id = chatId, message_thread_id = messageThreadId.Value, text, parse_mode = "Markdown", reply_markup = replyMarkup }
             : new { chat_id = chatId, text, parse_mode = "Markdown", reply_markup = replyMarkup };

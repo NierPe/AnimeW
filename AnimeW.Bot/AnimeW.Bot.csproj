@@ -16,4 +16,8 @@
     <Compile Include="..\Models\**\*.cs" />
     <Compile Include="..\Services\**\*.cs" />
   </ItemGroup>
+
+  <ItemGroup>
+    <None Include="welcome.jpg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
