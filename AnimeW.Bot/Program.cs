@@ -598,8 +598,7 @@ internal static class Program
             },
             new[]
             {
-                new InlineBtn(autoText, "adm:toggle_auto:0"),
-                new InlineBtn("🌐 Fuentes", "adm:fuente:0")
+                new InlineBtn(autoText, "adm:toggle_auto:0")
             },
             new[]
             {
