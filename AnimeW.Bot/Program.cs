@@ -1740,6 +1740,26 @@ internal static class Program
 
     private static async Task ShowStorageAnimesPageAsync(long chatId, int msgId, int page, CancellationToken ct)
     {
+        if (State.TargetChatId is { } targetChat)
+        {
+            var toVerify = State.StoredAnimes.Values
+                .Where(a => (a.Episodes.Count > 0 || !string.IsNullOrWhiteSpace(a.CoverFileId)) && a.PublicMessageId > 0)
+                .OrderByDescending(a => a.UpdatedAt)
+                .Take(20)
+                .ToList();
+
+            var changed = false;
+            foreach (var item in toVerify)
+            {
+                if (!await VerifyPublicMessageExistsAsync(targetChat, item, ct))
+                {
+                    item.PublicMessageId = 0;
+                    changed = true;
+                }
+            }
+            if (changed) await SaveStateAsync();
+        }
+
         var list = State.StoredAnimes.Values
             .Where(a => (a.Episodes.Count > 0 || !string.IsNullOrWhiteSpace(a.CoverFileId)) && a.PublicMessageId <= 0)
             .OrderByDescending(a => a.UpdatedAt)
@@ -1846,8 +1866,9 @@ internal static class Program
             .ThenBy(e => e.EpisodeLabel, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var caption = !string.IsNullOrWhiteSpace(stored.ManualCaption)
-            ? stored.ManualCaption
+        var isManualCaption = !string.IsNullOrWhiteSpace(stored.ManualCaption);
+        var caption = isManualCaption
+            ? stored.ManualCaption!
             : BuildPresentationCaption(stored);
         var deepLink = $"https://t.me/{BotUsername}?start=a_{stored.Slug}";
         var replyMarkup = new
@@ -1858,7 +1879,7 @@ internal static class Program
             }
         };
 
-        var msgId = await UpsertAnimeCardToChatAsync(targetChat, stored, stored.PublicMessageId, caption, replyMarkup, ct);
+        var msgId = await UpsertAnimeCardToChatAsync(targetChat, stored, stored.PublicMessageId, caption, replyMarkup, ct, useMarkdown: !isManualCaption);
         if (msgId > 0) stored.PublicMessageId = msgId;
         await SaveStateAsync();
 
@@ -2281,7 +2302,46 @@ internal static class Program
         return stored;
     }
 
-    private static async Task<int> UpsertAnimeCardToChatAsync(long chatId, StoredAnime stored, int existingMessageId, string caption, object? replyMarkup, CancellationToken ct)
+    private static async Task<bool> VerifyPublicMessageExistsAsync(long targetChatId, StoredAnime stored, CancellationToken ct)
+    {
+        if (stored.PublicMessageId <= 0) return false;
+        try
+        {
+            var deepLink = $"https://t.me/{BotUsername}?start=a_{stored.Slug}";
+            var payload = new
+            {
+                chat_id = targetChatId,
+                message_id = stored.PublicMessageId,
+                reply_markup = new
+                {
+                    inline_keyboard = new[]
+                    {
+                        new[] { new { text = $"📥 Descargar ({stored.Episodes.Count} capítulos)", url = deepLink } }
+                    }
+                }
+            };
+            using var resp = await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/editMessageReplyMarkup",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+                ct);
+            if (resp.IsSuccessStatusCode) return true;
+
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (body.Contains("message is not modified", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (body.Contains("message to edit not found", StringComparison.OrdinalIgnoreCase) ||
+                body.Contains("MESSAGE_ID_INVALID", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static async Task<int> UpsertAnimeCardToChatAsync(long chatId, StoredAnime stored, int existingMessageId, string caption, object? replyMarkup, CancellationToken ct, bool useMarkdown = true)
     {
         var hasPhoto = !string.IsNullOrWhiteSpace(stored.CoverFileId) ||
                        (!string.IsNullOrWhiteSpace(stored.CoverUrl) && Uri.TryCreate(stored.CoverUrl, UriKind.Absolute, out _));
@@ -2289,12 +2349,20 @@ internal static class Program
         {
             var editEndpoint = hasPhoto ? "editMessageCaption" : "editMessageText";
             object editPayload = hasPhoto
-                ? (replyMarkup is not null
-                    ? new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
-                    : new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown" })
-                : (replyMarkup is not null
-                    ? new { chat_id = chatId, message_id = existingMessageId, text = caption, parse_mode = "Markdown", reply_markup = replyMarkup }
-                    : new { chat_id = chatId, message_id = existingMessageId, text = caption, parse_mode = "Markdown" });
+                ? (useMarkdown
+                    ? (replyMarkup is not null
+                        ? new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                        : new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown" })
+                    : (replyMarkup is not null
+                        ? new { chat_id = chatId, message_id = existingMessageId, caption, reply_markup = replyMarkup }
+                        : new { chat_id = chatId, message_id = existingMessageId, caption }))
+                : (useMarkdown
+                    ? (replyMarkup is not null
+                        ? new { chat_id = chatId, message_id = existingMessageId, text = caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                        : new { chat_id = chatId, message_id = existingMessageId, text = caption, parse_mode = "Markdown" })
+                    : (replyMarkup is not null
+                        ? new { chat_id = chatId, message_id = existingMessageId, text = caption, reply_markup = replyMarkup }
+                        : new { chat_id = chatId, message_id = existingMessageId, text = caption }));
 
             using var editResp = await BotHttp.PostAsync(
                 $"{BotApiBase}/bot{BotToken}/{editEndpoint}",
@@ -2304,10 +2372,10 @@ internal static class Program
                 return existingMessageId;
         }
 
-        return await SendAnimeCardToChatAsync(chatId, stored, caption, replyMarkup, ct);
+        return await SendAnimeCardToChatAsync(chatId, stored, caption, replyMarkup, ct, useMarkdown);
     }
 
-    private static async Task<int> SendAnimeCardToChatAsync(long chatId, StoredAnime stored, string caption, object? replyMarkup, CancellationToken ct)
+    private static async Task<int> SendAnimeCardToChatAsync(long chatId, StoredAnime stored, string caption, object? replyMarkup, CancellationToken ct, bool useMarkdown = true)
     {
         var photoTarget = !string.IsNullOrWhiteSpace(stored.CoverFileId)
             ? stored.CoverFileId
@@ -2315,9 +2383,13 @@ internal static class Program
 
         if (!string.IsNullOrWhiteSpace(photoTarget))
         {
-            object photoPayload = replyMarkup is not null
-                ? new { chat_id = chatId, photo = photoTarget, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
-                : new { chat_id = chatId, photo = photoTarget, caption, parse_mode = "Markdown" };
+            object photoPayload = useMarkdown
+                ? (replyMarkup is not null
+                    ? new { chat_id = chatId, photo = photoTarget, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                    : new { chat_id = chatId, photo = photoTarget, caption, parse_mode = "Markdown" })
+                : (replyMarkup is not null
+                    ? new { chat_id = chatId, photo = photoTarget, caption, reply_markup = replyMarkup }
+                    : new { chat_id = chatId, photo = photoTarget, caption });
 
             using var resp = await BotHttp.PostAsync(
                 $"{BotApiBase}/bot{BotToken}/sendPhoto",
@@ -2333,9 +2405,13 @@ internal static class Program
             }
         }
 
-        object txtPayload = replyMarkup is not null
-            ? new { chat_id = chatId, text = caption, parse_mode = "Markdown", reply_markup = replyMarkup }
-            : new { chat_id = chatId, text = caption, parse_mode = "Markdown" };
+        object txtPayload = useMarkdown
+            ? (replyMarkup is not null
+                ? new { chat_id = chatId, text = caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                : new { chat_id = chatId, text = caption, parse_mode = "Markdown" })
+            : (replyMarkup is not null
+                ? new { chat_id = chatId, text = caption, reply_markup = replyMarkup }
+                : new { chat_id = chatId, text = caption });
 
         using var txtResp = await BotHttp.PostAsync(
             $"{BotApiBase}/bot{BotToken}/sendMessage",
@@ -3135,6 +3211,12 @@ internal static class Program
                 if (!string.IsNullOrWhiteSpace(caption) && caption.Length > 20)
                 {
                     stored.ManualCaption = caption.Length > 1000 ? caption[..997] + "..." : caption;
+                }
+
+                if (stored.PublicMessageId > 0 && State.TargetChatId is { } pubChatId)
+                {
+                    if (!await VerifyPublicMessageExistsAsync(pubChatId, stored, ct))
+                        stored.PublicMessageId = 0;
                 }
 
                 State.ActiveManualStorageSlug = slug;
