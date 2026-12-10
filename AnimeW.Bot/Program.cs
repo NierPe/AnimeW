@@ -39,6 +39,7 @@ internal static class Program
 
     private static readonly ConcurrentDictionary<string, List<CatalogItem>> SearchCache = new();
     private static readonly ConcurrentDictionary<string, CatalogItem> UserRequestCache = new();
+    private static readonly ConcurrentDictionary<string, string> StoragePubCache = new();
     private static readonly ConcurrentDictionary<long, string> PendingAdminInput = new();
     private static readonly ConcurrentDictionary<long, string> PendingUserInput = new();
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
@@ -890,7 +891,8 @@ internal static class Program
         }
         if (action == "pubalm")
         {
-            await PublishStoredAnimeDirectlyAsync(chatId, key, ct);
+            var targetSlug = StoragePubCache.TryGetValue(key, out var mappedSlug) ? mappedSlug : key;
+            await PublishStoredAnimeDirectlyAsync(chatId, targetSlug, ct);
             return;
         }
 
@@ -1833,7 +1835,9 @@ internal static class Program
             var coverIcon = (!string.IsNullOrWhiteSpace(anime.CoverUrl) || !string.IsNullOrWhiteSpace(anime.CoverFileId)) ? "🖼️" : "🆕";
             var label = $"{coverIcon} {anime.Title} ({anime.Episodes.Count} caps)";
             if (label.Length > 52) label = label[..49] + "...";
-            buttons.Add([new InlineBtn(label, $"pubalm:{anime.Slug}:0")]);
+            var tok = Guid.NewGuid().ToString("N")[..8];
+            StoragePubCache[tok] = anime.Slug;
+            buttons.Add([new InlineBtn(label, $"pubalm:{tok}:0")]);
         }
 
         if (totalPages > 1)
