@@ -904,7 +904,40 @@ public sealed partial class AnimeFlvService
             using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             probeCts.CancelAfter(TimeSpan.FromSeconds(4));
             var playlist = await GetHtmlAsync(streamUrl, referer ?? streamUrl, probeCts.Token);
-            if (string.IsNullOrWhiteSpace(playlist)) return 0;
+            if (string.IsNullOrWhiteSpace(playlist)) return -1;
+
+            if (!playlist.Contains("#EXT-X-STREAM-INF", StringComparison.OrdinalIgnoreCase) &&
+                Uri.TryCreate(streamUrl, UriKind.Absolute, out var plUri))
+            {
+                string? firstSeg = null;
+                var mapMatch = Regex.Match(playlist, @"#EXT-X-MAP:URI=""([^""]+)""", RegexOptions.IgnoreCase);
+                if (mapMatch.Success)
+                {
+                    firstSeg = mapMatch.Groups[1].Value.Trim();
+                }
+                else
+                {
+                    firstSeg = playlist
+                        .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .FirstOrDefault(l => !l.StartsWith('#'));
+                }
+
+                if (!string.IsNullOrWhiteSpace(firstSeg) && Uri.TryCreate(plUri, firstSeg, out var segUri))
+                {
+                    using var segReq = new HttpRequestMessage(HttpMethod.Get, segUri);
+                    segReq.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                    segReq.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
+                    if (!string.IsNullOrWhiteSpace(referer ?? streamUrl))
+                        segReq.Headers.TryAddWithoutValidation("Referer", referer ?? streamUrl);
+
+                    using var segResp = await _http.SendAsync(segReq, HttpCompletionOption.ResponseHeadersRead, probeCts.Token);
+                    var segType = segResp.Content.Headers.ContentType?.MediaType ?? "";
+                    if (!segResp.IsSuccessStatusCode || segType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return -1;
+                    }
+                }
+            }
 
             var maxHeight = 0;
             foreach (Match m in HlsResolutionRegex().Matches(playlist))
