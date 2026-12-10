@@ -769,6 +769,10 @@ public sealed partial class AnimeFlvService
                     }
 
                     var height = await ProbeMaxResolutionHeightAsync(resolved.StreamUrl, resolved.Referer, itemCts.Token);
+                    if (height < 0)
+                    {
+                        return (Ok: false, Index: idx, Stream: (ResolvedWebStream?)null, Height: 0, IsZilla: false, Error: $"{cand.ServerName}: stream vacío o HTML");
+                    }
                     var isZilla = cand.EmbedUrl.Contains("zilla", StringComparison.OrdinalIgnoreCase);
                     return (Ok: true, Index: idx, Stream: (ResolvedWebStream?)resolved, Height: height, IsZilla: isZilla, Error: (string?)null);
                 }
@@ -823,8 +827,9 @@ public sealed partial class AnimeFlvService
                 if (prefer720p)
                 {
                     return successes
-                        .OrderBy(s => s.Height is > 0 and <= 720 ? 0 : (s.Height == 0 ? 1 : 2))
+                        .OrderBy(s => s.Height is > 0 and <= 720 ? 0 : (s.Height > 720 ? 1 : 2))
                         .ThenByDescending(s => s.Height <= 720 ? s.Height : 0)
+                        .ThenBy(s => s.Height > 720 ? s.Height : int.MaxValue)
                         .ThenByDescending(s => s.Stream.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
                                                 s.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
                                                 s.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase))
@@ -879,7 +884,12 @@ public sealed partial class AnimeFlvService
                     headReq.Headers.TryAddWithoutValidation("Referer", referer);
                 }
                 using var headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, headCts.Token);
+                var ctype = headResp.Content.Headers.ContentType?.MediaType ?? "";
+                if (ctype.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ||
+                    ctype.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+                    return -1;
                 var len = headResp.Content.Headers.ContentLength;
+                if (len is > 0 and < 500_000) return -1;
                 if (len >= 170_000_000) return 1080;
                 if (len >= 80_000_000) return 720;
             }

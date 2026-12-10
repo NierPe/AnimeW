@@ -1350,6 +1350,12 @@ internal static class Program
                 probeReq.Headers.TryAddWithoutValidation("Referer", referer);
 
             using var probeResp = await MediaHttp.SendAsync(probeReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            var probeType = probeResp.Content.Headers.ContentType?.MediaType ?? "";
+            if (probeType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ||
+                probeType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException($"El servidor devolvió contenido no multimedia ({probeType}).");
+            }
             if (probeResp.StatusCode == System.Net.HttpStatusCode.PartialContent &&
                 probeResp.Content.Headers.ContentRange?.Length is { } len && len >= minParallelBytes)
             {
@@ -1358,8 +1364,14 @@ internal static class Program
             }
             else if (probeResp.Content.Headers.ContentLength is { } cl && cl > 0)
             {
+                if (cl < 100 * 1024)
+                    throw new InvalidOperationException($"El archivo del servidor es demasiado pequeño ({cl} bytes).");
                 totalBytes = cl;
             }
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
         }
         catch
         {
