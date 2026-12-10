@@ -647,6 +647,7 @@ internal static class Program
             },
             new[]
             {
+                new InlineBtn("🗄️ Almacén (publicar)", "adm:almacen_list:0"),
                 new InlineBtn("🔄 Actualizar", "adm:menu:0")
             }
         };
@@ -693,6 +694,10 @@ internal static class Program
 
             case "temporada":
                 await ShowSeasonalAnimesListAsync(chatId, msgId, ct);
+                break;
+
+            case "almacen_list":
+                await ShowStorageAnimesPageAsync(chatId, msgId, 0, ct);
                 break;
 
             case "hoy":
@@ -825,6 +830,18 @@ internal static class Program
         if (action == "reqadm")
         {
             await HandleAdminRequestTopicCallbackAsync(chatId, msgId, key, segs[2], ct);
+            return;
+        }
+
+        // Publicar directamente desde el almacén
+        if (action == "palmp" && int.TryParse(segs[2], out var almPage))
+        {
+            await ShowStorageAnimesPageAsync(chatId, msgId, almPage, ct);
+            return;
+        }
+        if (action == "pubalm")
+        {
+            await PublishStoredAnimeDirectlyAsync(chatId, key, ct);
             return;
         }
 
@@ -1710,6 +1727,126 @@ internal static class Program
             $"📺 Encolados *{enqueuedAnimes}* animes (*{enqueuedEpisodes}* capítulos en total). Iniciando...", ct);
     }
 
+    private static async Task ShowStorageAnimesPageAsync(long chatId, int msgId, int page, CancellationToken ct)
+    {
+        var list = State.StoredAnimes.Values
+            .Where(a => a.Episodes.Count > 0)
+            .OrderByDescending(a => a.UpdatedAt)
+            .ThenByDescending(a => a.Episodes.Max(e => e.MessageId))
+            .ToList();
+
+        if (list.Count == 0)
+        {
+            await EditMessageAsync(chatId, msgId, "🗄️ No hay animes guardados en el almacén todavía.",
+                [[new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
+            return;
+        }
+
+        const int pageSize = 8;
+        var totalPages = Math.Max(1, (int)Math.Ceiling(list.Count / (double)pageSize));
+        page = Math.Clamp(page, 0, totalPages - 1);
+
+        var slice = list.Skip(page * pageSize).Take(pageSize).ToList();
+        var buttons = new List<InlineBtn[]>();
+
+        foreach (var anime in slice)
+        {
+            var statusIcon = anime.PublicMessageId > 0 ? "✅" : "🆕";
+            var coverIcon = !string.IsNullOrWhiteSpace(anime.CoverUrl) ? "🖼️" : "";
+            var label = $"{statusIcon}{coverIcon} {anime.Title} ({anime.Episodes.Count} caps)";
+            if (label.Length > 52) label = label[..49] + "...";
+            buttons.Add([new InlineBtn(label, $"pubalm:{anime.Slug}:0")]);
+        }
+
+        if (totalPages > 1)
+        {
+            var nav = new List<InlineBtn>();
+            if (page > 0) nav.Add(new InlineBtn("⬅️ Anterior", $"palmp:{page - 1}:0"));
+            if (page < totalPages - 1) nav.Add(new InlineBtn("Siguiente ➡️", $"palmp:{page + 1}:0"));
+            if (nav.Count > 0) buttons.Add(nav.ToArray());
+        }
+
+        buttons.Add([new InlineBtn("🔙 Volver al menú", "adm:menu:0")]);
+
+        await EditMessageAsync(chatId, msgId,
+            $"🗄️ *Animes en el almacén* ({list.Count} total · Pág. {page + 1}/{totalPages})\n" +
+            $"Toca cualquier anime para *publicarlo en el canal principal* con su portada y ficha:\n" +
+            $"🆕 Sin publicar · ✅ Ya publicado",
+            buttons, ct);
+    }
+
+    private static async Task PublishStoredAnimeDirectlyAsync(long notifyChatId, string slug, CancellationToken ct)
+    {
+        if (State.TargetChatId is not { } targetChat)
+        {
+            await SendMessageAsync(notifyChatId, "Primero configura el canal destino.", ct);
+            return;
+        }
+
+        if (!State.StoredAnimes.TryGetValue(slug, out var stored) || stored.Episodes.Count == 0)
+        {
+            await SendMessageAsync(notifyChatId, "No se encontró ese anime en el almacén.", ct);
+            return;
+        }
+
+        // Asegurar que tenga portada, sinopsis y ficha completa antes de publicar
+        if (string.IsNullOrWhiteSpace(stored.CoverUrl) || string.IsNullOrWhiteSpace(stored.Synopsis) || string.IsNullOrWhiteSpace(stored.Studio))
+        {
+            var meta = await FetchAniListExtraMetaAsync(stored.Title, ct);
+            if (meta is not null)
+            {
+                stored.CoverUrl ??= meta.CoverUrl;
+                if (string.IsNullOrWhiteSpace(stored.Synopsis) && !string.IsNullOrWhiteSpace(meta.Synopsis))
+                    stored.Synopsis = CleanSynopsis(meta.Synopsis);
+                if (stored.Genres.Count == 0 && meta.Genres.Count > 0)
+                    stored.Genres = meta.Genres.Take(4).ToList();
+                stored.Year ??= meta.Year;
+                stored.MediaType ??= meta.MediaType;
+                stored.SourceMaterial ??= meta.SourceMaterial;
+                stored.Studio ??= meta.Studio;
+                stored.AiringStatus ??= meta.AiringStatus;
+                stored.TotalEpisodes ??= meta.TotalEpisodes;
+            }
+            if (string.IsNullOrWhiteSpace(stored.CoverUrl))
+            {
+                var hits = await Artwork.SuggestAnimeAsync(stored.Title, ct);
+                var hit = hits.FirstOrDefault();
+                if (hit is not null)
+                {
+                    stored.CoverUrl ??= hit.CoverUrl ?? hit.BannerUrl;
+                    if (string.IsNullOrWhiteSpace(stored.Synopsis) && !string.IsNullOrWhiteSpace(hit.Synopsis))
+                        stored.Synopsis = CleanSynopsis(hit.Synopsis);
+                    if (stored.Genres.Count == 0 && hit.Genres.Count > 0)
+                        stored.Genres = hit.Genres.Take(4).Select(TranslateGenre).ToList();
+                    stored.Year ??= hit.Year;
+                }
+            }
+        }
+
+        stored.Episodes = stored.Episodes
+            .OrderBy(e => ExtractEpisodeNumberFromText(e.EpisodeLabel) ?? ExtractEpisodeNumberFromUrl(null) ?? ExtractEpisodeNumberFromText(e.Title) ?? int.MaxValue)
+            .ThenBy(e => e.EpisodeLabel, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var caption = BuildPresentationCaption(stored);
+        var deepLink = $"https://t.me/{BotUsername}?start=a_{stored.Slug}";
+        var replyMarkup = new
+        {
+            inline_keyboard = new[]
+            {
+                new[] { new { text = $"📥 Descargar ({stored.Episodes.Count} capítulos)", url = deepLink } }
+            }
+        };
+
+        var msgId = await UpsertAnimeCardToChatAsync(targetChat, stored, stored.PublicMessageId, caption, replyMarkup, ct);
+        if (msgId > 0) stored.PublicMessageId = msgId;
+        await SaveStateAsync();
+
+        await SendMessageAsync(notifyChatId,
+            $"✅ Publicado en el canal principal desde el almacén: *{EscapeMd(stored.Title)}* ({stored.Episodes.Count} capítulos).",
+            ct);
+    }
+
     private static async Task ShowSeasonalAnimesListAsync(long chatId, int msgId, CancellationToken ct)
     {
         await EditMessageAsync(chatId, msgId, "📋 Cargando animes de temporada...", null, ct);
@@ -2118,6 +2255,7 @@ internal static class Program
             stored.Studio ??= extraMeta?.Studio;
             stored.AiringStatus ??= extraMeta?.AiringStatus;
             stored.TotalEpisodes ??= extraMeta?.TotalEpisodes;
+            stored.UpdatedAt = DateTimeOffset.UtcNow;
         }
 
         return stored;
@@ -3788,6 +3926,7 @@ internal static class Program
         public int? TotalEpisodes { get; set; }
         public bool StorageCardPosted { get; set; }
         public int PublicMessageId { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
         public List<StoredEpisode> Episodes { get; set; } = [];
     }
 
