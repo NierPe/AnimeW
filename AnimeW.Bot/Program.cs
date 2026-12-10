@@ -34,7 +34,11 @@ internal static class Program
     private static readonly HttpClient BotHttp = new() { Timeout = TimeSpan.FromMinutes(30) };
     private static readonly HttpClient MediaHttp = new(NetworkSafety.CreateGuardedHandler()) { Timeout = TimeSpan.FromMinutes(15) };
 
+    private const long RequestGroupChatId = -1003721142548;
+    private const int RequestTopicThreadId = 5;
+
     private static readonly ConcurrentDictionary<string, List<CatalogItem>> SearchCache = new();
+    private static readonly ConcurrentDictionary<string, CatalogItem> UserRequestCache = new();
     private static readonly ConcurrentDictionary<long, string> PendingAdminInput = new();
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
     private static readonly SemaphoreSlim EnqueueBatchLock = new(1, 1);
@@ -274,6 +278,22 @@ internal static class Program
         if (cmd == "/start" && arg.StartsWith("d_", StringComparison.Ordinal))
         {
             await SendDailyBatchToUserAsync(chatId, arg[2..], ct);
+            return;
+        }
+
+        // Cualquier usuario normal puede pedir un anime con: #anime <nombre>
+        if (text.StartsWith("#anime", StringComparison.OrdinalIgnoreCase))
+        {
+            var reqQuery = text.Length > 6 ? text[6..].Trim() : string.Empty;
+            var firstName = msg.TryGetProperty("from", out var uEl) && uEl.TryGetProperty("first_name", out var fnEl)
+                ? fnEl.GetString() ?? "Usuario"
+                : "Usuario";
+            var username = msg.TryGetProperty("from", out var uEl2) && uEl2.TryGetProperty("username", out var unEl)
+                ? unEl.GetString()
+                : null;
+            var userDisplay = !string.IsNullOrWhiteSpace(username) ? $"{firstName} (@{username})" : firstName;
+
+            await HandleUserAnimeTagAsync(chatId, fromId, userDisplay, reqQuery, ct);
             return;
         }
 
@@ -756,7 +776,21 @@ internal static class Program
             return;
         }
 
+        // Botón de usuario normal para iniciar subida de su #anime
+        if (action == "ureq" && key == "start")
+        {
+            await HandleUserStartUploadCallbackAsync(chatId, msgId, segs[2], ct);
+            return;
+        }
+
         if (!IsAdmin(fromId)) return;
+
+        // Botones de confirmación de solicitud en el tema del grupo
+        if (action == "reqadm")
+        {
+            await HandleAdminRequestTopicCallbackAsync(chatId, msgId, key, segs[2], ct);
+            return;
+        }
 
         if (action == "adm")
         {
@@ -1017,16 +1051,36 @@ internal static class Program
         }
 
         int statusMsgId = 0;
-        var initText = FormatStatus($"🔍 Preparando: {EscapeMd(item.Title)}", 0);
-        if (batch is not null)
+        async Task UpdateProgressUiAsync(string phaseText, double epPercent)
         {
-            await UpdateGlobalQueueStatusAsync(job.NotifyChatId, initText, ct);
-            statusMsgId = GlobalQueueStatusMsgId;
+            var text = FormatStatus(phaseText, epPercent);
+            if (batch is not null)
+            {
+                await UpdateGlobalQueueStatusAsync(job.NotifyChatId, text, ct);
+                statusMsgId = GlobalQueueStatusMsgId;
+
+                if (batch.RequesterChatId is { } reqChat && reqChat != job.NotifyChatId)
+                {
+                    var label = batch.AnimeName ?? item.AnimeTitle ?? item.Title;
+                    var idx = Math.Min(batch.TotalJobs, batch.GetCompletedCount() + 1);
+                    var totalPct = Math.Clamp((batch.GetCompletedCount() + Math.Clamp(epPercent, 0, 100) / 100.0) / Math.Max(1, batch.TotalJobs) * 100.0, 0, 100);
+                    var userText = $"🎬 *{EscapeMd(label)}* · Cap. {idx}/{batch.TotalJobs}\n`{RenderBar(totalPct)}` {totalPct:F1}%\n{phaseText}";
+                    if (batch.UserStatusMsgId > 0)
+                        await EditMessageAsync(reqChat, batch.UserStatusMsgId, userText, null, ct);
+                    else
+                        batch.UserStatusMsgId = await SendMessageAsync(reqChat, userText, ct);
+                }
+            }
+            else
+            {
+                if (statusMsgId > 0)
+                    await EditMessageAsync(job.NotifyChatId, statusMsgId, text, null, ct);
+                else
+                    statusMsgId = await SendMessageAsync(job.NotifyChatId, text, ct);
+            }
         }
-        else
-        {
-            statusMsgId = await SendMessageAsync(job.NotifyChatId, initText, ct);
-        }
+
+        await UpdateProgressUiAsync($"🔍 Preparando: {EscapeMd(item.Title)}", 0);
 
         var streamUrl = item.DirectStreamUrl;
         string? referer = null;
@@ -1067,21 +1121,23 @@ internal static class Program
                 {
                     await Task.WhenAny(waitTask, Task.Delay(1500, ct));
                     var prog = hls.GetProgress();
+                    var phaseLine = $"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} ({prog.CompletedSegments}/{prog.TotalSegments} segs)";
                     var line = batch is not null
-                        ? FormatStatus($"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} ({prog.CompletedSegments}/{prog.TotalSegments} segs)", prog.Percent)
+                        ? FormatStatus(phaseLine, prog.Percent)
                         : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(prog.Percent)}` {prog.Percent:F1}%\n⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} · {prog.CompletedSegments}/{prog.TotalSegments} segs";
                     if (line != lastText)
                     {
                         lastText = line;
-                        await EditMessageAsync(job.NotifyChatId, statusMsgId, line, null, ct);
+                        await UpdateProgressUiAsync(batch is not null ? phaseLine : line, prog.Percent);
                     }
                 }
                 await waitTask;
 
-                await EditMessageAsync(job.NotifyChatId, statusMsgId,
+                await UpdateProgressUiAsync(
                     batch is not null
-                        ? FormatStatus($"⚙️ Remuxeando a MP4: {EscapeMd(item.Title)}", 95)
-                        : $"⚙️ *Remuxeando a MP4:* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
+                        ? $"⚙️ Remuxeando a MP4: {EscapeMd(item.Title)}"
+                        : $"⚙️ *Remuxeando a MP4:* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%",
+                    95);
                 outPath = await hls.FinalizeDownloadAsync(tmpDir, safeId, ct)
                     ?? throw new InvalidOperationException("No se pudo generar el archivo final HLS.");
             }
@@ -1092,19 +1148,22 @@ internal static class Program
                     var sizeInfo = totalBytes > 0
                         ? $"{doneBytes / 1048576.0:F1} / {totalBytes / 1048576.0:F1} MB"
                         : $"{doneBytes / 1048576.0:F1} MB";
-                    var line = batch is not null
-                        ? FormatStatus($"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(bps)} · {sizeInfo}", pct)
-                        : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(pct)}` {pct:F1}%\n⚡ {FormatSpeed(bps)} · {sizeInfo}";
-                    await EditMessageAsync(job.NotifyChatId, statusMsgId, line, null, ct);
+                    var phaseLine = $"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(bps)} · {sizeInfo}";
+                    await UpdateProgressUiAsync(
+                        batch is not null
+                            ? phaseLine
+                            : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(pct)}` {pct:F1}%\n⚡ {FormatSpeed(bps)} · {sizeInfo}",
+                        pct);
                 }, ct);
             }
 
             var sizeMb = new FileInfo(outPath).Length / (1024.0 * 1024.0);
             var uploadTarget = State.StorageChatId ?? targetChat;
-            await EditMessageAsync(job.NotifyChatId, statusMsgId,
+            await UpdateProgressUiAsync(
                 batch is not null
-                    ? FormatStatus($"📤 Subiendo al almacén ({sizeMb:F1} MB): {EscapeMd(item.Title)}", 99)
-                    : $"📤 *Subiendo al almacén ({sizeMb:F1} MB):* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
+                    ? $"📤 Subiendo al almacén ({sizeMb:F1} MB): {EscapeMd(item.Title)}"
+                    : $"📤 *Subiendo al almacén ({sizeMb:F1} MB):* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%",
+                99);
 
             var caption = $"🎬 *{EscapeMd(item.Title)}*\n📺 1080p FHD · {sizeMb:F1} MB";
 
@@ -1151,8 +1210,7 @@ internal static class Program
             }
             else
             {
-                await EditMessageAsync(job.NotifyChatId, statusMsgId,
-                    FormatStatus($"✅ Guardado en almacén: {EscapeMd(item.Title)} ({sizeMb:F1} MB)", 100), null, ct);
+                await UpdateProgressUiAsync($"✅ Guardado en almacén: {EscapeMd(item.Title)} ({sizeMb:F1} MB)", 100);
             }
         }
         finally
@@ -2226,6 +2284,8 @@ internal static class Program
                 {
                     await SaveStateAsync();
                     Interlocked.Increment(ref GlobalQueueCompletedBatches);
+                    await NotifyBatchRequesterCompletedAsync(batch, cleanTitle, slug, uploaded.Count, ct);
+                    await UpdateQueuedUsersPositionsAsync(ct);
                     await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
                         $"✅ *{EscapeMd(cleanTitle)}* ({uploaded.Count}/{batch.TotalJobs} caps) publicado en el canal principal.", ct);
                     return;
@@ -2268,6 +2328,8 @@ internal static class Program
 
             await SaveStateAsync();
             Interlocked.Increment(ref GlobalQueueCompletedBatches);
+            await NotifyBatchRequesterCompletedAsync(batch, cleanTitle, slug, uploaded.Count, ct);
+            await UpdateQueuedUsersPositionsAsync(ct);
             await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
                 $"✅ *{EscapeMd(cleanTitle)}* ({uploaded.Count}/{batch.TotalJobs} caps) publicado en el canal principal.", ct);
             return;
@@ -2374,6 +2436,289 @@ internal static class Program
             await ReportBatchCompletionToGlobalStatusAsync(batch.NotifyChatId,
                 $"✅ Post del día publicado (*{dailyEpisodes.Count}* capítulos de *{EscapeMd(dailyBatch.DateDisplay)}*).", ct);
         }
+    }
+
+    private static async Task NotifyBatchRequesterCompletedAsync(ActiveBatch batch, string cleanTitle, string slug, int uploadedCount, CancellationToken ct)
+    {
+        if (batch.RequesterChatId is not { } reqChat) return;
+
+        var doneMsg = $"✅ *{EscapeMd(cleanTitle)}* ({uploadedCount} capítulos) ya está completamente subido y publicado en el canal principal.";
+        if (batch.UserStatusMsgId > 0 && reqChat != batch.NotifyChatId)
+        {
+            await EditMessageAsync(reqChat, batch.UserStatusMsgId, doneMsg, null, ct);
+        }
+
+        var deepLink = $"https://t.me/{BotUsername}?start=a_{slug}";
+        var payload = new
+        {
+            chat_id = reqChat,
+            text = $"🎉 ¡Tu anime *{EscapeMd(cleanTitle)}* ya está listo para descargar!",
+            parse_mode = "Markdown",
+            reply_markup = new
+            {
+                inline_keyboard = new[]
+                {
+                    new[] { new { text = $"📥 Descargar ({uploadedCount} capítulos)", url = deepLink } }
+                }
+            }
+        };
+        await BotHttp.PostAsync(
+            $"{BotApiBase}/bot{BotToken}/sendMessage",
+            new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            ct);
+    }
+
+    private static async Task UpdateQueuedUsersPositionsAsync(CancellationToken ct)
+    {
+        var waiting = ActiveBatches.Values
+            .Where(b => b.RequesterChatId.HasValue && b.UserStatusMsgId > 0 && ActiveJob?.BatchId != b.BatchId)
+            .OrderBy(b => b.OrderSeq)
+            .ToList();
+
+        if (waiting.Count == 0) return;
+        var orderedAll = ActiveBatches.Values.OrderBy(b => b.OrderSeq).ToList();
+
+        foreach (var b in waiting)
+        {
+            var pos = orderedAll.FindIndex(x => x.BatchId == b.BatchId) + 1;
+            if (pos <= 0 || b.RequesterChatId is not { } reqChat) continue;
+            var name = b.AnimeName ?? "Tu anime";
+            var txt = pos == 1
+                ? $"⏳ *{EscapeMd(name)}* está siguiente en turno. Iniciando en breve..."
+                : $"⏳ Tu anime *{EscapeMd(name)}* está en cola de subida.\n📍 Posición en la cola: *#{pos}*";
+            await EditMessageAsync(reqChat, b.UserStatusMsgId, txt, null, ct);
+        }
+    }
+
+    private static async Task HandleUserAnimeTagAsync(long chatId, long fromId, string userDisplay, string query, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            await SendMessageAsync(chatId, "Uso: `#anime Nombre del anime`", ct);
+            return;
+        }
+
+        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en AnimeAV1...", ct);
+        List<CatalogItem> matches = [];
+        try
+        {
+            var res = await Discovery.FetchCatalogAsync("https://animeav1.com/", query, forceLightweight: false, ct: ct);
+            matches = res.Items;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[UserAnimeSearch] Error: {ex.Message}");
+        }
+
+        var grouped = matches
+            .GroupBy(i => (i.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(i.Title)).Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
+        if (grouped.Count > 0)
+        {
+            // Priorizar coincidencia exacta o más cercana al nombre pedido
+            var qClean = query.Trim().ToLowerInvariant();
+            var best = grouped
+                .OrderByDescending(i => string.Equals((i.AnimeTitle ?? i.Title).Trim(), query.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(i => (i.AnimeTitle ?? i.Title).Trim().ToLowerInvariant().StartsWith(qClean, StringComparison.Ordinal))
+                .First();
+
+            var animeName = best.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(best.Title);
+            var reqKey = Guid.NewGuid().ToString("N")[..8];
+            UserRequestCache[reqKey] = best;
+
+            await EditMessageAsync(chatId, statusMsgId,
+                $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: AnimeAV1",
+                [[new InlineBtn("🚀 Empezar a subir", $"ureq:start:{reqKey}")]],
+                ct);
+            return;
+        }
+
+        // No encontrado en animeav1.com -> notificar admin y publicar solicitud en el tema del grupo
+        var reqId = Guid.NewGuid().ToString("N")[..8];
+        var req = new PendingAnimeRequest
+        {
+            Id = reqId,
+            Query = query,
+            UserId = fromId,
+            UserChatId = chatId,
+            UserDisplay = userDisplay,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        State.AnimeRequests[reqId] = req;
+        await SaveStateAsync();
+
+        await EditMessageAsync(chatId, statusMsgId,
+            $"❌ No se encontró *{EscapeMd(query)}* en el catálogo de AnimeAV1.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
+            null, ct);
+
+        await NotifyAdminsAsync(
+            $"📩 *Nueva solicitud de anime no encontrado*\n• Pedido: *{EscapeMd(query)}*\n• Usuario: {EscapeMd(userDisplay)} (`{fromId}`)",
+            ct);
+
+        var topicMsgId = await SendButtonsMessageAsync(
+            RequestGroupChatId,
+            $"📩 *Nueva solicitud de anime*\n🎬 *Pedido:* {EscapeMd(query)}\n👤 *Usuario:* {EscapeMd(userDisplay)} (`{fromId}`)\n⏳ *Estado:* Pendiente",
+            [[
+                new InlineBtn("✅ Confirmar subido", $"reqadm:ok:{reqId}"),
+                new InlineBtn("❌ No se ha encontrado", $"reqadm:nf:{reqId}")
+            ]],
+            ct,
+            messageThreadId: RequestTopicThreadId);
+
+        if (topicMsgId > 0)
+        {
+            req.TopicMessageId = topicMsgId;
+            await SaveStateAsync();
+        }
+    }
+
+    private static async Task HandleUserStartUploadCallbackAsync(long chatId, int msgId, string reqKey, CancellationToken ct)
+    {
+        if (!UserRequestCache.TryRemove(reqKey, out var chosen))
+        {
+            await SendMessageAsync(chatId, "Esta búsqueda expiró. Vuelve a escribir `#anime Nombre del anime`.", ct);
+            return;
+        }
+
+        if (State.TargetChatId is null)
+        {
+            await SendMessageAsync(chatId, "El canal destino aún no está configurado.", ct);
+            return;
+        }
+
+        var animeName = chosen.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(chosen.Title);
+        var slug = MakeSlug(animeName);
+        await EditMessageAsync(chatId, msgId, $"🔍 Preparando capítulos de *{EscapeMd(animeName)}*...", null, ct);
+
+        var eps = await Discovery.FetchAnimeEpisodesFastAsync(
+            chosen.WebStreamPageUrl,
+            "https://animeav1.com/",
+            animeName,
+            chosen.CoverImageUrl,
+            ct);
+
+        if (eps.Count == 0) eps = [chosen];
+
+        var matching = eps
+            .Where(e =>
+            {
+                var t = !string.IsNullOrWhiteSpace(e.AnimeTitle)
+                    ? e.AnimeTitle
+                    : AnimeArtworkService.ExtractCleanAnimeTitle(e.Title);
+                return MakeSlug(t) == slug;
+            })
+            .ToList();
+        if (matching.Count == 0) matching = eps;
+
+        var allSorted = matching
+            .OrderBy(ExtractEpisodeNumber)
+            .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var sorted = DeduplicateEpisodesForFullUpload(allSorted);
+        if (sorted.Count == 0)
+        {
+            await EditMessageAsync(chatId, msgId, $"⏳ *{EscapeMd(animeName)}* ya está en la cola de subida.", null, ct);
+            return;
+        }
+
+        var adminChat = AdminIds.FirstOrDefault();
+        var notifyAdminChat = adminChat != 0 ? adminChat : State.TargetChatId.Value;
+
+        await EnqueueBatchLock.WaitAsync(ct);
+        int pos;
+        bool isBusyNow;
+        ActiveBatch batch;
+        try
+        {
+            var batchId = $"anime_{Guid.NewGuid():N}"[..16];
+            batch = new ActiveBatch
+            {
+                BatchId = batchId,
+                Kind = BatchKind.Anime,
+                TotalJobs = sorted.Count,
+                TargetChatId = State.TargetChatId.Value,
+                StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
+                NotifyChatId = notifyAdminChat,
+                AnimeName = animeName,
+                OrderSeq = Interlocked.Increment(ref BatchSeqCounter),
+                RequesterChatId = chatId,
+                UserStatusMsgId = msgId
+            };
+            isBusyNow = ActiveJob is not null || !ActiveBatches.IsEmpty;
+            ActiveBatches[batchId] = batch;
+            if (ActiveBatches.Count == 1)
+            {
+                GlobalQueueTotalBatches = 1;
+                GlobalQueueCompletedBatches = 0;
+            }
+            else
+            {
+                GlobalQueueTotalBatches++;
+            }
+
+            pos = ActiveBatches.Values.OrderBy(b => b.OrderSeq).ToList().FindIndex(b => b.BatchId == batchId) + 1;
+
+            foreach (var ep in sorted)
+            {
+                await EnqueueJobAsync(ep, notifyAdminChat, ct, silent: true, batchId: batchId);
+            }
+        }
+        finally
+        {
+            EnqueueBatchLock.Release();
+        }
+
+        if (isBusyNow && pos > 1)
+        {
+            await EditMessageAsync(chatId, msgId,
+                $"⏳ Tu anime *{EscapeMd(animeName)}* ({sorted.Count} capítulos) está en cola de subida.\n" +
+                $"📍 Posición en la cola: *#{pos}*\n" +
+                $"Cuando llegue su turno verás aquí la barra de progreso.",
+                null, ct);
+        }
+        else
+        {
+            await EditMessageAsync(chatId, msgId,
+                $"🚀 Iniciando subida de *{EscapeMd(animeName)}* ({sorted.Count} capítulos)...",
+                null, ct);
+        }
+
+        await UpdateGlobalQueueStatusAsync(notifyAdminChat,
+            $"➕ Pedido de usuario: *{EscapeMd(animeName)}* ({sorted.Count} caps) · Animes en cola: *{ActiveBatches.Count}*",
+            ct);
+    }
+
+    private static async Task HandleAdminRequestTopicCallbackAsync(long chatId, int msgId, string decision, string reqId, CancellationToken ct)
+    {
+        if (!State.AnimeRequests.TryGetValue(reqId, out var req))
+        {
+            await EditMessageAsync(chatId, msgId, "ℹ️ Esta solicitud ya fue procesada o no se encontró.", null, ct);
+            return;
+        }
+
+        if (decision == "ok")
+        {
+            await EditMessageAsync(chatId, msgId,
+                $"✅ *Pedido confirmado como subido*\n🎬 *Anime:* {EscapeMd(req.Query)}\n👤 *Usuario:* {EscapeMd(req.UserDisplay)}",
+                null, ct);
+            await SendMessageAsync(req.UserChatId,
+                $"✅ ¡Buenas noticias! Tu pedido *{EscapeMd(req.Query)}* ya fue subido y está disponible.",
+                ct);
+        }
+        else if (decision == "nf")
+        {
+            await EditMessageAsync(chatId, msgId,
+                $"❌ *Pedido marcado como no encontrado*\n🎬 *Anime:* {EscapeMd(req.Query)}\n👤 *Usuario:* {EscapeMd(req.UserDisplay)}",
+                null, ct);
+            await SendMessageAsync(req.UserChatId,
+                $"❌ Lo sentimos, tu pedido *{EscapeMd(req.Query)}* no se ha encontrado disponible.",
+                ct);
+        }
+
+        State.AnimeRequests.Remove(reqId);
+        await SaveStateAsync();
     }
 
     private static async Task ReportBatchCompletionToGlobalStatusAsync(long notifyChatId, string message, CancellationToken ct)
@@ -3116,16 +3461,25 @@ internal static class Program
             ? m.GetInt32() : 0;
     }
 
-    private static async Task<int> SendButtonsMessageAsync(long chatId, string text, List<InlineBtn[]> buttons, CancellationToken ct)
+    private static async Task<int> SendButtonsMessageAsync(long chatId, string text, List<InlineBtn[]> buttons, CancellationToken ct, int? messageThreadId = null)
     {
         var replyMarkup = new { inline_keyboard = buttons.Select(row => row.Select(b => new { text = b.Text, callback_data = b.Data })) };
-        var payload = new
-        {
-            chat_id = chatId,
-            text,
-            parse_mode = "Markdown",
-            reply_markup = replyMarkup
-        };
+        object payload = messageThreadId.HasValue
+            ? new
+            {
+                chat_id = chatId,
+                message_thread_id = messageThreadId.Value,
+                text,
+                parse_mode = "Markdown",
+                reply_markup = replyMarkup
+            }
+            : new
+            {
+                chat_id = chatId,
+                text,
+                parse_mode = "Markdown",
+                reply_markup = replyMarkup
+            };
         using var resp = await BotHttp.PostAsync(
             $"{BotApiBase}/bot{BotToken}/sendMessage",
             new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
@@ -3134,7 +3488,9 @@ internal static class Program
         if (!resp.IsSuccessStatusCode)
         {
             Console.WriteLine($"[SendButtonsMessage] Error {(int)resp.StatusCode}: {json}");
-            var fallback = new { chat_id = chatId, text, reply_markup = replyMarkup };
+            object fallback = messageThreadId.HasValue
+                ? new { chat_id = chatId, message_thread_id = messageThreadId.Value, text, reply_markup = replyMarkup }
+                : new { chat_id = chatId, text, reply_markup = replyMarkup };
             using var resp2 = await BotHttp.PostAsync(
                 $"{BotApiBase}/bot{BotToken}/sendMessage",
                 new StringContent(JsonSerializer.Serialize(fallback), Encoding.UTF8, "application/json"),
@@ -3231,6 +3587,8 @@ internal static class Program
         public string? DailyKey { get; init; }
         public long OrderSeq { get; init; }
         public int StatusMessageId { get; set; }
+        public long? RequesterChatId { get; init; }
+        public int UserStatusMsgId { get; set; }
 
         public int GetCompletedCount()
         {
@@ -3280,6 +3638,18 @@ internal static class Program
         public HashSet<string> UploadedKeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, StoredAnime> StoredAnimes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, DailyBatch> DailyBatches { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, PendingAnimeRequest> AnimeRequests { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed class PendingAnimeRequest
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Query { get; set; } = string.Empty;
+        public long UserId { get; set; }
+        public long UserChatId { get; set; }
+        public string UserDisplay { get; set; } = string.Empty;
+        public int TopicMessageId { get; set; }
+        public DateTimeOffset CreatedAt { get; set; }
     }
 
     private sealed class DailyBatch
