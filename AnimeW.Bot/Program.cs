@@ -2814,16 +2814,14 @@ internal static class Program
 
         var text =
             $"👋 ¡Bienvenido/a a *AnimeW*, {who}!\n\n" +
-            $"Aquí puedes pedir cualquier anime que quieras ver usando nuestro bot ({botHandle}) de forma súper fácil:\n\n" +
-            $"1️⃣ *Desde el chat privado del bot:*\n" +
-            $"• Toca el botón de abajo para abrir el bot (si ya estás registrado en el bot, escribe `/start` para que te salga el botón).\n" +
-            $"• Pulsa *📩 Solicitar anime* y escribe *correctamente el nombre del anime* que quieres.\n\n" +
-            $"2️⃣ *Escribiendo directamente:*\n" +
-            $"• Envía `#anime` seguido del nombre correcto (ejemplo: `#anime Solo Leveling`).\n\n" +
+            $"Pide cualquier anime usando nuestro bot ({botHandle}):\n" +
+            $"1️⃣ *En el bot:* toca *🤖 Ir al bot* (si ya estás registrado escribe `/start`), pulsa *📩 Solicitar anime* y escribe el nombre correcto.\n" +
+            $"2️⃣ *En el chat:* escribe `#anime` seguido del nombre (ej: `#anime Solo Leveling`).\n\n" +
             $"✨ *¿Qué pasa después?*\n" +
-            $"• Primero revisamos si ya está en nuestro canal (@AnimeW93) y te lo mostramos directo.\n" +
-            $"• Si no está en el canal pero sí disponible para subir, te saldrá el botón *🚀 Empezar a subir* y verás el progreso en tiempo real (o tu turno en la cola).\n" +
-            $"• Si no aparece, tu pedido se enviará automáticamente al equipo para buscarlo y avisarte cuando esté listo.";
+            $"Si ya está en @AnimeW93 te lo mostramos al instante; si no, podrás subirlo viendo el progreso en vivo o se enviará al equipo para buscarlo.\n\n" +
+            $"🚀 *¡Prueba nuestra App oficial AnimeW!*\n" +
+            $"Disfruta tus animes en streaming rápido, sin anuncios y con descargas directas en *Android* y *PC (Windows)* (¡hasta puedes usar tu móvil como mando de la PC!).\n" +
+            $"👇 *Descárgala gratis aquí abajo:*";
 
         var replyMarkup = new
         {
