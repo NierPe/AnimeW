@@ -86,9 +86,9 @@ public sealed class PcRemoteController : IDisposable
     private SeekBar? _timelineSeek;
     private TextView? _timeCurrentText;
     private TextView? _timeTotalText;
-    private Button? _playPauseBtn;
-    private Button? _nextEpBtn;
-    private Button? _muteBtn;
+    private ImageButton? _playPauseBtn;
+    private ImageButton? _nextEpBtn;
+    private ImageButton? _muteBtn;
     private SeekBar? _volumeSeek;
     private TextView? _volumePctText;
     private Button? _fullscreenBtn;
@@ -489,23 +489,19 @@ public sealed class PcRemoteController : IDisposable
         rw30Btn.Click += (_, _) => { HapticTick(rw30Btn); _ = SendCommandAsync("seekRelative", -30_000); };
         transportRow.AddView(rw30Btn, MakeTransportLp(Dp(50), Dp(46), 6));
 
-        var rw10Btn = MakeTransportBtn(string.Empty, 12.5f, false);
-        SetOnlyHiIcon(rw10Btn, Resource.Drawable.hi_back10, 22, "#E5E7EB");
+        var rw10Btn = MakeTransportIconBtn(Resource.Drawable.hi_back10, 22, "#E5E7EB", false);
         rw10Btn.Click += (_, _) => { HapticTick(rw10Btn); _ = SendCommandAsync("seekRelative", -10_000); };
         transportRow.AddView(rw10Btn, MakeTransportLp(Dp(62), Dp(50), 8));
 
-        _playPauseBtn = MakeTransportBtn(string.Empty, 24f, true);
-        SetOnlyHiIcon(_playPauseBtn, Resource.Drawable.hi_play, 30, "#FFFFFF");
+        _playPauseBtn = MakeTransportIconBtn(Resource.Drawable.hi_play, 30, "#FFFFFF", true);
         _playPauseBtn.Click += (_, _) => { HapticTick(_playPauseBtn); _ = SendCommandAsync("toggle"); };
         transportRow.AddView(_playPauseBtn, MakeTransportLp(Dp(72), Dp(72), 10));
 
-        var fw10Btn = MakeTransportBtn(string.Empty, 12.5f, false);
-        SetOnlyHiIcon(fw10Btn, Resource.Drawable.hi_forward10, 22, "#E5E7EB");
+        var fw10Btn = MakeTransportIconBtn(Resource.Drawable.hi_forward10, 22, "#E5E7EB", false);
         fw10Btn.Click += (_, _) => { HapticTick(fw10Btn); _ = SendCommandAsync("seekRelative", 10_000); };
         transportRow.AddView(fw10Btn, MakeTransportLp(Dp(62), Dp(50), 8));
 
-        _nextEpBtn = MakeTransportBtn(string.Empty, 16f, false);
-        SetOnlyHiIcon(_nextEpBtn, Resource.Drawable.hi_next, 24, "#FFFFFF");
+        _nextEpBtn = MakeTransportIconBtn(Resource.Drawable.hi_next, 24, "#FFFFFF", false);
         _nextEpBtn.Click += (_, _) => { HapticTick(_nextEpBtn); _ = SendCommandAsync("nextEpisode"); };
         transportRow.AddView(_nextEpBtn, MakeTransportLp(Dp(50), Dp(46), 6));
 
@@ -521,15 +517,11 @@ public sealed class PcRemoteController : IDisposable
         var volRow = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
         volRow.SetGravity(GravityFlags.CenterVertical);
 
-        _muteBtn = new Button(_activity)
-        {
-            Text = string.Empty,
-            TextSize = 16
-        };
-        _muteBtn.SetAllCaps(false);
-        _muteBtn.SetTextColor(Color.White);
+        _muteBtn = new ImageButton(_activity);
+        _muteBtn.SetScaleType(ImageView.ScaleType.CenterInside);
+        _muteBtn.SetPadding(0, 0, 0, 0);
         _muteBtn.Background = MakeRoundedBg("#1E222D", 10f);
-        SetOnlyHiIcon(_muteBtn, Resource.Drawable.hi_volume, 20, "#FFFFFF");
+        _muteBtn.SetImageDrawable(CreateHiIcon(Resource.Drawable.hi_volume, 20, Color.White));
         _muteBtn.Click += (_, _) => { HapticTick(_muteBtn); _ = SendCommandAsync("mute"); };
         volRow.AddView(_muteBtn, new LinearLayout.LayoutParams(Dp(42), Dp(38)));
 
@@ -601,7 +593,7 @@ public sealed class PcRemoteController : IDisposable
 
         // 7) Cerrar Reproductor / Desconectar
         var bottomRow = new LinearLayout(_activity) { Orientation = Orientation.Horizontal };
-        _closePlayerBtn = MakeQuickBtn("Cerrar Reproductor PC");
+        _closePlayerBtn = MakeQuickBtn("Cerrar Player");
         _closePlayerBtn.SetTextColor(Color.ParseColor("#FCA5A5"));
         SetLeadingHiIcon(_closePlayerBtn, Resource.Drawable.hi_stop, 17, "#FCA5A5");
         _closePlayerBtn.Click += (_, _) => { HapticTick(_closePlayerBtn); _ = SendCommandAsync("closePlayer"); };
@@ -640,11 +632,16 @@ public sealed class PcRemoteController : IDisposable
         view.CompoundDrawablePadding = Dp(8);
     }
 
-    private void SetOnlyHiIcon(TextView view, int resourceId, int sizeDp, string tintHex)
+    private ImageButton MakeTransportIconBtn(int resourceId, int sizeDp, string tintHex, bool primary)
     {
-        var icon = CreateHiIcon(resourceId, sizeDp, Color.ParseColor(tintHex));
-        view.SetCompoundDrawablesRelative(icon, null, null, null);
-        view.CompoundDrawablePadding = 0;
+        var btn = new ImageButton(_activity);
+        btn.SetScaleType(ImageView.ScaleType.CenterInside);
+        btn.SetPadding(0, 0, 0, 0);
+        btn.SetImageDrawable(CreateHiIcon(resourceId, sizeDp, Color.ParseColor(tintHex)));
+        btn.Background = primary
+            ? MakeRoundedBg("#F47521", 999f)
+            : MakeRoundedBg("#191C26", 14f, "#2C3142", 1f);
+        return btn;
     }
 
     private Button MakeTransportBtn(string text, float textSize, bool primary)
@@ -652,7 +649,8 @@ public sealed class PcRemoteController : IDisposable
         var btn = new Button(_activity)
         {
             Text = text,
-            TextSize = textSize
+            TextSize = textSize,
+            Gravity = GravityFlags.Center
         };
         btn.SetAllCaps(false);
         btn.SetTypeface(Typeface.DefaultBold, TypefaceStyle.Bold);
@@ -1091,7 +1089,7 @@ public sealed class PcRemoteController : IDisposable
 
             if (_playPauseBtn is not null)
             {
-                SetOnlyHiIcon(_playPauseBtn, isPlaying ? Resource.Drawable.hi_pause : Resource.Drawable.hi_play, 30, "#FFFFFF");
+                _playPauseBtn.SetImageDrawable(CreateHiIcon(isPlaying ? Resource.Drawable.hi_pause : Resource.Drawable.hi_play, 30, Color.White));
                 _playPauseBtn.Enabled = isActive;
             }
             if (_nextEpBtn is not null)
@@ -1102,7 +1100,7 @@ public sealed class PcRemoteController : IDisposable
 
             if (_muteBtn is not null)
             {
-                SetOnlyHiIcon(_muteBtn, isMuted ? Resource.Drawable.hi_volume_mute : Resource.Drawable.hi_volume, 20, "#FFFFFF");
+                _muteBtn.SetImageDrawable(CreateHiIcon(isMuted ? Resource.Drawable.hi_volume_mute : Resource.Drawable.hi_volume, 20, Color.White));
             }
             if (!_isDraggingVolume && _volumeSeek is not null) _volumeSeek.Progress = Math.Clamp(volume, 0, 100);
             if (!_isDraggingVolume && _volumePctText is not null) _volumePctText.Text = $"{Math.Clamp(volume, 0, 100)}%";
