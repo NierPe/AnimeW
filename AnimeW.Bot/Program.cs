@@ -1245,6 +1245,12 @@ internal static class Program
                 }, ct);
             }
 
+            var preCheckLen = File.Exists(outPath) ? new FileInfo(outPath).Length : 0;
+            if (preCheckLen < 100 * 1024)
+            {
+                throw new InvalidOperationException($"El video descargado quedó vacío o incompleto ({preCheckLen} bytes).");
+            }
+
             int actualHeight = 0;
             if (isAnimeAv1)
             {
@@ -1427,6 +1433,8 @@ internal static class Program
                 pollCts.Cancel();
                 try { await reporter; } catch { }
             }
+            if (Interlocked.Read(ref downloaded) <= 0)
+                throw new InvalidOperationException("La descarga directa paralela no recibió datos (0 bytes).");
             return;
         }
 
@@ -1465,6 +1473,8 @@ internal static class Program
                 await onProgress(pct, singleDone, totalBytes, bps);
             }
         }
+        if (singleDone <= 0)
+            throw new InvalidOperationException("La descarga directa no recibió datos (0 bytes).");
     }
 
     private static string RenderBar(double percent)
@@ -3731,7 +3741,7 @@ internal static class Program
         if (hasWebUri && MonosChinosService.IsMonosChinosUri(webUri!))
             return await MonosChinos.ResolveEpisodeStreamAsync(webPageUrl, ct);
         if (hasWebUri && AnimeAv1Service.IsAnimeAv1Uri(webUri!))
-            return await AnimeAv1.ResolveEpisodeStreamAsync(webPageUrl, ct);
+            return await AnimeAv1.ResolveEpisodeStreamAsync(webPageUrl, ct, prefer720p: true);
         if (hasWebUri && (BiblioKudoService.IsBiblioKudoUri(webUri!) || BiblioKudoService.IsDirectEmbedUri(webUri!)))
             return await BiblioKudo.ResolveEpisodeStreamAsync(webPageUrl, ct);
         return await AnimeFlv.ResolveEpisodeStreamAsync(webPageUrl, ct);

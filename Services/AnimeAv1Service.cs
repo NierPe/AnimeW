@@ -96,7 +96,7 @@ public sealed partial class AnimeAv1Service
         };
     }
 
-    public async Task<AnimeFlvService.ResolvedWebStream> ResolveEpisodeStreamAsync(string pageUrl, CancellationToken ct)
+    public async Task<AnimeFlvService.ResolvedWebStream> ResolveEpisodeStreamAsync(string pageUrl, CancellationToken ct, bool prefer720p = false)
     {
         if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri))
         {
@@ -180,7 +180,7 @@ public sealed partial class AnimeAv1Service
             })
             .ToList();
 
-        return await _extractor.ResolveBestQualityFromCandidatesAsync(orderedCandidates, "AnimeAV1", ct);
+        return await _extractor.ResolveBestQualityFromCandidatesAsync(orderedCandidates, "AnimeAV1", ct, prefer720p);
     }
 
     public async Task<List<CatalogItem>> FetchEpisodesFromUrlAsync(

@@ -739,7 +739,8 @@ public sealed partial class AnimeFlvService
     public async Task<ResolvedWebStream> ResolveBestQualityFromCandidatesAsync(
         IReadOnlyList<(string ServerName, string EmbedUrl, string Referer)> orderedCandidates,
         string sourceLabel,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool prefer720p = false)
     {
         var valid = orderedCandidates.Where(c => !string.IsNullOrWhiteSpace(c.EmbedUrl)).ToList();
         if (valid.Count == 0)
@@ -795,8 +796,16 @@ public sealed partial class AnimeFlvService
                                 res.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
                                 res.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
 
-                    // Corte rápido: si ya hay un HLS (.m3u8) en 1080p o superior, se devuelve de inmediato
-                    if (res.Height >= 1080 && isHls)
+                    // Corte rápido: en modo 720p (bot) si hay 720p HLS se devuelve; en modo normal si hay >= 1080p HLS
+                    if (prefer720p)
+                    {
+                        if (res.Height is >= 680 and <= 740 && isHls)
+                        {
+                            batchCts.Cancel();
+                            return res.Stream;
+                        }
+                    }
+                    else if (res.Height >= 1080 && isHls)
                     {
                         batchCts.Cancel();
                         return res.Stream;
@@ -811,6 +820,20 @@ public sealed partial class AnimeFlvService
 
             if (successes.Count > 0)
             {
+                if (prefer720p)
+                {
+                    return successes
+                        .OrderBy(s => s.Height is > 0 and <= 720 ? 0 : (s.Height == 0 ? 1 : 2))
+                        .ThenByDescending(s => s.Height <= 720 ? s.Height : 0)
+                        .ThenByDescending(s => s.Stream.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                                s.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                                                s.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(s => s.IsZilla ? 1 : 0)
+                        .ThenBy(s => s.Index)
+                        .First()
+                        .Stream;
+                }
+
                 // Preferir mayor resolución, luego HLS (.m3u8) sobre MP4 directo, evitando zilla si hay alternativa
                 return successes
                     .OrderByDescending(s => s.Height)
