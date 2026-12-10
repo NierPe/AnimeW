@@ -69,7 +69,7 @@ internal static class Program
     private static AnimeArtworkService Artwork = null!;
     private static string BotUsername = "NierxMO_bot";
 
-    public static async Task Main()
+    public static async Task Main(string[] args)
     {
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "tmp"));
@@ -83,6 +83,26 @@ internal static class Program
         MonosChinos = new MonosChinosService(MediaHttp, AnimeFlv);
         BiblioKudo = new BiblioKudoService(MediaHttp, AnimeFlv);
         Artwork = new AnimeArtworkService(Store, MediaHttp);
+
+        if (args.Length >= 2 && args[0] == "--test-download")
+        {
+            var testUrl = args[1];
+            var testTitle = args.Length >= 3 ? args[2] : "Shingeki no Kyojin Season 2 - Ep. 6";
+            var testAnime = args.Length >= 4 ? args[3] : AnimeArtworkService.ExtractCleanAnimeTitle(testTitle);
+            Console.WriteLine($"[TEST] ffmpeg={ToolLocatorService.FfmpegPath ?? "(null)"} ffprobe={ToolLocatorService.FfprobePath ?? "(null)"}");
+            Console.WriteLine($"[TEST] Probando descarga real de: {testTitle} ({testUrl})");
+            var testItem = new CatalogItem { Title = testTitle, AnimeTitle = testAnime, WebStreamPageUrl = testUrl };
+            var tmpDir = Path.Combine(DataDir, "tmp");
+            var safeId = "test_" + Guid.NewGuid().ToString("N")[..8];
+            var (finalPath, height, serverUsed) = await DownloadEpisodeWithFallbacksAsync(
+                testItem, tmpDir, safeId,
+                (msg, pct) => { Console.WriteLine($"[TEST {pct:F0}%] {msg}"); return Task.CompletedTask; },
+                CancellationToken.None);
+            var lenMb = new FileInfo(finalPath).Length / (1024.0 * 1024.0);
+            Console.WriteLine($"[TEST OK] Servidor={serverUsed} Ruta={finalPath} Tamaño={lenMb:F2} MB Altura={height}p");
+            try { File.Delete(finalPath); } catch { }
+            return;
+        }
 
         await LoadStateAsync();
         if (long.TryParse(Environment.GetEnvironmentVariable("TARGET_CHAT_ID"), out var envChatId) && envChatId != 0 && State.TargetChatId is null)
@@ -1203,105 +1223,25 @@ internal static class Program
 
         await UpdateProgressUiAsync($"🔍 Preparando: {EscapeMd(item.Title)}", 0);
 
-        var streamUrl = item.DirectStreamUrl;
-        string? referer = null;
-
-        if (string.IsNullOrWhiteSpace(streamUrl) && !string.IsNullOrWhiteSpace(item.WebStreamPageUrl))
-        {
-            var resolved = await ResolveWebStreamAsync(item.WebStreamPageUrl, ct);
-            streamUrl = resolved.StreamUrl;
-            referer = resolved.Referer;
-        }
-
-        if (string.IsNullOrWhiteSpace(streamUrl))
-        {
-            throw new InvalidOperationException("No se encontró un enlace de video reproducible.");
-        }
-
         var safeId = Guid.NewGuid().ToString("N")[..12];
         var tmpDir = Path.Combine(DataDir, "tmp");
         Directory.CreateDirectory(tmpDir);
-        var outPath = Path.Combine(tmpDir, $"{safeId}.mp4");
+        string outPath = Path.Combine(tmpDir, $"{safeId}.mp4");
         string? hlsCacheRoot = null;
 
         try
         {
-            var isAnimeAv1 = IsAnimeAv1Source(item, referer);
-            var isHls = streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
-                        streamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
-                        streamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
-
-            if (isHls)
-            {
-                if (isAnimeAv1)
+            var (downloadedPath, actualHeight, _) = await DownloadEpisodeWithFallbacksAsync(
+                item,
+                tmpDir,
+                safeId,
+                async (msgText, pct) =>
                 {
-                    streamUrl = await Prefer720pHlsVariantAsync(streamUrl, referer, ct);
-                }
-
-                hlsCacheRoot = Path.Combine(tmpDir, $"hls_{safeId}");
-                await using var hls = new HlsSession(safeId, streamUrl, referer, hlsCacheRoot, workerCount: 8);
-                await hls.StartAsync(ct);
-
-                var waitTask = hls.WaitForCompletionAsync(ct);
-                var lastText = "";
-                while (!waitTask.IsCompleted)
-                {
-                    await Task.WhenAny(waitTask, Task.Delay(1500, ct));
-                    var prog = hls.GetProgress();
-                    var phaseLine = $"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} ({prog.CompletedSegments}/{prog.TotalSegments} segs)";
-                    var line = batch is not null
-                        ? FormatStatus(phaseLine, prog.Percent)
-                        : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(prog.Percent)}` {prog.Percent:F1}%\n⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} · {prog.CompletedSegments}/{prog.TotalSegments} segs";
-                    if (line != lastText)
-                    {
-                        lastText = line;
-                        await UpdateProgressUiAsync(batch is not null ? phaseLine : line, prog.Percent);
-                    }
-                }
-                await waitTask;
-
-                await UpdateProgressUiAsync(
-                    batch is not null
-                        ? $"⚙️ Remuxeando a MP4: {EscapeMd(item.Title)}"
-                        : $"⚙️ *Remuxeando a MP4:* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%",
-                    95);
-                outPath = await hls.FinalizeDownloadAsync(tmpDir, safeId, ct)
-                    ?? throw new InvalidOperationException("No se pudo generar el archivo final HLS.");
-            }
-            else
-            {
-                await DownloadDirectFileAsync(streamUrl, referer, outPath, async (pct, doneBytes, totalBytes, bps) =>
-                {
-                    var sizeInfo = totalBytes > 0
-                        ? $"{doneBytes / 1048576.0:F1} / {totalBytes / 1048576.0:F1} MB"
-                        : $"{doneBytes / 1048576.0:F1} MB";
-                    var phaseLine = $"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(bps)} · {sizeInfo}";
-                    await UpdateProgressUiAsync(
-                        batch is not null
-                            ? phaseLine
-                            : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(pct)}` {pct:F1}%\n⚡ {FormatSpeed(bps)} · {sizeInfo}",
-                        pct);
-                }, ct);
-            }
-
-            var preCheckLen = File.Exists(outPath) ? new FileInfo(outPath).Length : 0;
-            if (preCheckLen < 100 * 1024)
-            {
-                throw new InvalidOperationException($"El video descargado quedó vacío o incompleto ({preCheckLen} bytes).");
-            }
-
-            int actualHeight = 0;
-            if (isAnimeAv1)
-            {
-                (outPath, actualHeight) = await EnsureMax720pAsync(outPath, tmpDir, safeId, async msgText =>
-                {
-                    await UpdateProgressUiAsync(
-                        batch is not null
-                            ? msgText
-                            : $"⚙️ *Optimizando a 720p:* {EscapeMd(item.Title)}\n`{RenderBar(97)}` 97%",
-                        97);
-                }, item.Title, ct);
-            }
+                    var uiMsg = batch is not null ? msgText : $"{msgText}\n`{RenderBar(pct)}` {pct:F1}%";
+                    await UpdateProgressUiAsync(uiMsg, pct);
+                },
+                ct);
+            outPath = downloadedPath;
 
             var sizeMb = new FileInfo(outPath).Length / (1024.0 * 1024.0);
             var uploadTarget = State.StorageChatId ?? targetChat;
@@ -3177,9 +3117,11 @@ internal static class Program
             }
         }
 
-        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en TioAnime...", ct);
+        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}*...", ct);
         var matches = new List<CatalogItem>();
-        var baseUri = new Uri("https://tioanime.com/");
+        var av1Uri = new Uri("https://animeav1.com/");
+        var tioUri = new Uri("https://tioanime.com/");
+        var foundSourceLabel = "AnimeAV1";
 
         bool MatchesQuery(CatalogItem item)
         {
@@ -3187,91 +3129,108 @@ internal static class Program
                    MatchesAnimeQueryFuzzy(item.Title, normQuery, queryTokens);
         }
 
-        // 1) Búsqueda directa en TioAnime (/directorio?q=)
+        // Construir variantes de consulta (original + AniList + corrección fonética)
+        var candidateQueries = new List<string> { query };
+        List<AnimeArtworkInfo> aniHits = [];
         try
         {
-            var res = await TioAnime.FetchCatalogAsync(baseUri, query, page: 1, ct: ct);
-            matches.AddRange(res.Items.Where(MatchesQuery));
-            if (matches.Count == 0 && res.Items.Count > 0)
-                matches.AddRange(res.Items);
+            aniHits = await Artwork.SuggestAnimeAsync(query, ct);
+            foreach (var h in aniHits.Take(3))
+            {
+                if (!string.IsNullOrWhiteSpace(h.DisplayTitle))
+                    candidateQueries.Add(h.DisplayTitle);
+            }
         }
-        catch (Exception ex)
+        catch { }
+
+        var phonetic = query.Replace('y', 'i').Replace("kio", "kyo", StringComparison.OrdinalIgnoreCase);
+        if (!string.Equals(phonetic, query, StringComparison.OrdinalIgnoreCase))
+            candidateQueries.Add(phonetic);
+
+        var longestTok = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .OrderByDescending(t => t.Length)
+            .FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(longestTok) && longestTok.Length >= 4)
         {
-            Console.WriteLine($"[UserAnimeSearch-TioAnime] {ex.Message}");
+            var fixedTok = longestTok.Replace('y', 'i').Replace("kio", "kyo", StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(fixedTok, longestTok, StringComparison.OrdinalIgnoreCase))
+                candidateQueries.Add(fixedTok);
         }
 
-        // 2) Respaldo inteligente: corregir ortografía o alias con AniList (ej. "shingeky no kiojin" -> "Shingeki no Kyojin")
-        if (matches.Count == 0)
+        // 1) Buscar primero en AnimeAV1 (tiene servidores modernos VOE 720p / MP4Upload vivos incluso en animes antiguos)
+        foreach (var q in candidateQueries.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                var altQueries = new List<string>();
-                var aniHits = await Artwork.SuggestAnimeAsync(query, ct);
-                foreach (var h in aniHits.Take(3))
+                var res = await AnimeAv1.FetchCatalogAsync(av1Uri, q, ct: ct);
+                if (res.Items.Count == 0) continue;
+
+                var qNorm = NormalizeSearchKey(q);
+                var qTokens = q.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(NormalizeSearchKey).Where(t => t.Length >= 2).ToList();
+
+                var filtered = res.Items.Where(item =>
+                    MatchesQuery(item) ||
+                    MatchesAnimeQueryFuzzy(item.AnimeTitle, qNorm, qTokens) ||
+                    MatchesAnimeQueryFuzzy(item.Title, qNorm, qTokens)).ToList();
+
+                if (filtered.Count > 0)
                 {
-                    if (!string.IsNullOrWhiteSpace(h.DisplayTitle))
-                        altQueries.Add(h.DisplayTitle);
+                    matches.AddRange(filtered);
+                    foundSourceLabel = "AnimeAV1";
+                    break;
                 }
-
-                // Variantes fonéticas simples y búsqueda por palabra más larga si aún falta
-                var phonetic = query.Replace('y', 'i').Replace("kio", "kyo", StringComparison.OrdinalIgnoreCase);
-                if (!string.Equals(phonetic, query, StringComparison.OrdinalIgnoreCase))
-                    altQueries.Add(phonetic);
-
-                var longestTok = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .OrderByDescending(t => t.Length)
-                    .FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(longestTok) && longestTok.Length >= 4)
+                if (string.Equals(q, query, StringComparison.OrdinalIgnoreCase) ||
+                    aniHits.Any(h => string.Equals(h.DisplayTitle, q, StringComparison.OrdinalIgnoreCase)))
                 {
-                    var fixedTok = longestTok.Replace('y', 'i').Replace("kio", "kyo", StringComparison.OrdinalIgnoreCase);
-                    if (!string.Equals(fixedTok, longestTok, StringComparison.OrdinalIgnoreCase))
-                        altQueries.Add(fixedTok);
-                    altQueries.Add(longestTok);
+                    matches.AddRange(res.Items);
+                    foundSourceLabel = "AnimeAV1";
+                    break;
                 }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[UserAnimeSearch-AV1] {ex.Message}");
+            }
+        }
 
-                foreach (var alt in altQueries.Distinct(StringComparer.OrdinalIgnoreCase))
+        // 2) Si no apareció en AnimeAV1, buscar automáticamente en TioAnime
+        if (matches.Count == 0)
+        {
+            foreach (var q in candidateQueries.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
                 {
-                    var altRes = await TioAnime.FetchCatalogAsync(baseUri, alt, page: 1, ct: ct);
-                    if (altRes.Items.Count == 0) continue;
+                    var res = await TioAnime.FetchCatalogAsync(tioUri, q, page: 1, ct: ct);
+                    if (res.Items.Count == 0) continue;
 
-                    var altNorm = NormalizeSearchKey(alt);
-                    var altTokens = alt.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    var qNorm = NormalizeSearchKey(q);
+                    var qTokens = q.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .Select(NormalizeSearchKey).Where(t => t.Length >= 2).ToList();
 
-                    var filtered = altRes.Items.Where(item =>
+                    var filtered = res.Items.Where(item =>
                         MatchesQuery(item) ||
-                        MatchesAnimeQueryFuzzy(item.AnimeTitle, altNorm, altTokens) ||
-                        MatchesAnimeQueryFuzzy(item.Title, altNorm, altTokens)).ToList();
+                        MatchesAnimeQueryFuzzy(item.AnimeTitle, qNorm, qTokens) ||
+                        MatchesAnimeQueryFuzzy(item.Title, qNorm, qTokens)).ToList();
 
                     if (filtered.Count > 0)
                     {
                         matches.AddRange(filtered);
+                        foundSourceLabel = "TioAnime";
                         break;
                     }
-                    if (aniHits.Any(h => string.Equals(h.DisplayTitle, alt, StringComparison.OrdinalIgnoreCase)))
+                    if (string.Equals(q, query, StringComparison.OrdinalIgnoreCase) ||
+                        aniHits.Any(h => string.Equals(h.DisplayTitle, q, StringComparison.OrdinalIgnoreCase)))
                     {
-                        matches.AddRange(altRes.Items);
+                        matches.AddRange(res.Items);
+                        foundSourceLabel = "TioAnime";
                         break;
                     }
                 }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[UserAnimeSearch-Fuzzy] {ex.Message}");
-            }
-        }
-
-        // 3) Respaldo final: portada de TioAnime
-        if (matches.Count == 0)
-        {
-            try
-            {
-                var homeTio = await TioAnime.FetchCatalogAsync(baseUri, null, page: 1, ct: ct);
-                matches.AddRange(homeTio.Items.Where(MatchesQuery));
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[UserAnimeSearch-TioAnimeHome] {ex.Message}");
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[UserAnimeSearch-TioAnime] {ex.Message}");
+                }
             }
         }
 
@@ -3288,7 +3247,7 @@ internal static class Program
             UserRequestCache[reqKey] = best;
 
             await EditMessageAsync(chatId, statusMsgId,
-                $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: TioAnime",
+                $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: {foundSourceLabel}",
                 [[new InlineBtn("🚀 Empezar a subir", $"ureq:start:{reqKey}")]],
                 ct);
             return;
@@ -3314,18 +3273,18 @@ internal static class Program
             }
 
             await EditMessageAsync(chatId, statusMsgId,
-                $"✅ *Encontré {options.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: TioAnime\n\nElige una por una la temporada que quieres subir:",
+                $"✅ *Encontré {options.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: {foundSourceLabel}\n\nElige una por una la temporada que quieres subir:",
                 buttons,
                 ct);
             return;
         }
 
-        // No encontrado en tioanime.com -> notificar admin y publicar solicitud en el tema del grupo
+        // No encontrado en ninguna fuente -> notificar admin y publicar solicitud en el tema del grupo
         await EditMessageAsync(chatId, statusMsgId,
-            $"❌ No se encontró *{EscapeMd(query)}* en TioAnime.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
+            $"❌ No se encontró *{EscapeMd(query)}* en el catálogo.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
             null, ct);
 
-        await CreateManualAnimeRequestAsync(query, fromId, chatId, userDisplay, "No encontrado en TioAnime", ct);
+        await CreateManualAnimeRequestAsync(query, fromId, chatId, userDisplay, "No encontrado en catálogo", ct);
     }
 
     private static async Task CreateManualAnimeRequestAsync(
@@ -3388,9 +3347,13 @@ internal static class Program
         var slug = MakeSlug(animeName);
         await EditMessageAsync(chatId, msgId, $"🔍 Preparando capítulos de *{EscapeMd(animeName)}*...", null, ct);
 
+        var sourceOrigin = Uri.TryCreate(chosen.WebStreamPageUrl, UriKind.Absolute, out var chosenUri)
+            ? $"{chosenUri.Scheme}://{chosenUri.Authority}/"
+            : "https://animeav1.com/";
+
         var eps = await Discovery.FetchAnimeEpisodesFastAsync(
             chosen.WebStreamPageUrl,
-            "https://tioanime.com/",
+            sourceOrigin,
             animeName,
             chosen.CoverImageUrl,
             ct);
@@ -3943,6 +3906,224 @@ internal static class Program
         {
             Console.WriteLine($"[ffmpeg-720p] {ex.Message}");
             return false;
+        }
+    }
+
+    private static async Task<(string FinalPath, int Height, string ServerUsed)> DownloadEpisodeWithFallbacksAsync(
+        CatalogItem item,
+        string tmpDir,
+        string safeId,
+        Func<string, double, Task> onUiProgress,
+        CancellationToken ct)
+    {
+        var candidateStreams = new List<AnimeFlvService.ResolvedWebStream>();
+        var resolutionErrors = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(item.DirectStreamUrl))
+        {
+            candidateStreams.Add(new AnimeFlvService.ResolvedWebStream(item.DirectStreamUrl, "Direct", null));
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.WebStreamPageUrl))
+        {
+            try
+            {
+                var primary = await ResolveAllWebStreamsAsync(item.WebStreamPageUrl, ct);
+                candidateStreams.AddRange(primary);
+            }
+            catch (Exception ex)
+            {
+                resolutionErrors.Add(ex.Message);
+            }
+        }
+
+        var crossAttempted = false;
+        var idx = 0;
+
+        while (true)
+        {
+            while (idx < candidateStreams.Count)
+            {
+                var cand = candidateStreams[idx++];
+                var attemptId = $"{safeId}_s{idx}";
+                var attemptOut = Path.Combine(tmpDir, $"{attemptId}.mp4");
+                string? attemptHlsCache = null;
+
+                try
+                {
+                    var streamUrl = cand.StreamUrl;
+                    var referer = cand.Referer;
+                    var isHls = streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                streamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                                streamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
+
+                    if (isHls)
+                    {
+                        streamUrl = await Prefer720pHlsVariantAsync(streamUrl, referer, ct);
+                        attemptHlsCache = Path.Combine(tmpDir, $"hls_{attemptId}");
+                        await using var hls = new HlsSession(attemptId, streamUrl, referer, attemptHlsCache, workerCount: 8);
+                        await hls.StartAsync(ct);
+
+                        var waitTask = hls.WaitForCompletionAsync(ct);
+                        var lastText = "";
+                        while (!waitTask.IsCompleted)
+                        {
+                            await Task.WhenAny(waitTask, Task.Delay(1500, ct));
+                            var prog = hls.GetProgress();
+                            var phaseLine = $"⬇️ {EscapeMd(item.Title)} ({EscapeMd(cand.ServerName)}) · ⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} ({prog.CompletedSegments}/{prog.TotalSegments} segs)";
+                            if (phaseLine != lastText)
+                            {
+                                lastText = phaseLine;
+                                await onUiProgress(phaseLine, prog.Percent);
+                            }
+                        }
+                        await waitTask;
+
+                        await onUiProgress($"⚙️ Remuxeando a MP4: {EscapeMd(item.Title)}", 95);
+                        attemptOut = await hls.FinalizeDownloadAsync(tmpDir, attemptId, ct)
+                            ?? throw new InvalidOperationException("No se pudo generar el archivo final HLS.");
+                    }
+                    else
+                    {
+                        await DownloadDirectFileAsync(streamUrl, referer, attemptOut, async (pct, doneBytes, totalBytes, bps) =>
+                        {
+                            var sizeInfo = totalBytes > 0
+                                ? $"{doneBytes / 1048576.0:F1} / {totalBytes / 1048576.0:F1} MB"
+                                : $"{doneBytes / 1048576.0:F1} MB";
+                            var phaseLine = $"⬇️ {EscapeMd(item.Title)} ({EscapeMd(cand.ServerName)}) · ⚡ {FormatSpeed(bps)} · {sizeInfo}";
+                            await onUiProgress(phaseLine, pct);
+                        }, ct);
+                    }
+
+                    var fileLen = File.Exists(attemptOut) ? new FileInfo(attemptOut).Length : 0;
+                    if (fileLen < 100 * 1024 || attemptOut.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException($"Archivo descargado inválido o vacío ({fileLen} bytes).");
+                    }
+
+                    // Siempre optimizar a máximo 720p en el bot para velocidad y tamaño reducido
+                    var (finalPath, actualHeight) = await EnsureMax720pAsync(
+                        attemptOut,
+                        tmpDir,
+                        attemptId,
+                        msgText => onUiProgress(msgText, 97),
+                        item.Title,
+                        ct);
+
+                    return (finalPath, actualHeight, cand.ServerName);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[FallbackStream] Falló servidor {cand.ServerName} en {item.Title}: {ex.Message}");
+                    resolutionErrors.Add($"{cand.ServerName}: {ex.Message}");
+                    try { if (File.Exists(attemptOut)) File.Delete(attemptOut); } catch { }
+                }
+                finally
+                {
+                    if (attemptHlsCache is not null)
+                    {
+                        try { if (Directory.Exists(attemptHlsCache)) Directory.Delete(attemptHlsCache, recursive: true); } catch { }
+                    }
+                }
+            }
+
+            if (crossAttempted) break;
+            crossAttempted = true;
+
+            // Respaldo cruzado entre fuentes (ej. si falló TioAnime busca el mismo episodio en AnimeAV1, y viceversa)
+            try
+            {
+                var crossStreams = await TryResolveCrossSourceEpisodeStreamsAsync(item, ct);
+                if (crossStreams.Count > 0)
+                {
+                    Console.WriteLine($"[CrossSource] Encontrados {crossStreams.Count} servidores alternativos para {item.Title}");
+                    candidateStreams.AddRange(crossStreams);
+                    continue;
+                }
+            }
+            catch (Exception ex)
+            {
+                resolutionErrors.Add($"Respaldo cruzado: {ex.Message}");
+            }
+            break;
+        }
+
+        throw new InvalidOperationException(
+            resolutionErrors.Count > 0
+                ? string.Join(" | ", resolutionErrors.Take(3))
+                : "No se encontró ningún servidor funcional para este capítulo.");
+    }
+
+    private static async Task<List<AnimeFlvService.ResolvedWebStream>> ResolveAllWebStreamsAsync(string webPageUrl, CancellationToken ct)
+    {
+        var hasWebUri = Uri.TryCreate(webPageUrl, UriKind.Absolute, out var webUri);
+        if (hasWebUri && AnimeAv1Service.IsAnimeAv1Uri(webUri!))
+            return await AnimeAv1.ResolveAllEpisodeStreamsAsync(webPageUrl, ct, prefer720p: true);
+        if (hasWebUri && TioAnimeService.IsTioAnimeUri(webUri!))
+            return await TioAnime.ResolveAllEpisodeStreamsAsync(webPageUrl, ct, prefer720p: true);
+
+        var single = await ResolveWebStreamAsync(webPageUrl, ct);
+        return [single];
+    }
+
+    private static async Task<List<AnimeFlvService.ResolvedWebStream>> TryResolveCrossSourceEpisodeStreamsAsync(CatalogItem item, CancellationToken ct)
+    {
+        var rawUrl = item.WebStreamPageUrl ?? "";
+        var fromTio = rawUrl.Contains("tioanime.com", StringComparison.OrdinalIgnoreCase);
+        var fromAv1 = rawUrl.Contains("animeav1.com", StringComparison.OrdinalIgnoreCase);
+        if (!fromTio && !fromAv1) return [];
+
+        var animeName = (!string.IsNullOrWhiteSpace(item.AnimeTitle)
+            ? item.AnimeTitle
+            : AnimeArtworkService.ExtractCleanAnimeTitle(item.Title)).Trim();
+        if (string.IsNullOrWhiteSpace(animeName)) return [];
+
+        var targetEpNum = ExtractEpisodeNumber(item);
+        if (targetEpNum == int.MaxValue) targetEpNum = 1;
+
+        var normName = NormalizeSearchKey(animeName);
+        var tokens = animeName.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(NormalizeSearchKey).Where(t => t.Length >= 2).ToList();
+
+        if (fromTio)
+        {
+            // Buscar en AnimeAV1
+            var av1Uri = new Uri("https://animeav1.com/");
+            var res = await AnimeAv1.FetchCatalogAsync(av1Uri, animeName, ct: ct);
+            var bestAnime = res.Items
+                .Where(i => MatchesAnimeQueryFuzzy(i.AnimeTitle ?? i.Title, normName, tokens))
+                .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normName)
+                .FirstOrDefault();
+            if (bestAnime?.WebStreamPageUrl is null) return [];
+
+            var eps = await Discovery.FetchAnimeEpisodesFastAsync(bestAnime.WebStreamPageUrl, "https://animeav1.com/", animeName, null, ct);
+            var matchEp = eps.FirstOrDefault(e => ExtractEpisodeNumber(e) == targetEpNum) ?? (targetEpNum == 1 ? eps.FirstOrDefault() : null);
+            if (matchEp?.WebStreamPageUrl is null) return [];
+
+            Console.WriteLine($"[CrossSource] TioAnime -> AnimeAV1: {matchEp.WebStreamPageUrl}");
+            return await AnimeAv1.ResolveAllEpisodeStreamsAsync(matchEp.WebStreamPageUrl, ct, prefer720p: true);
+        }
+        else
+        {
+            // Buscar en TioAnime
+            var tioUri = new Uri("https://tioanime.com/");
+            var res = await TioAnime.FetchCatalogAsync(tioUri, animeName, page: 1, ct: ct);
+            var bestAnime = res.Items
+                .Where(i => MatchesAnimeQueryFuzzy(i.AnimeTitle ?? i.Title, normName, tokens))
+                .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normName)
+                .FirstOrDefault();
+            if (bestAnime?.WebStreamPageUrl is null) return [];
+
+            var eps = await Discovery.FetchAnimeEpisodesFastAsync(bestAnime.WebStreamPageUrl, "https://tioanime.com/", animeName, null, ct);
+            var matchEp = eps.FirstOrDefault(e => ExtractEpisodeNumber(e) == targetEpNum) ?? (targetEpNum == 1 ? eps.FirstOrDefault() : null);
+            if (matchEp?.WebStreamPageUrl is null) return [];
+
+            Console.WriteLine($"[CrossSource] AnimeAV1 -> TioAnime: {matchEp.WebStreamPageUrl}");
+            return await TioAnime.ResolveAllEpisodeStreamsAsync(matchEp.WebStreamPageUrl, ct, prefer720p: true);
         }
     }
 

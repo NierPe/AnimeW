@@ -210,6 +210,50 @@ public sealed partial class TioAnimeService
                 : "No se pudo extraer ningún stream compatible de TioAnime.");
     }
 
+    public async Task<List<AnimeFlvService.ResolvedWebStream>> ResolveAllEpisodeStreamsAsync(string pageUrl, CancellationToken ct, bool prefer720p = false)
+    {
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri))
+            throw new ArgumentException("URL de episodio de TioAnime inválida.");
+
+        var origin = $"{pageUri.Scheme}://{pageUri.Authority}";
+        var siteLabel = GetSiteLabel(origin);
+        var html = await GetHtmlAsync(pageUrl, origin, ct);
+
+        if (pageUri.AbsolutePath.StartsWith("/anime/", StringComparison.OrdinalIgnoreCase) ||
+            pageUri.AbsolutePath.StartsWith("/hentai/", StringComparison.OrdinalIgnoreCase))
+        {
+            var episodes = ParseEpisodesFromAnimePage(html, origin, siteLabel, string.Empty, null);
+            if (episodes.Count == 0 || string.IsNullOrWhiteSpace(episodes[0].WebStreamPageUrl))
+                throw new InvalidOperationException($"No se encontraron episodios disponibles en {siteLabel}.");
+            pageUrl = episodes[0].WebStreamPageUrl!;
+            html = await GetHtmlAsync(pageUrl, origin, ct);
+        }
+
+        var videosMatch = VideosArrayRegex().Match(html);
+        if (!videosMatch.Success)
+            throw new InvalidOperationException("No se encontró la lista de servidores de video en TioAnime.");
+
+        var candidates = ParseVideoArray(videosMatch.Groups[1].Value);
+        if (candidates.Count == 0)
+            throw new InvalidOperationException("El episodio de TioAnime no tiene servidores disponibles.");
+
+        var preferredOrder = new[] { "voe", "streamwish", "filemoon", "mp4upload", "okru", "yourupload", "stape", "streamtape" };
+        var ordered = candidates
+            .Where(c => !string.IsNullOrWhiteSpace(c.Url) &&
+                        !c.Server.Contains("mega", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(c =>
+            {
+                var idx = Array.FindIndex(preferredOrder, p =>
+                    c.Server.Contains(p, StringComparison.OrdinalIgnoreCase) ||
+                    c.Url.Contains(p, StringComparison.OrdinalIgnoreCase));
+                return idx >= 0 ? idx : 99;
+            })
+            .Select(c => (c.Server, c.Url, pageUrl))
+            .ToList();
+
+        return await _extractor.ResolveAllCandidatesAsync(ordered, "TioAnime", ct, prefer720p);
+    }
+
     private async Task<List<CatalogItem>> SafeFetchAnimeEpisodesAsync(AnimeEntry entry, string origin, string siteLabel, CancellationToken ct)
     {
         try

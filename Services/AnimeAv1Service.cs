@@ -183,6 +183,80 @@ public sealed partial class AnimeAv1Service
         return await _extractor.ResolveBestQualityFromCandidatesAsync(orderedCandidates, "AnimeAV1", ct, prefer720p);
     }
 
+    public async Task<List<AnimeFlvService.ResolvedWebStream>> ResolveAllEpisodeStreamsAsync(string pageUrl, CancellationToken ct, bool prefer720p = false)
+    {
+        if (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var pageUri))
+            throw new ArgumentException("URL de episodio de AnimeAV1 inválida.");
+
+        var origin = $"{pageUri.Scheme}://{pageUri.Authority}";
+        var html = await GetHtmlAsync(pageUrl, origin, ct);
+
+        var segments = pageUri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 2 && segments[0].Equals("media", StringComparison.OrdinalIgnoreCase))
+        {
+            var episodes = ParseEpisodesFromAnimePage(html, origin, segments[1], string.Empty, null);
+            if (episodes.Count == 0 || string.IsNullOrWhiteSpace(episodes[0].WebStreamPageUrl))
+                throw new InvalidOperationException("No se encontraron episodios disponibles en AnimeAV1.");
+            pageUrl = episodes[0].WebStreamPageUrl!;
+            html = await GetHtmlAsync(pageUrl, origin, ct);
+        }
+
+        var embedsBlockMatch = EmbedsBlockRegex().Match(html);
+        var searchArea = embedsBlockMatch.Success ? embedsBlockMatch.Value : html;
+        var candidates = new List<(string ServerName, string EmbedUrl, bool IsSub)>();
+        var subMatch = SubEmbedsArrayRegex().Match(searchArea);
+        var dubMatch = DubEmbedsArrayRegex().Match(searchArea);
+
+        void CollectFrom(string block, bool isSub)
+        {
+            foreach (Match m in EmbedServerRegex().Matches(block))
+            {
+                var srv = m.Groups["server"].Value.Trim();
+                var url = m.Groups["url"].Value.Trim();
+                if (string.IsNullOrWhiteSpace(url) || AdBlockService.IsAdUrl(url) || url.Contains("embed-undef", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (srv.Contains("mega", StringComparison.OrdinalIgnoreCase) ||
+                    srv.Contains("1fichier", StringComparison.OrdinalIgnoreCase) ||
+                    srv.Contains("transfer", StringComparison.OrdinalIgnoreCase) ||
+                    srv.Contains("mediafire", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                candidates.Add((srv, url, isSub));
+            }
+        }
+
+        if (subMatch.Success || dubMatch.Success)
+        {
+            if (subMatch.Success) CollectFrom(subMatch.Value, isSub: true);
+            if (dubMatch.Success) CollectFrom(dubMatch.Value, isSub: false);
+        }
+        else
+        {
+            CollectFrom(searchArea, isSub: true);
+        }
+
+        if (candidates.Count == 0)
+            throw new InvalidOperationException("No se encontraron servidores de video en AnimeAV1.");
+
+        var orderedCandidates = candidates
+            .OrderByDescending(c => c.IsSub)
+            .ThenBy(c => AnimeFlvService.GetServerOrderIndex(c.ServerName, c.EmbedUrl))
+            .Select(c =>
+            {
+                var targetEmbed = c.EmbedUrl;
+                var targetRef = pageUrl;
+                var zillaMatch = ZillaPlayRegex().Match(c.EmbedUrl);
+                if (zillaMatch.Success)
+                {
+                    targetEmbed = $"https://player.zilla-networks.com/m3u8/{zillaMatch.Groups[1].Value}";
+                    targetRef = "https://player.zilla-networks.com/";
+                }
+                return (c.ServerName, targetEmbed, targetRef);
+            })
+            .ToList();
+
+        return await _extractor.ResolveAllCandidatesAsync(orderedCandidates, "AnimeAV1", ct, prefer720p);
+    }
+
     public async Task<List<CatalogItem>> FetchEpisodesFromUrlAsync(
         string pageUrl,
         string? animeTitle,

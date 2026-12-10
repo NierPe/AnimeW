@@ -858,6 +858,82 @@ public sealed partial class AnimeFlvService
                 : $"No se pudo extraer ningún stream compatible de {sourceLabel}.");
     }
 
+    public async Task<List<ResolvedWebStream>> ResolveAllCandidatesAsync(
+        IReadOnlyList<(string ServerName, string EmbedUrl, string Referer)> orderedCandidates,
+        string sourceLabel,
+        CancellationToken ct,
+        bool prefer720p = false)
+    {
+        var valid = orderedCandidates.Where(c => !string.IsNullOrWhiteSpace(c.EmbedUrl)).Take(10).ToList();
+        if (valid.Count == 0)
+            throw new InvalidOperationException($"No se pudo extraer ningún stream compatible de {sourceLabel}.");
+
+        var tasks = valid.Select(async (cand, idx) =>
+        {
+            try
+            {
+                using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                itemCts.CancelAfter(TimeSpan.FromSeconds(15));
+                var resolved = await TryExtractFromEmbedAsync(cand.ServerName, cand.EmbedUrl, cand.Referer, itemCts.Token);
+                if (resolved is null)
+                    return (Ok: false, Index: idx, Stream: (ResolvedWebStream?)null, Height: 0, IsZilla: false, Error: $"{cand.ServerName}: sin stream");
+
+                var height = await ProbeMaxResolutionHeightAsync(resolved.StreamUrl, resolved.Referer, itemCts.Token);
+                if (height < 0)
+                    return (Ok: false, Index: idx, Stream: (ResolvedWebStream?)null, Height: 0, IsZilla: false, Error: $"{cand.ServerName}: stream vacío o HTML");
+
+                var isZilla = cand.EmbedUrl.Contains("zilla", StringComparison.OrdinalIgnoreCase);
+                return (Ok: true, Index: idx, Stream: (ResolvedWebStream?)resolved, Height: height, IsZilla: isZilla, Error: (string?)null);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                return (Ok: false, Index: idx, Stream: (ResolvedWebStream?)null, Height: 0, IsZilla: false, Error: $"{cand.ServerName}: {ex.Message}");
+            }
+        });
+
+        var results = await Task.WhenAll(tasks);
+        var successes = results
+            .Where(r => r.Ok && r.Stream is not null)
+            .Select(r => (r.Index, Stream: r.Stream!, r.Height, r.IsZilla))
+            .ToList();
+
+        if (successes.Count == 0)
+        {
+            var errors = results.Where(r => !string.IsNullOrWhiteSpace(r.Error)).Select(r => r.Error!).ToList();
+            throw new InvalidOperationException(
+                errors.Count > 0
+                    ? $"No se pudo extraer un stream directo de {sourceLabel} ({string.Join(" | ", errors.Take(3))})."
+                    : $"No se pudo extraer ningún stream compatible de {sourceLabel}.");
+        }
+
+        if (prefer720p)
+        {
+            return successes
+                .OrderBy(s => s.Height is > 0 and <= 720 ? 0 : (s.Height > 720 ? 1 : 2))
+                .ThenByDescending(s => s.Height <= 720 ? s.Height : 0)
+                .ThenBy(s => s.Height > 720 ? s.Height : int.MaxValue)
+                .ThenByDescending(s => s.Stream.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                        s.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                                        s.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase))
+                .ThenBy(s => s.IsZilla ? 1 : 0)
+                .ThenBy(s => s.Index)
+                .Select(s => s.Stream)
+                .DistinctBy(s => s.StreamUrl, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        return successes
+            .OrderByDescending(s => s.Height)
+            .ThenByDescending(s => s.Stream.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                    s.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                                    s.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase))
+            .ThenBy(s => s.IsZilla ? 1 : 0)
+            .ThenBy(s => s.Index)
+            .Select(s => s.Stream)
+            .DistinctBy(s => s.StreamUrl, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     private async Task<int> ProbeMaxResolutionHeightAsync(string streamUrl, string? referer, CancellationToken ct)
     {
         if (streamUrl.Contains("2160p", StringComparison.OrdinalIgnoreCase) || streamUrl.Contains("4k", StringComparison.OrdinalIgnoreCase))
@@ -1033,14 +1109,20 @@ public sealed partial class AnimeFlvService
         }
 
         // 1) YourUpload
-        if (candidate.Server.Contains("yourupload", StringComparison.OrdinalIgnoreCase))
+        if (candidate.Server.Contains("yourupload", StringComparison.OrdinalIgnoreCase) ||
+            embedUrl.Contains("yourupload", StringComparison.OrdinalIgnoreCase))
         {
             var ogMatch = OgVideoRegex().Match(html);
             var fileMatch = JsFileUrlRegex().Match(html);
             var mediaUrl = ogMatch.Success ? ogMatch.Groups[1].Value : fileMatch.Success ? fileMatch.Groups[1].Value : null;
             if (!string.IsNullOrWhiteSpace(mediaUrl))
             {
-                return new ResolvedWebStream(WebUtility.HtmlDecode(mediaUrl), "YourUpload", "https://www.yourupload.com/");
+                var decoded = WebUtility.HtmlDecode(mediaUrl).Trim();
+                if (decoded.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+                    !decoded.Contains("novideo.mp4", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ResolvedWebStream(decoded, "YourUpload", "https://www.yourupload.com/");
+                }
             }
         }
 

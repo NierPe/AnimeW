@@ -390,6 +390,14 @@ public sealed class HlsSession : IAsyncDisposable
     {
         Directory.CreateDirectory(downloadsDir);
 
+        foreach (var r in _renditions)
+        {
+            if (r.InitUri is not null)
+            {
+                await EnsureInitAsync(r.Id, ct).ConfigureAwait(false);
+            }
+        }
+
         var safeName = SanitizeFileName(title);
         var video = _renditions.First(r => r.Kind == "video");
         var audios = _renditions.Where(r => r.Kind == "audio").ToList();
@@ -427,6 +435,21 @@ public sealed class HlsSession : IAsyncDisposable
             {
                 return dest;
             }
+
+            // Respaldo directo: concatenar video + pista de audio principal y muxear sin pasar por el demuxer HLS
+            var primaryAudio = audios.FirstOrDefault(a => a.IsDefaultAudio) ?? audios[0];
+            var vidTmp = Path.Combine(CacheDir, "mux_video" + (video.IsFmp4 ? ".mp4" : ".ts"));
+            var audTmp = Path.Combine(CacheDir, "mux_audio" + (primaryAudio.IsFmp4 ? ".mp4" : ".ts"));
+            await ConcatRenditionAsync(video, vidTmp, ct).ConfigureAwait(false);
+            await ConcatRenditionAsync(primaryAudio, audTmp, ct).ConfigureAwait(false);
+            if (await TryFfmpegMuxTwoInputsAsync(ffmpeg, vidTmp, audTmp, dest, ct).ConfigureAwait(false))
+            {
+                try { File.Delete(vidTmp); } catch { }
+                try { File.Delete(audTmp); } catch { }
+                return dest;
+            }
+            try { File.Delete(vidTmp); } catch { }
+            try { File.Delete(audTmp); } catch { }
         }
 
         // Sin ffmpeg no podemos mezclar audio y video en un solo archivo:
@@ -1427,7 +1450,7 @@ public sealed class HlsSession : IAsyncDisposable
         {
             var tmp = destinationPath + ".part.mp4";
             var isPlaylist = inputPath.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
-            var inputOptions = isPlaylist ? "-allowed_extensions ALL " : string.Empty;
+            var inputOptions = isPlaylist ? "-protocol_whitelist file,crypto,data,pipe -allowed_extensions ALL " : string.Empty;
             var args = $"-y -hide_banner -loglevel error {inputOptions}-i \"{inputPath}\" -c copy";
             if (attempt == 1)
             {
@@ -1472,6 +1495,76 @@ public sealed class HlsSession : IAsyncDisposable
             try { File.Delete(tmp); } catch { }
         }
 
+        return false;
+    }
+
+    private static async Task<bool> TryFfmpegMuxTwoInputsAsync(
+        string ffmpeg,
+        string videoInputPath,
+        string audioInputPath,
+        string destinationPath,
+        CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var tmp = destinationPath + ".part.mp4";
+            var audioCodecArgs = attempt switch
+            {
+                0 => "-c:a copy",
+                1 => "-c:a copy -bsf:a aac_adtstoasc",
+                _ => "-c:a aac -b:a 128k"
+            };
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpeg,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("-y");
+            psi.ArgumentList.Add("-hide_banner");
+            psi.ArgumentList.Add("-loglevel");
+            psi.ArgumentList.Add("error");
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(videoInputPath);
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(audioInputPath);
+            psi.ArgumentList.Add("-map");
+            psi.ArgumentList.Add("0:v:0");
+            psi.ArgumentList.Add("-map");
+            psi.ArgumentList.Add("1:a:0");
+            psi.ArgumentList.Add("-c:v");
+            psi.ArgumentList.Add("copy");
+            foreach (var tok in audioCodecArgs.Split(' '))
+                psi.ArgumentList.Add(tok);
+            psi.ArgumentList.Add("-movflags");
+            psi.ArgumentList.Add("+faststart");
+            psi.ArgumentList.Add(tmp);
+
+            using var process = Process.Start(psi);
+            if (process is null) return false;
+
+            var errorTask = process.StandardError.ReadToEndAsync(ct);
+            try
+            {
+                await process.WaitForExitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                throw;
+            }
+            _ = await errorTask.ConfigureAwait(false);
+
+            if (process.ExitCode == 0 && File.Exists(tmp) && new FileInfo(tmp).Length > 0)
+            {
+                File.Move(tmp, destinationPath, overwrite: true);
+                return true;
+            }
+
+            try { File.Delete(tmp); } catch { }
+        }
         return false;
     }
 
