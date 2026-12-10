@@ -171,7 +171,14 @@ internal static class Program
                         offset = uidEl.GetInt64() + 1;
 
                     var cloned = upd.Clone();
-                    _ = Task.Run(() => HandleUpdateSafeAsync(cloned, ct), ct);
+                    if (cloned.TryGetProperty("channel_post", out _))
+                    {
+                        await HandleUpdateSafeAsync(cloned, ct);
+                    }
+                    else
+                    {
+                        _ = Task.Run(() => HandleUpdateSafeAsync(cloned, ct), ct);
+                    }
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1791,6 +1798,14 @@ internal static class Program
             return;
         }
 
+        if (stored.Episodes.Count == 0)
+        {
+            await SendMessageAsync(notifyChatId,
+                $"⚠️ *{EscapeMd(stored.Title)}* solo tiene la portada; reenvía o sube también el video/capítulo debajo en el almacén para poder publicarlo.",
+                ct);
+            return;
+        }
+
         // Asegurar que tenga portada, sinopsis y ficha completa antes de publicar
         if ((string.IsNullOrWhiteSpace(stored.CoverUrl) && string.IsNullOrWhiteSpace(stored.CoverFileId)) ||
             string.IsNullOrWhiteSpace(stored.Synopsis) || string.IsNullOrWhiteSpace(stored.Studio))
@@ -1831,7 +1846,9 @@ internal static class Program
             .ThenBy(e => e.EpisodeLabel, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var caption = BuildPresentationCaption(stored);
+        var caption = !string.IsNullOrWhiteSpace(stored.ManualCaption)
+            ? stored.ManualCaption
+            : BuildPresentationCaption(stored);
         var deepLink = $"https://t.me/{BotUsername}?start=a_{stored.Slug}";
         var replyMarkup = new
         {
@@ -2442,7 +2459,9 @@ internal static class Program
                 .ThenBy(e => e.EpisodeLabel, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            var caption = BuildPresentationCaption(stored);
+            var caption = !string.IsNullOrWhiteSpace(stored.ManualCaption)
+            ? stored.ManualCaption
+            : BuildPresentationCaption(stored);
             var deepLink = $"https://t.me/{BotUsername}?start=a_{slug}";
             var replyMarkup = new
             {
@@ -3098,9 +3117,25 @@ internal static class Program
                 var estadoMatch = System.Text.RegularExpressions.Regex.Match(caption, @"Estado:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 if (estadoMatch.Success) stored.AiringStatus = estadoMatch.Groups[1].Value.Trim();
 
+                var generoMatch = System.Text.RegularExpressions.Regex.Match(caption, @"G[eé]nero:\s*(.+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (generoMatch.Success)
+                {
+                    var gList = generoMatch.Groups[1].Value
+                        .Replace("#", " ")
+                        .Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Take(4)
+                        .ToList();
+                    if (gList.Count > 0) stored.Genres = gList;
+                }
+
                 var synIdx = caption.IndexOf("Sinopsis:", StringComparison.OrdinalIgnoreCase);
                 if (synIdx >= 0)
                     stored.Synopsis = CleanSynopsis(caption[(synIdx + "Sinopsis:".Length)..].Trim());
+
+                if (!string.IsNullOrWhiteSpace(caption) && caption.Length > 20)
+                {
+                    stored.ManualCaption = caption.Length > 1000 ? caption[..997] + "..." : caption;
+                }
 
                 State.ActiveManualStorageSlug = slug;
                 await SaveStateAsync();
@@ -3277,7 +3312,9 @@ internal static class Program
                 SizeMb = sizeMb
             });
 
-            var caption = BuildPresentationCaption(stored);
+            var caption = !string.IsNullOrWhiteSpace(stored.ManualCaption)
+            ? stored.ManualCaption
+            : BuildPresentationCaption(stored);
             var deepLink = $"https://t.me/{BotUsername}?start=a_{slug}";
             var replyMarkup = new
             {
@@ -4046,6 +4083,7 @@ internal static class Program
         public string Title { get; set; } = string.Empty;
         public string? CoverUrl { get; set; }
         public string? CoverFileId { get; set; }
+        public string? ManualCaption { get; set; }
         public int? Year { get; set; }
         public int? Score { get; set; }
         public List<string> Genres { get; set; } = [];
