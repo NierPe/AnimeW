@@ -37,6 +37,8 @@ internal static class Program
     private static readonly ConcurrentDictionary<string, List<CatalogItem>> SearchCache = new();
     private static readonly ConcurrentDictionary<long, string> PendingAdminInput = new();
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
+    private static readonly SemaphoreSlim EnqueueBatchLock = new(1, 1);
+    private static long BatchSeqCounter;
     private static readonly Channel<UploadJob> UploadQueue = Channel.CreateUnbounded<UploadJob>();
     private static readonly List<UploadJob> PendingDisplay = [];
     private static UploadJob? ActiveJob;
@@ -494,16 +496,7 @@ internal static class Program
                 break;
 
             case "/cola":
-                string summary;
-                lock (QueueLock)
-                {
-                    var activeStr = ActiveJob is not null ? $"• En curso: *{EscapeMd(ActiveJob.Item.Title)}*\n" : "• Sin subida activa\n";
-                    var qStr = PendingDisplay.Count > 0
-                        ? $"• En cola ({PendingDisplay.Count}):\n" + string.Join("\n", PendingDisplay.Take(8).Select(j => $"  - {EscapeMd(j.Item.Title)}"))
-                        : "• Cola vacía";
-                    summary = activeStr + qStr;
-                }
-                await SendMessageAsync(chatId, summary, ct);
+                await SendMessageAsync(chatId, BuildQueueSummary(), ct);
                 break;
 
             case "/buscar":
@@ -676,16 +669,7 @@ internal static class Program
                 break;
 
             case "cola":
-                string summary;
-                lock (QueueLock)
-                {
-                    var activeStr = ActiveJob is not null ? $"• En curso: *{EscapeMd(ActiveJob.Item.Title)}*\n" : "• Sin subida activa\n";
-                    var qStr = PendingDisplay.Count > 0
-                        ? $"• En cola ({PendingDisplay.Count}):\n" + string.Join("\n", PendingDisplay.Take(10).Select(j => $"  - {EscapeMd(j.Item.Title)}"))
-                        : "• Cola vacía";
-                    summary = activeStr + qStr;
-                }
-                await EditMessageAsync(chatId, msgId, summary, [[new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
+                await EditMessageAsync(chatId, msgId, BuildQueueSummary(), [[new InlineBtn("🔄 Actualizar cola", "adm:cola:0"), new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
                 break;
 
             case "cancelar":
@@ -839,7 +823,8 @@ internal static class Program
                 TargetChatId = State.TargetChatId.Value,
                 StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
                 NotifyChatId = chatId,
-                AnimeName = animeName
+                AnimeName = animeName,
+                OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
             };
             ActiveBatches[batchId] = batch;
 
@@ -1447,7 +1432,8 @@ internal static class Program
             StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
             NotifyChatId = notifyChatId,
             DateDisplay = now.ToString("dd/MM/yyyy"),
-            DailyKey = batchKey
+            DailyKey = batchKey,
+            OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
         };
         ActiveBatches[batchId] = batch;
 
@@ -1558,7 +1544,8 @@ internal static class Program
                     TargetChatId = State.TargetChatId.Value,
                     StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
                     NotifyChatId = notifyChatId,
-                    AnimeName = cleanTitle
+                    AnimeName = cleanTitle,
+                    OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
                 };
                 ActiveBatches[batchId] = batch;
 
@@ -1651,7 +1638,8 @@ internal static class Program
             if (label.Length > 52) label = label[..49] + "...";
 
             buttons.Add([new InlineBtn(label, $"sb:{seasonKey}:{idx}")]);
-            buttons.Add([new InlineBtn("⬆️ Subir al bot", $"sa:{seasonKey}:{idx}")]);
+            var inQueue = ActiveBatches.Values.Any(b => b.Kind == BatchKind.Anime && MakeSlug(b.AnimeName ?? "") == MakeSlug(cleanTitle));
+            buttons.Add([new InlineBtn(inQueue ? "⏳ Ya en cola" : "➕ Añadir a la cola", $"sa:{seasonKey}:{idx}")]);
         }
 
         if (totalPages > 1)
@@ -1662,7 +1650,11 @@ internal static class Program
             if (nav.Count > 0) buttons.Add(nav.ToArray());
         }
 
-        buttons.Add([new InlineBtn("🔙 Volver al menú", "adm:menu:0")]);
+        var queuedAnimesCount = ActiveBatches.Values.Count(b => b.Kind == BatchKind.Anime);
+        buttons.Add([
+            new InlineBtn($"📊 Ver cola ({queuedAnimesCount})", "adm:cola:0"),
+            new InlineBtn("🔙 Volver al menú", "adm:menu:0")
+        ]);
 
         await EditMessageAsync(chatId, msgId,
             $"📋 *Animes de temporada* ({items.Count} encontrados · Pág. {page + 1}/{totalPages}):",
@@ -1731,27 +1723,74 @@ internal static class Program
             return;
         }
 
-        var batchId = $"anime_{Guid.NewGuid():N}"[..16];
-        var batch = new ActiveBatch
+        await EnqueueBatchLock.WaitAsync(ct);
+        int queuePos;
+        try
         {
-            BatchId = batchId,
-            Kind = BatchKind.Anime,
-            TotalJobs = sorted.Count,
-            TargetChatId = State.TargetChatId.Value,
-            StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
-            NotifyChatId = notifyChatId,
-            AnimeName = cleanTitle
-        };
-        ActiveBatches[batchId] = batch;
+            var batchId = $"anime_{Guid.NewGuid():N}"[..16];
+            var batch = new ActiveBatch
+            {
+                BatchId = batchId,
+                Kind = BatchKind.Anime,
+                TotalJobs = sorted.Count,
+                TargetChatId = State.TargetChatId.Value,
+                StorageChatId = State.StorageChatId ?? State.TargetChatId.Value,
+                NotifyChatId = notifyChatId,
+                AnimeName = cleanTitle,
+                OrderSeq = Interlocked.Increment(ref BatchSeqCounter)
+            };
+            ActiveBatches[batchId] = batch;
+            queuePos = ActiveBatches.Values.Count(b => b.Kind == BatchKind.Anime);
 
-        foreach (var ep in sorted)
+            foreach (var ep in sorted)
+            {
+                await EnqueueJobAsync(ep, notifyChatId, ct, silent: true, batchId: batchId);
+            }
+        }
+        finally
         {
-            await EnqueueJobAsync(ep, notifyChatId, ct, silent: true, batchId: batchId);
+            EnqueueBatchLock.Release();
         }
 
         await EditMessageAsync(notifyChatId, statusMsgId,
-            $"⬆️ *{EscapeMd(cleanTitle)}*: encolados *{sorted.Count}* capítulo(s) (hasta el último emitido).\n" +
-            $"Al terminar se publicará su post único con imagen, sinopsis y botón de descarga.", null, ct);
+            $"➕ Añadido a la cola (#{queuePos}): *{EscapeMd(cleanTitle)}* ({sorted.Count} capítulos).\n" +
+            $"Se subirá en orden (portada + ficha al almacén → capítulos 1..{sorted.Count} → post en canal principal).", null, ct);
+    }
+
+    private static string BuildQueueSummary()
+    {
+        var sb = new StringBuilder();
+        var batches = ActiveBatches.Values.OrderBy(b => b.OrderSeq).ToList();
+
+        if (batches.Count > 0)
+        {
+            sb.AppendLine($"📦 *Cola de animes ({batches.Count}):*");
+            var pos = 1;
+            foreach (var b in batches.Take(15))
+            {
+                var name = b.Kind == BatchKind.Anime
+                    ? (b.AnimeName ?? "Anime")
+                    : $"Estrenos {b.DateDisplay}";
+                var done = b.GetCompletedCount();
+                var isCurrent = ActiveJob?.BatchId == b.BatchId;
+                var icon = isCurrent ? "▶️" : "⏳";
+                var stateTxt = isCurrent ? "subiendo" : "en espera";
+                sb.AppendLine($"{pos++}. {icon} *{EscapeMd(name)}* — {done}/{b.TotalJobs} caps ({stateTxt})");
+            }
+            if (batches.Count > 15)
+                sb.AppendLine($"... y {batches.Count - 15} más");
+            sb.AppendLine();
+        }
+
+        lock (QueueLock)
+        {
+            if (ActiveJob is not null)
+                sb.AppendLine($"🎬 *Capítulo actual:* {EscapeMd(ActiveJob.Item.Title)}");
+            else if (batches.Count == 0)
+                sb.AppendLine("• Cola vacía");
+        }
+
+        return sb.ToString();
     }
 
     private static async Task PublishAnimeHeaderBeforeEpisodesAsync(ActiveBatch batch, CatalogItem sample, CancellationToken ct)
@@ -3045,6 +3084,7 @@ internal static class Program
         public string? AnimeName { get; init; }
         public string? DateDisplay { get; init; }
         public string? DailyKey { get; init; }
+        public long OrderSeq { get; init; }
         public int StatusMessageId { get; set; }
 
         public int GetCompletedCount()
