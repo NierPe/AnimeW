@@ -2816,14 +2816,14 @@ internal static class Program
             $"👋 ¡Bienvenido/a a *AnimeW*, {who}!\n\n" +
             $"Aquí puedes pedir cualquier anime que quieras ver usando nuestro bot ({botHandle}) de forma súper fácil:\n\n" +
             $"1️⃣ *Desde el chat privado del bot:*\n" +
-            $"• Toca el botón de abajo para abrir el bot.\n" +
-            $"• Pulsa *📩 Solicitar anime* y escribe el nombre del anime.\n\n" +
+            $"• Toca el botón de abajo para abrir el bot (si ya estás registrado en el bot, escribe `/start` para que te salga el botón).\n" +
+            $"• Pulsa *📩 Solicitar anime* y escribe *correctamente el nombre del anime* que quieres.\n\n" +
             $"2️⃣ *Escribiendo directamente:*\n" +
-            $"• Envía `#anime` seguido del nombre (ejemplo: `#anime Solo Leveling`).\n\n" +
+            $"• Envía `#anime` seguido del nombre correcto (ejemplo: `#anime Solo Leveling`).\n\n" +
             $"✨ *¿Qué pasa después?*\n" +
-            $"• Si el anime está disponible, te saldrá el botón *🚀 Empezar a subir* y podrás ver el progreso en tiempo real (o tu turno si hay otros animes en cola).\n" +
-            $"• Cuando termine, se publicará en el canal y el bot te avisará.\n" +
-            $"• Si no aparece en el catálogo, tu pedido se enviará automáticamente al equipo para buscarlo y avisarte cuando esté listo.";
+            $"• Primero revisamos si ya está en nuestro canal (@AnimeW93) y te lo mostramos directo.\n" +
+            $"• Si no está en el canal pero sí disponible para subir, te saldrá el botón *🚀 Empezar a subir* y verás el progreso en tiempo real (o tu turno en la cola).\n" +
+            $"• Si no aparece, tu pedido se enviará automáticamente al equipo para buscarlo y avisarte cuando esté listo.";
 
         var replyMarkup = new
         {
@@ -2874,14 +2874,77 @@ internal static class Program
             return;
         }
 
-        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en todo el catálogo de AnimeAV1...", ct);
-        var matches = new List<CatalogItem>();
-        var baseUri = new Uri("https://animeav1.com/");
         var normQuery = NormalizeSearchKey(query);
         var queryTokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(NormalizeSearchKey)
             .Where(t => t.Length >= 2)
             .ToList();
+
+        // 0) Revisar primero si el anime ya está publicado en el canal principal (@AnimeW93)
+        var channelMatches = State.StoredAnimes.Values
+            .Where(a => a.PublicMessageId > 0 && a.Episodes.Count > 0)
+            .Where(a =>
+            {
+                var normTitle = NormalizeSearchKey(a.Title);
+                if (string.IsNullOrWhiteSpace(normTitle)) return false;
+                if (normTitle.Contains(normQuery, StringComparison.Ordinal) ||
+                    normQuery.Contains(normTitle, StringComparison.Ordinal))
+                    return true;
+                return queryTokens.Count > 0 && queryTokens.All(tok => normTitle.Contains(tok, StringComparison.Ordinal));
+            })
+            .OrderByDescending(a => string.Equals(NormalizeSearchKey(a.Title), normQuery, StringComparison.Ordinal))
+            .ThenByDescending(a => NormalizeSearchKey(a.Title).StartsWith(normQuery, StringComparison.Ordinal))
+            .ThenByDescending(a => a.UpdatedAt)
+            .Take(3)
+            .ToList();
+
+        if (channelMatches.Count > 0 && State.TargetChatId is { } pubTargetChat)
+        {
+            var verified = new List<StoredAnime>();
+            var stateChanged = false;
+            foreach (var cand in channelMatches)
+            {
+                if (await VerifyPublicMessageExistsAsync(pubTargetChat, cand, ct))
+                    verified.Add(cand);
+                else
+                {
+                    cand.PublicMessageId = 0;
+                    stateChanged = true;
+                }
+            }
+            if (stateChanged) await SaveStateAsync();
+
+            if (verified.Count > 0)
+            {
+                var best = verified[0];
+                var isManual = !string.IsNullOrWhiteSpace(best.ManualCaption);
+                var caption = isManual ? best.ManualCaption! : BuildPresentationCaption(best);
+                var kbRows = new List<object[]>
+                {
+                    new object[]
+                    {
+                        new { text = "📢 Ver en @AnimeW93", url = $"https://t.me/AnimeW93/{best.PublicMessageId}" },
+                        new { text = $"📥 Descargar ({best.Episodes.Count} caps)", url = $"https://t.me/{BotUsername}?start=a_{best.Slug}" }
+                    }
+                };
+                foreach (var extra in verified.Skip(1))
+                {
+                    var extraTitle = extra.Title.Length > 34 ? extra.Title[..31] + "..." : extra.Title;
+                    kbRows.Add(new object[]
+                    {
+                        new { text = $"📥 {extraTitle} ({extra.Episodes.Count} caps)", url = $"https://t.me/{BotUsername}?start=a_{extra.Slug}" }
+                    });
+                }
+                var replyMarkup = new { inline_keyboard = kbRows };
+                await SendMessageAsync(chatId, $"✅ *¡{EscapeMd(best.Title)} ya está disponible en el canal principal!* (@AnimeW93)", ct);
+                await SendAnimeCardToChatAsync(chatId, best, caption, replyMarkup, ct, useMarkdown: !isManual);
+                return;
+            }
+        }
+
+        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en todo el catálogo de AnimeAV1...", ct);
+        var matches = new List<CatalogItem>();
+        var baseUri = new Uri("https://animeav1.com/");
 
         bool MatchesQuery(CatalogItem item)
         {
