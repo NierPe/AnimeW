@@ -749,7 +749,7 @@ internal static class Program
                 break;
 
             case "cola":
-                await EditMessageAsync(chatId, msgId, BuildQueueSummary(), [[new InlineBtn("🔄 Actualizar cola", "adm:cola:0"), new InlineBtn("🔙 Volver al menú", "adm:menu:0")]], ct);
+                await ShowAdminQueueAsync(chatId, msgId, ct);
                 break;
 
             case "cancelar":
@@ -877,6 +877,11 @@ internal static class Program
         if (action == "adm")
         {
             await HandleAdminButtonAsync(chatId, msgId, fromId, key, ct);
+            return;
+        }
+        if (action == "qrm")
+        {
+            await RemoveBatchFromQueueToManualAsync(chatId, msgId, fromId, key, ct);
             return;
         }
 
@@ -2269,6 +2274,106 @@ internal static class Program
                 ct);
         }
         catch { }
+    }
+
+    private static async Task ShowAdminQueueAsync(long chatId, int msgId, CancellationToken ct)
+    {
+        var batches = ActiveBatches.Values.OrderBy(b => b.OrderSeq).ToList();
+        var sb = new StringBuilder();
+        var buttons = new List<InlineBtn[]>();
+
+        if (batches.Count == 0)
+        {
+            sb.AppendLine("📭 *Cola vacía*");
+            sb.AppendLine("No hay animes subiéndose ni en espera.");
+        }
+        else
+        {
+            var totalRemainingCaps = batches.Sum(b => Math.Max(0, b.TotalJobs - b.GetCompletedCount()));
+            sb.AppendLine($"📦 *Cola de subida ({batches.Count} anime(s) · {totalRemainingCaps} caps restantes):*\n");
+
+            var pos = 0;
+            foreach (var b in batches)
+            {
+                pos++;
+                var isRunning = ActiveJob?.BatchId == b.BatchId;
+                var name = b.Kind == BatchKind.Anime
+                    ? (b.AnimeName ?? "Anime")
+                    : $"Estrenos {b.DateDisplay}";
+                var done = b.GetCompletedCount();
+                var icon = isRunning ? "▶️" : $"#{pos}";
+                var reqNote = b.RequesterChatId.HasValue ? $" · 👤 `{b.RequesterChatId.Value}`" : "";
+
+                sb.AppendLine($"{icon} *{EscapeMd(name)}* ({done}/{b.TotalJobs} caps){reqNote}");
+
+                var btnLabel = name.Length > 32 ? name[..29] + "..." : name;
+                buttons.Add([new InlineBtn($"❌ Quitar: {btnLabel}", $"qrm:{b.BatchId}:0")]);
+            }
+
+            lock (QueueLock)
+            {
+                if (ActiveJob is not null)
+                    sb.AppendLine($"\n🎬 *Capítulo actual:* {EscapeMd(ActiveJob.Item.Title)}");
+            }
+        }
+
+        buttons.Add([new InlineBtn("🔄 Actualizar cola", "adm:cola:0"), new InlineBtn("🔙 Volver al menú", "adm:menu:0")]);
+        await EditMessageAsync(chatId, msgId, sb.ToString(), buttons, ct);
+    }
+
+    private static async Task RemoveBatchFromQueueToManualAsync(long chatId, int msgId, long adminId, string batchId, CancellationToken ct)
+    {
+        if (!ActiveBatches.TryRemove(batchId, out var batch))
+        {
+            await ShowAdminQueueAsync(chatId, msgId, ct);
+            return;
+        }
+
+        batch.TryMarkAborted();
+
+        lock (QueueLock)
+        {
+            PendingDisplay.RemoveAll(j => j.BatchId == batchId);
+            if (ActiveJob?.BatchId == batchId)
+            {
+                ActiveJobCts?.Cancel();
+            }
+        }
+
+        var animeName = batch.Kind == BatchKind.Anime
+            ? (batch.AnimeName ?? "Anime")
+            : $"Estrenos {batch.DateDisplay}";
+
+        await UpdateQueuedUsersPositionsAsync(ct);
+
+        if (batch.RequesterChatId is { } reqChatId)
+        {
+            var userMsg = $"⏹️ *{EscapeMd(animeName)}* fue movido de la cola automática a *subida manual*.\n📩 Te avisaremos por aquí en cuanto esté subido.";
+            if (batch.UserStatusMsgId > 0)
+                await EditMessageAsync(reqChatId, batch.UserStatusMsgId, userMsg, null, ct);
+            else
+                await SendMessageAsync(reqChatId, userMsg, ct);
+
+            await CreateManualAnimeRequestAsync(
+                animeName,
+                reqChatId,
+                reqChatId,
+                $"Usuario {reqChatId}",
+                "Quitado de la cola para subida manual",
+                ct);
+        }
+        else
+        {
+            await CreateManualAnimeRequestAsync(
+                animeName,
+                adminId,
+                chatId,
+                "Admin",
+                "Quitado de la cola para subida manual",
+                ct);
+        }
+
+        await ShowAdminQueueAsync(chatId, msgId, ct);
     }
 
     private static string BuildQueueSummary()
