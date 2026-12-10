@@ -1346,7 +1346,7 @@
 
       const stBadge = document.createElement("span");
       stBadge.className = "lib-status-badge";
-      stBadge.textContent = LIB_STATUS_LABELS[entry.status || "watching"] || LIB_STATUS_LABELS.watching;
+      stBadge.innerHTML = LIB_STATUS_LABELS[entry.status || "watching"] || LIB_STATUS_LABELS.watching;
       wrap.appendChild(stBadge);
 
       const foot = document.createElement("div");
@@ -1356,7 +1356,7 @@
       nm.textContent = entry.animeTitle;
       const sb = document.createElement("div");
       sb.className = "stremio-poster-sub";
-      sb.innerHTML = `Buscar capítulos recientes <svg class="hi-icon hi-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.5 12L4.99997 12"/><path d="M13 18C13 18 19 13.5811 19 12C19 10.4188 13 6 13 6"/></svg>`;
+      sb.innerHTML = `Ver capítulos <svg class="hi-icon hi-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.5 12L4.99997 12"/><path d="M13 18C13 18 19 13.5811 19 12C19 10.4188 13 6 13 6"/></svg>`;
 
       const libActions = document.createElement("div");
       libActions.className = "card-actions";
@@ -1380,8 +1380,16 @@
       card.append(wrap, foot);
 
       card.addEventListener("click", () => {
-        switchNavigation("board");
-        triggerSearchWithTitle(entry.animeTitle, state.forceLightweight);
+        const cleanTitle = (entry.animeTitle || "").trim().toLowerCase();
+        const existing = state.items.find(
+          (i) => (i.animeTitle || "").trim().toLowerCase() === cleanTitle
+        );
+        openAllEpisodesForAnime(existing || {
+          animeTitle: entry.animeTitle,
+          title: entry.animeTitle,
+          coverImageUrl: entry.coverImageUrl || null,
+          averageScore: entry.averageScore || null
+        });
       });
 
       el.libraryGrid.appendChild(card);
@@ -1395,7 +1403,7 @@
 
   async function openAllEpisodesForAnime(lead) {
     const animeTitle = lead.animeTitle || lead.title;
-    openMetaDetailsForAnime(animeTitle, lead.releaseGroup || null);
+    openMetaDetailsForAnime(animeTitle, lead.releaseGroup || null, lead);
 
     const currentStreams = state.activeMetaSeries?.streams || [];
     const cacheKey = `${animeTitle.trim().toLowerCase()}||${(lead.releaseGroup || "").trim().toLowerCase()}`;
@@ -1408,7 +1416,7 @@
       return;
     }
 
-    if (currentStreams.length <= 2 && lead.webStreamPageUrl && animeTitle) {
+    if (currentStreams.length <= 2 && animeTitle) {
       const subEl = document.getElementById("metaStreamsSubtitle");
       const prevSub = subEl ? subEl.textContent : "";
       if (subEl) subEl.textContent = "Cargando capítulos anteriores...";
@@ -1468,7 +1476,7 @@
     }
   }
 
-  function openMetaDetailsForAnime(animeTitle, preferredReleaseGroup = null) {
+  function openMetaDetailsForAnime(animeTitle, preferredReleaseGroup = null, fallbackLead = null) {
     let matching = state.items.filter(
       (i) => (i.animeTitle || "").toLowerCase() === (animeTitle || "").toLowerCase()
     );
@@ -1478,18 +1486,18 @@
       );
       if (bySource.length > 0) matching = bySource;
     }
-    if (matching.length === 0) return;
+    if (matching.length === 0 && !fallbackLead) return;
 
-    const primary = matching[0];
+    const primary = matching[0] || fallbackLead;
     state.activeMetaSeries = {
-      animeTitle: primary.animeTitle || primary.title,
-      coverImageUrl: primary.coverImageUrl,
-      bannerImageUrl: primary.bannerImageUrl,
-      accentColor: primary.accentColor,
-      averageScore: primary.averageScore,
-      year: primary.year,
+      animeTitle: primary.animeTitle || primary.title || animeTitle,
+      coverImageUrl: primary.coverImageUrl || findCoverForTitle(animeTitle),
+      bannerImageUrl: primary.bannerImageUrl || null,
+      accentColor: primary.accentColor || null,
+      averageScore: primary.averageScore || null,
+      year: primary.year || null,
       genres: primary.genres || [],
-      synopsis: primary.synopsis,
+      synopsis: primary.synopsis || null,
       streams: matching
     };
     state.activeMetaEpisodeFilter = "ALL";

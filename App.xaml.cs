@@ -58,6 +58,20 @@ public partial class App : System.Windows.Application
         if (e.ExceptionObject is Exception ex)
         {
             LogCrash("AppDomain", ex);
+            if (e.IsTerminating)
+            {
+                try
+                {
+                    MessageBox.Show(
+                        $"AnimeW encontró un error fatal y debe cerrarse.\n\n{ex.Message}\n\nDetalles en:\n{GetLogPath()}",
+                        "AnimeW - Error fatal",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Error);
+                }
+                catch
+                {
+                }
+            }
         }
     }
 

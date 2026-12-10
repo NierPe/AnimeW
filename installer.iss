@@ -6,7 +6,7 @@ AppName=AnimeW
 #endif
 AppVersion={#MyAppVersion}
 AppPublisher=NierPe
-DefaultDirName={autopf32}\AnimeW
+DefaultDirName={autopf}\AnimeW
 DefaultGroupName=AnimeW
 AllowNoIcons=yes
 OutputDir=installer

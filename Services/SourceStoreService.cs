@@ -38,7 +38,16 @@ public sealed class SourceStoreService
 
         Directory.CreateDirectory(DataDirectory);
         Directory.CreateDirectory(CacheDirectory);
-        Directory.CreateDirectory(DownloadsDirectory);
+        try
+        {
+            Directory.CreateDirectory(DownloadsDirectory);
+        }
+        catch
+        {
+            _defaultDownloadsDir = Path.Combine(baseDir, "downloads", "AnimeW");
+            DownloadsDirectory = _defaultDownloadsDir;
+            Directory.CreateDirectory(DownloadsDirectory);
+        }
     }
 
     private static string ResolveDefaultDownloadsDirectory(string dataRoot)

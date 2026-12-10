@@ -4743,6 +4743,12 @@ body.big-picture-mode .poster-wall-grid {
   }
 
   /* Dejar aire arriba en vistas secundarias sin Hero para que los flotantes no tapen el título */
+  .alert-banner {
+    margin-top: 56px;
+    position: relative;
+    z-index: 25;
+  }
+
   #accountSection,
   #librarySection,
   #downloadsSection,

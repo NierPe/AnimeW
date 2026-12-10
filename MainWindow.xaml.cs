@@ -512,6 +512,26 @@ public partial class MainWindow : Window
 
             BrowserView.Source = new Uri(_server.BaseUrl);
         }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            var res = MessageBox.Show(
+                "AnimeW necesita Microsoft Edge WebView2 Runtime para mostrar la interfaz en Windows 10.\n\n¿Quieres abrir la página oficial de descarga ahora?",
+                "AnimeW - Falta WebView2 Runtime",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (res == MessageBoxResult.Yes)
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
+            }
+        }
         catch (Exception ex)
         {
             MessageBox.Show(
