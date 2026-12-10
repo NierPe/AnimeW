@@ -2829,7 +2829,12 @@ internal static class Program
         {
             inline_keyboard = new[]
             {
-                new[] { new { text = "🤖 Ir al bot para pedir anime", url = botUrl } }
+                new[] { new { text = "🤖 Ir al bot para pedir anime", url = botUrl } },
+                new[]
+                {
+                    new { text = "📱 App Android", url = "https://github.com/NierPe/AnimeW/releases/download/v2.9.4/AnimeW.v2.9.4.apk" },
+                    new { text = "💻 App PC (Windows)", url = "https://github.com/NierPe/AnimeW/releases/download/v2.9.4/AnimeW-Setup.v2.9.4.exe" }
+                }
             }
         };
 
