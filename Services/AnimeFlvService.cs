@@ -791,8 +791,12 @@ public sealed partial class AnimeFlvService
                 var res = await finished;
                 if (res.Ok && res.Stream is not null)
                 {
-                    // Corte rápido: en cuanto un servidor confirma 1080p o superior, se devuelve de inmediato
-                    if (res.Height >= 1080)
+                    var isHls = res.Stream.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                res.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                                res.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase);
+
+                    // Corte rápido: si ya hay un HLS (.m3u8) en 1080p o superior, se devuelve de inmediato
+                    if (res.Height >= 1080 && isHls)
                     {
                         batchCts.Cancel();
                         return res.Stream;
@@ -807,9 +811,12 @@ public sealed partial class AnimeFlvService
 
             if (successes.Count > 0)
             {
-                // Sin 1080p confirmado en este lote: preferir mayor altura detectada, evitando zilla si hay alternativa
+                // Preferir mayor resolución, luego HLS (.m3u8) sobre MP4 directo, evitando zilla si hay alternativa
                 return successes
                     .OrderByDescending(s => s.Height)
+                    .ThenByDescending(s => s.Stream.StreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                                            s.Stream.StreamUrl.Contains("/m3u8/", StringComparison.OrdinalIgnoreCase) ||
+                                            s.Stream.StreamUrl.Contains(".urlset/", StringComparison.OrdinalIgnoreCase))
                     .ThenBy(s => s.IsZilla ? 1 : 0)
                     .ThenBy(s => s.Index)
                     .First()
