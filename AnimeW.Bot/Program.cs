@@ -1080,6 +1080,40 @@ internal static class Program
             {
                 Console.WriteLine($"[Upload] Error en {job.Item.Title}: {ex}");
                 await SendMessageAsync(job.NotifyChatId, $"Error subiendo *{EscapeMd(job.Item.Title)}*: `{EscapeMd(ex.Message)}`", CancellationToken.None);
+
+                if (job.BatchId is not null &&
+                    ActiveBatches.TryGetValue(job.BatchId, out var failBatch) &&
+                    failBatch.RequesterChatId is { } reqChatId)
+                {
+                    var failedCount = failBatch.IncrementFailed();
+                    if ((failedCount >= 2 || failBatch.TotalJobs == 1) && failBatch.TryMarkAborted())
+                    {
+                        lock (QueueLock)
+                        {
+                            PendingDisplay.RemoveAll(j => j.BatchId == failBatch.BatchId);
+                        }
+                        ActiveBatches.TryRemove(failBatch.BatchId, out _);
+
+                        var reqAnimeName = failBatch.AnimeName ?? job.Item.AnimeTitle ?? job.Item.Title;
+                        var userMsg = $"❌ Los servidores de descarga fallaron para *{EscapeMd(reqAnimeName)}*, así que se canceló la subida automática.\n📩 Se creó automáticamente una solicitud para subirlo de forma manual; te avisaremos por aquí cuando esté listo.";
+                        if (failBatch.UserStatusMsgId > 0)
+                            await EditMessageAsync(reqChatId, failBatch.UserStatusMsgId, userMsg, null, CancellationToken.None);
+                        else
+                            await SendMessageAsync(reqChatId, userMsg, CancellationToken.None);
+
+                        await SendMessageAsync(job.NotifyChatId,
+                            $"⚠️ Subida automática de *{EscapeMd(reqAnimeName)}* cancelada por fallo en los servidores. Se creó un pedido manual.",
+                            CancellationToken.None);
+
+                        await CreateManualAnimeRequestAsync(
+                            reqAnimeName,
+                            reqChatId,
+                            reqChatId,
+                            $"Usuario {reqChatId}",
+                            $"Fallo de servidores en subida automática ({ex.Message})",
+                            CancellationToken.None);
+                    }
+                }
             }
             finally
             {
@@ -3151,30 +3185,41 @@ internal static class Program
         }
 
         // No encontrado en animeav1.com -> notificar admin y publicar solicitud en el tema del grupo
+        await EditMessageAsync(chatId, statusMsgId,
+            $"❌ No se encontró *{EscapeMd(query)}* en el catálogo de AnimeAV1.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
+            null, ct);
+
+        await CreateManualAnimeRequestAsync(query, fromId, chatId, userDisplay, "No encontrado en AnimeAV1", ct);
+    }
+
+    private static async Task CreateManualAnimeRequestAsync(
+        string query,
+        long userId,
+        long userChatId,
+        string userDisplay,
+        string reason,
+        CancellationToken ct)
+    {
         var reqId = Guid.NewGuid().ToString("N")[..8];
         var req = new PendingAnimeRequest
         {
             Id = reqId,
             Query = query,
-            UserId = fromId,
-            UserChatId = chatId,
+            UserId = userId,
+            UserChatId = userChatId,
             UserDisplay = userDisplay,
             CreatedAt = DateTimeOffset.UtcNow
         };
         State.AnimeRequests[reqId] = req;
         await SaveStateAsync();
 
-        await EditMessageAsync(chatId, statusMsgId,
-            $"❌ No se encontró *{EscapeMd(query)}* en el catálogo de AnimeAV1.\n📩 Se envió tu solicitud; te notificaremos por aquí cuando esté subido o si no se encontró.",
-            null, ct);
-
         await NotifyAdminsAsync(
-            $"📩 *Nueva solicitud de anime no encontrado*\n• Pedido: *{EscapeMd(query)}*\n• Usuario: {EscapeMd(userDisplay)} (`{fromId}`)",
+            $"📩 *Nueva solicitud manual*\n• Pedido: *{EscapeMd(query)}*\n• Usuario: {EscapeMd(userDisplay)} (`{userId}`)\n• Motivo: {EscapeMd(reason)}",
             ct);
 
         var topicMsgId = await SendButtonsMessageAsync(
             RequestGroupChatId,
-            $"📩 *Nueva solicitud de anime*\n🎬 *Pedido:* {EscapeMd(query)}\n👤 *Usuario:* {EscapeMd(userDisplay)} (`{fromId}`)\n⏳ *Estado:* Pendiente",
+            $"📩 *Nueva solicitud de anime*\n🎬 *Pedido:* {EscapeMd(query)}\n👤 *Usuario:* {EscapeMd(userDisplay)} (`{userId}`)\n📝 *Motivo:* {EscapeMd(reason)}\n⏳ *Estado:* Pendiente",
             [[
                 new InlineBtn("✅ Confirmar subido", $"reqadm:ok:{reqId}"),
                 new InlineBtn("❌ No se ha encontrado", $"reqadm:nf:{reqId}")
@@ -4550,6 +4595,8 @@ internal static class Program
         private readonly object _sync = new();
         private readonly List<UploadedEpisodeInfo> _uploaded = [];
         private int _completedJobs;
+        private int _failedJobs;
+        private bool _aborted;
         private bool _headerStarted;
 
         public required string BatchId { get; init; }
@@ -4592,6 +4639,25 @@ internal static class Program
             {
                 _completedJobs++;
                 return _completedJobs >= TotalJobs;
+            }
+        }
+
+        public int IncrementFailed()
+        {
+            lock (_sync)
+            {
+                _failedJobs++;
+                return _failedJobs;
+            }
+        }
+
+        public bool TryMarkAborted()
+        {
+            lock (_sync)
+            {
+                if (_aborted) return false;
+                _aborted = true;
+                return true;
             }
         }
 
