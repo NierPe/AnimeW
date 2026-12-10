@@ -40,6 +40,7 @@ internal static class Program
     private static readonly ConcurrentDictionary<string, List<CatalogItem>> SearchCache = new();
     private static readonly ConcurrentDictionary<string, CatalogItem> UserRequestCache = new();
     private static readonly ConcurrentDictionary<long, string> PendingAdminInput = new();
+    private static readonly ConcurrentDictionary<long, string> PendingUserInput = new();
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
     private static readonly SemaphoreSlim EnqueueBatchLock = new(1, 1);
     private static long BatchSeqCounter;
@@ -299,6 +300,24 @@ internal static class Program
 
         if (!IsAdmin(fromId))
         {
+            if (chatType == "private")
+            {
+                if (!text.StartsWith('/') && PendingUserInput.TryRemove(fromId, out var userPending) && userPending == "anime_query")
+                {
+                    var fn = msg.TryGetProperty("from", out var u1) && u1.TryGetProperty("first_name", out var fn1) ? fn1.GetString() ?? "Usuario" : "Usuario";
+                    var un = msg.TryGetProperty("from", out var u2) && u2.TryGetProperty("username", out var un1) ? un1.GetString() : null;
+                    var uDisp = !string.IsNullOrWhiteSpace(un) ? $"{fn} (@{un})" : fn;
+                    await HandleUserAnimeTagAsync(chatId, fromId, uDisp, text, ct);
+                    return;
+                }
+
+                if (cmd is "/start" or "/menu" or "/ayuda" or "/help" || !text.StartsWith('/'))
+                {
+                    PendingUserInput.TryRemove(fromId, out _);
+                    await SendUserMenuAsync(chatId, 0, ct);
+                    return;
+                }
+            }
             Console.WriteLine($"[Auth] Ignorado mensaje de fromId={fromId} chatId={chatId} (ADMIN_IDS={string.Join(",", AdminIds)})");
             return;
         }
@@ -776,11 +795,28 @@ internal static class Program
             return;
         }
 
-        // Botón de usuario normal para iniciar subida de su #anime
-        if (action == "ureq" && key == "start")
+        // Botones de usuario normal para solicitar y empezar subida de anime
+        if (action == "ureq")
         {
-            await HandleUserStartUploadCallbackAsync(chatId, msgId, segs[2], ct);
-            return;
+            if (key == "ask")
+            {
+                PendingUserInput[fromId] = "anime_query";
+                await EditMessageAsync(chatId, msgId,
+                    "📩 *Solicitar anime*\n\n✍️ Escribe el nombre del anime que quieres buscar o solicitar:",
+                    [[new InlineBtn("❌ Cancelar", "ureq:cancel:0")]], ct);
+                return;
+            }
+            if (key == "cancel")
+            {
+                PendingUserInput.TryRemove(fromId, out _);
+                await SendUserMenuAsync(chatId, msgId, ct);
+                return;
+            }
+            if (key == "start")
+            {
+                await HandleUserStartUploadCallbackAsync(chatId, msgId, segs[2], ct);
+                return;
+            }
         }
 
         if (!IsAdmin(fromId)) return;
@@ -2490,6 +2526,19 @@ internal static class Program
         }
     }
 
+    private static async Task SendUserMenuAsync(long chatId, int msgId, CancellationToken ct)
+    {
+        var text = "🎌 *AnimeW Bot*\n\nPulsa el botón de abajo para buscar o solicitar un anime:";
+        var buttons = new List<InlineBtn[]>
+        {
+            new[] { new InlineBtn("📩 Solicitar anime", "ureq:ask:0") }
+        };
+        if (msgId > 0)
+            await EditMessageAsync(chatId, msgId, text, buttons, ct);
+        else
+            await SendButtonsMessageAsync(chatId, text, buttons, ct);
+    }
+
     private static async Task HandleUserAnimeTagAsync(long chatId, long fromId, string userDisplay, string query, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(query))
@@ -2498,16 +2547,68 @@ internal static class Program
             return;
         }
 
-        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en AnimeAV1...", ct);
-        List<CatalogItem> matches = [];
+        var statusMsgId = await SendMessageAsync(chatId, $"🔍 Buscando *{EscapeMd(query)}* en todo el catálogo de AnimeAV1...", ct);
+        var matches = new List<CatalogItem>();
+        var baseUri = new Uri("https://animeav1.com/");
+        var normQuery = NormalizeSearchKey(query);
+        var queryTokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(NormalizeSearchKey)
+            .Where(t => t.Length >= 2)
+            .ToList();
+
+        bool MatchesQuery(CatalogItem item)
+        {
+            var t1 = NormalizeSearchKey(item.AnimeTitle);
+            var t2 = NormalizeSearchKey(item.Title);
+            if (t1.Contains(normQuery, StringComparison.Ordinal) || t2.Contains(normQuery, StringComparison.Ordinal))
+                return true;
+            if (queryTokens.Count > 0 && queryTokens.All(tok => t1.Contains(tok, StringComparison.Ordinal) || t2.Contains(tok, StringComparison.Ordinal)))
+                return true;
+            return false;
+        }
+
+        // 1) Búsqueda directa en /catalogo?search=
         try
         {
-            var res = await Discovery.FetchCatalogAsync("https://animeav1.com/", query, forceLightweight: false, ct: ct);
-            matches = res.Items;
+            var res = await AnimeAv1.FetchCatalogAsync(baseUri, query, ct: ct);
+            matches.AddRange(res.Items.Where(MatchesQuery));
+            if (matches.Count == 0 && res.Items.Count > 0)
+                matches.AddRange(res.Items);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[UserAnimeSearch] Error: {ex.Message}");
+            Console.WriteLine($"[UserAnimeSearch-Direct] {ex.Message}");
+        }
+
+        // 2) Si no hubo coincidencia directa, buscar en el catálogo alfabético por letra inicial y catálogo completo de AnimeAV1
+        if (matches.Count == 0)
+        {
+            try
+            {
+                var firstChar = query.Trim().FirstOrDefault(char.IsLetterOrDigit);
+                if (firstChar != default)
+                {
+                    var letterArg = char.IsDigit(firstChar) ? "#" : char.ToUpperInvariant(firstChar).ToString();
+                    var byLetter = await AnimeAv1.FetchAlphabeticalAsync(baseUri, letterArg, null, ct);
+                    matches.AddRange(byLetter.Where(MatchesQuery));
+                }
+
+                if (matches.Count == 0)
+                {
+                    var allAv1 = await AnimeAv1.FetchAlphabeticalAsync(baseUri, "ALL", null, ct);
+                    matches.AddRange(allAv1.Where(MatchesQuery));
+                }
+
+                if (matches.Count == 0)
+                {
+                    var homeAv1 = await AnimeAv1.FetchCatalogAsync(baseUri, null, ct: ct);
+                    matches.AddRange(homeAv1.Items.Where(MatchesQuery));
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[UserAnimeSearch-Catalog] {ex.Message}");
+            }
         }
 
         var grouped = matches
@@ -2517,11 +2618,9 @@ internal static class Program
 
         if (grouped.Count > 0)
         {
-            // Priorizar coincidencia exacta o más cercana al nombre pedido
-            var qClean = query.Trim().ToLowerInvariant();
             var best = grouped
-                .OrderByDescending(i => string.Equals((i.AnimeTitle ?? i.Title).Trim(), query.Trim(), StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(i => (i.AnimeTitle ?? i.Title).Trim().ToLowerInvariant().StartsWith(qClean, StringComparison.Ordinal))
+                .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normQuery)
+                .ThenByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title).StartsWith(normQuery, StringComparison.Ordinal))
                 .First();
 
             var animeName = best.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(best.Title);
@@ -3174,6 +3273,19 @@ internal static class Program
         var s = System.Text.RegularExpressions.Regex.Replace(raw, "<[^>]+>", " ");
         s = System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ").Trim();
         return s.Length > 700 ? s[..697] + "..." : s;
+    }
+
+    private static string NormalizeSearchKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        Span<char> buf = stackalloc char[raw.Length];
+        var len = 0;
+        foreach (var ch in raw)
+        {
+            if (char.IsLetterOrDigit(ch))
+                buf[len++] = char.ToLowerInvariant(ch);
+        }
+        return new string(buf[..len]);
     }
 
     private static string MakeSlug(string title)
