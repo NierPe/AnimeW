@@ -3098,13 +3098,9 @@ internal static class Program
             .Select(g => g.First())
             .ToList();
 
-        if (grouped.Count > 0)
+        if (grouped.Count == 1)
         {
-            var best = grouped
-                .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normQuery)
-                .ThenByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title).StartsWith(normQuery, StringComparison.Ordinal))
-                .First();
-
+            var best = grouped[0];
             var animeName = best.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(best.Title);
             var reqKey = Guid.NewGuid().ToString("N")[..8];
             UserRequestCache[reqKey] = best;
@@ -3112,6 +3108,32 @@ internal static class Program
             await EditMessageAsync(chatId, statusMsgId,
                 $"✅ *Anime disponible:* {EscapeMd(animeName)}\n📺 Fuente: AnimeAV1",
                 [[new InlineBtn("🚀 Empezar a subir", $"ureq:start:{reqKey}")]],
+                ct);
+            return;
+        }
+
+        if (grouped.Count > 1)
+        {
+            var options = grouped
+                .OrderByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title) == normQuery)
+                .ThenByDescending(i => NormalizeSearchKey(i.AnimeTitle ?? i.Title).StartsWith(normQuery, StringComparison.Ordinal))
+                .ThenBy(i => i.AnimeTitle ?? i.Title, StringComparer.OrdinalIgnoreCase)
+                .Take(10)
+                .ToList();
+
+            var buttons = new List<InlineBtn[]>();
+            foreach (var opt in options)
+            {
+                var optName = (opt.AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(opt.Title)).Trim();
+                var reqKey = Guid.NewGuid().ToString("N")[..8];
+                UserRequestCache[reqKey] = opt;
+                var label = optName.Length > 48 ? optName[..45] + "..." : optName;
+                buttons.Add([new InlineBtn($"🚀 {label}", $"ureq:start:{reqKey}")]);
+            }
+
+            await EditMessageAsync(chatId, statusMsgId,
+                $"✅ *Encontré {options.Count} opciones/temporadas para \"{EscapeMd(query)}\":*\n📺 Fuente: AnimeAV1\n\nElige una por una la temporada que quieres subir:",
+                buttons,
                 ct);
             return;
         }
