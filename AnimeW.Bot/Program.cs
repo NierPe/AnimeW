@@ -980,7 +980,32 @@ internal static class Program
     {
         var targetChat = State.TargetChatId ?? throw new InvalidOperationException("Canal destino no configurado.");
         var item = job.Item;
-        var statusMsgId = await SendMessageAsync(job.NotifyChatId, $"Extrayendo stream 1080p de *{EscapeMd(item.Title)}*...", ct);
+        var batch = job.BatchId is not null && ActiveBatches.TryGetValue(job.BatchId, out var b) ? b : null;
+
+        string FormatStatus(string phaseText, double epPercent)
+        {
+            if (batch is null) return phaseText;
+            var label = batch.Kind == BatchKind.Anime
+                ? (batch.AnimeName ?? item.AnimeTitle ?? item.Title)
+                : $"Estrenos {batch.DateDisplay}";
+            var idx = Math.Min(batch.TotalJobs, batch.GetCompletedCount() + 1);
+            var totalPct = Math.Clamp((batch.GetCompletedCount() + Math.Clamp(epPercent, 0, 100) / 100.0) / Math.Max(1, batch.TotalJobs) * 100.0, 0, 100);
+            return $"📦 *{EscapeMd(label)}* · Cap. {idx}/{batch.TotalJobs}\n`{RenderBar(totalPct)}` {totalPct:F1}%\n{phaseText}";
+        }
+
+        int statusMsgId;
+        var initText = FormatStatus($"🔍 Preparando: {EscapeMd(item.Title)}", 0);
+        if (batch is not null && batch.StatusMessageId > 0)
+        {
+            statusMsgId = batch.StatusMessageId;
+            await EditMessageAsync(job.NotifyChatId, statusMsgId, initText, null, ct);
+        }
+        else
+        {
+            statusMsgId = await SendMessageAsync(job.NotifyChatId, initText, ct);
+            if (batch is not null && statusMsgId > 0)
+                batch.StatusMessageId = statusMsgId;
+        }
 
         var streamUrl = item.DirectStreamUrl;
         string? referer = null;
@@ -1021,7 +1046,9 @@ internal static class Program
                 {
                     await Task.WhenAny(waitTask, Task.Delay(1500, ct));
                     var prog = hls.GetProgress();
-                    var line = $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(prog.Percent)}` {prog.Percent:F1}%\n⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} · {prog.CompletedSegments}/{prog.TotalSegments} segs";
+                    var line = batch is not null
+                        ? FormatStatus($"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} ({prog.CompletedSegments}/{prog.TotalSegments} segs)", prog.Percent)
+                        : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(prog.Percent)}` {prog.Percent:F1}%\n⚡ {FormatSpeed(prog.SpeedBytesPerSecond)} · {prog.CompletedSegments}/{prog.TotalSegments} segs";
                     if (line != lastText)
                     {
                         lastText = line;
@@ -1031,7 +1058,9 @@ internal static class Program
                 await waitTask;
 
                 await EditMessageAsync(job.NotifyChatId, statusMsgId,
-                    $"⚙️ *Remuxeando a MP4:* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
+                    batch is not null
+                        ? FormatStatus($"⚙️ Remuxeando a MP4: {EscapeMd(item.Title)}", 95)
+                        : $"⚙️ *Remuxeando a MP4:* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
                 outPath = await hls.FinalizeDownloadAsync(tmpDir, safeId, ct)
                     ?? throw new InvalidOperationException("No se pudo generar el archivo final HLS.");
             }
@@ -1042,7 +1071,9 @@ internal static class Program
                     var sizeInfo = totalBytes > 0
                         ? $"{doneBytes / 1048576.0:F1} / {totalBytes / 1048576.0:F1} MB"
                         : $"{doneBytes / 1048576.0:F1} MB";
-                    var line = $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(pct)}` {pct:F1}%\n⚡ {FormatSpeed(bps)} · {sizeInfo}";
+                    var line = batch is not null
+                        ? FormatStatus($"⬇️ {EscapeMd(item.Title)} · ⚡ {FormatSpeed(bps)} · {sizeInfo}", pct)
+                        : $"⬇️ *Descargando:* {EscapeMd(item.Title)}\n`{RenderBar(pct)}` {pct:F1}%\n⚡ {FormatSpeed(bps)} · {sizeInfo}";
                     await EditMessageAsync(job.NotifyChatId, statusMsgId, line, null, ct);
                 }, ct);
             }
@@ -1050,7 +1081,9 @@ internal static class Program
             var sizeMb = new FileInfo(outPath).Length / (1024.0 * 1024.0);
             var uploadTarget = State.StorageChatId ?? targetChat;
             await EditMessageAsync(job.NotifyChatId, statusMsgId,
-                $"📤 *Subiendo al almacén ({sizeMb:F1} MB):* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
+                batch is not null
+                    ? FormatStatus($"📤 Subiendo al almacén ({sizeMb:F1} MB): {EscapeMd(item.Title)}", 99)
+                    : $"📤 *Subiendo al almacén ({sizeMb:F1} MB):* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
 
             var caption = $"🎬 *{EscapeMd(item.Title)}*\n📺 1080p FHD · {sizeMb:F1} MB";
 
@@ -1091,7 +1124,15 @@ internal static class Program
             State.UploadedKeys.Add(dedupKey);
             await SaveStateAsync();
 
-            await EditMessageAsync(job.NotifyChatId, statusMsgId, $"✅ Subido: *{EscapeMd(item.Title)}* ({sizeMb:F1} MB)", null, ct);
+            if (batch is null)
+            {
+                await EditMessageAsync(job.NotifyChatId, statusMsgId, $"✅ Subido: *{EscapeMd(item.Title)}* ({sizeMb:F1} MB)", null, ct);
+            }
+            else
+            {
+                await EditMessageAsync(job.NotifyChatId, statusMsgId,
+                    FormatStatus($"✅ Guardado en almacén: {EscapeMd(item.Title)} ({sizeMb:F1} MB)", 100), null, ct);
+            }
         }
         finally
         {
@@ -1721,24 +1762,9 @@ internal static class Program
             var displayCount = Math.Max(stored.Episodes.Count, batch.TotalJobs);
             var caption = BuildPresentationCaption(stored, displayCount);
 
-            // 1. Publicar imagen + ficha primero en el almacén
+            // Publicar imagen + ficha primero en el almacén; al canal público se publica al terminar todos los capítulos
             await SendAnimeCardToChatAsync(batch.StorageChatId, stored, caption, replyMarkup: null, ct);
             stored.StorageCardPosted = true;
-
-            // 2. Publicar también imagen + ficha en el canal público principal
-            if (batch.TargetChatId != batch.StorageChatId)
-            {
-                var deepLink = $"https://t.me/{BotUsername}?start=a_{stored.Slug}";
-                var replyMarkup = new
-                {
-                    inline_keyboard = new[]
-                    {
-                        new[] { new { text = $"📥 Descargar ({displayCount} capítulos)", url = deepLink } }
-                    }
-                };
-                var pubMsgId = await UpsertAnimeCardToChatAsync(batch.TargetChatId, stored, stored.PublicMessageId, caption, replyMarkup, ct);
-                if (pubMsgId > 0) stored.PublicMessageId = pubMsgId;
-            }
 
             await SaveStateAsync();
         }
@@ -2025,8 +2051,11 @@ internal static class Program
                 if (editResp.IsSuccessStatusCode)
                 {
                     await SaveStateAsync();
-                    await SendMessageAsync(batch.NotifyChatId,
-                        $"✅ Publicado *{EscapeMd(cleanTitle)}* ({uploaded.Count} capítulos) en un solo post.", ct);
+                    var doneEditText = $"✅ *{EscapeMd(cleanTitle)}* completado ({uploaded.Count}/{batch.TotalJobs} capítulos) y actualizado en el canal principal.";
+                    if (batch.StatusMessageId > 0)
+                        await EditMessageAsync(batch.NotifyChatId, batch.StatusMessageId, doneEditText, null, ct);
+                    else
+                        await SendMessageAsync(batch.NotifyChatId, doneEditText, ct);
                     return;
                 }
             }
@@ -2066,8 +2095,11 @@ internal static class Program
             }
 
             await SaveStateAsync();
-            await SendMessageAsync(batch.NotifyChatId,
-                $"✅ Publicado *{EscapeMd(cleanTitle)}* ({uploaded.Count} capítulos) en un solo post.", ct);
+            var doneText = $"✅ *{EscapeMd(cleanTitle)}* completado ({uploaded.Count}/{batch.TotalJobs} capítulos) y publicado en el canal principal.";
+            if (batch.StatusMessageId > 0)
+                await EditMessageAsync(batch.NotifyChatId, batch.StatusMessageId, doneText, null, ct);
+            else
+                await SendMessageAsync(batch.NotifyChatId, doneText, ct);
             return;
         }
 
@@ -2168,9 +2200,11 @@ internal static class Program
                     State.DailyBatches.Remove(oldKey);
             }
             await SaveStateAsync();
-
-            await SendMessageAsync(batch.NotifyChatId,
-                $"✅ Post del día publicado (*{dailyEpisodes.Count}* capítulos de *{EscapeMd(dailyBatch.DateDisplay)}*).", ct);
+            var doneDailyText = $"✅ Post del día publicado (*{dailyEpisodes.Count}* capítulos de *{EscapeMd(dailyBatch.DateDisplay)}*).";
+            if (batch.StatusMessageId > 0)
+                await EditMessageAsync(batch.NotifyChatId, batch.StatusMessageId, doneDailyText, null, ct);
+            else
+                await SendMessageAsync(batch.NotifyChatId, doneDailyText, ct);
         }
     }
 
@@ -2995,6 +3029,12 @@ internal static class Program
         public string? AnimeName { get; init; }
         public string? DateDisplay { get; init; }
         public string? DailyKey { get; init; }
+        public int StatusMessageId { get; set; }
+
+        public int GetCompletedCount()
+        {
+            lock (_sync) return _completedJobs;
+        }
 
         public bool TryMarkHeaderStarted()
         {
