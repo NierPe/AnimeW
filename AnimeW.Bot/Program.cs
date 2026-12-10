@@ -824,11 +824,10 @@ internal static class Program
                 .ToList();
 
             var animeName = allSorted[0].AnimeTitle ?? AnimeArtworkService.ExtractCleanAnimeTitle(allSorted[0].Title);
-            var slug = MakeSlug(animeName);
-            var sortedEps = FilterMissingEpisodesForAnime(slug, allSorted);
+            var sortedEps = DeduplicateEpisodesForFullUpload(allSorted);
             if (sortedEps.Count == 0)
             {
-                await SendMessageAsync(chatId, $"✅ Todos los capítulos de *{EscapeMd(animeName)}* ya están guardados en el almacén.", ct);
+                await SendMessageAsync(chatId, $"⏳ *{EscapeMd(animeName)}* ya está en la cola.", ct);
                 return;
             }
 
@@ -1748,12 +1747,12 @@ internal static class Program
             .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var sorted = FilterMissingEpisodesForAnime(slug, allSorted);
+        var sorted = DeduplicateEpisodesForFullUpload(allSorted);
 
         if (sorted.Count == 0)
         {
             await EditMessageAsync(notifyChatId, statusMsgId,
-                $"✅ Todos los capítulos de *{EscapeMd(cleanTitle)}* ya están guardados en el almacén.", null, ct);
+                $"⏳ *{EscapeMd(cleanTitle)}* ya está en la cola.", null, ct);
             return;
         }
 
@@ -1797,6 +1796,28 @@ internal static class Program
         await DeleteMessageSafeAsync(notifyChatId, statusMsgId, ct);
         await UpdateGlobalQueueStatusAsync(notifyChatId,
             $"➕ Añadido: *{EscapeMd(cleanTitle)}* ({sorted.Count} caps) · Animes en cola: *{ActiveBatches.Count}*", ct);
+    }
+
+    private static List<CatalogItem> DeduplicateEpisodesForFullUpload(List<CatalogItem> sorted)
+    {
+        var result = new List<CatalogItem>();
+        var seenNums = new HashSet<int>();
+        foreach (var e in sorted)
+        {
+            var epNum = ExtractEpisodeNumber(e);
+            if (epNum != int.MaxValue && !seenNums.Add(epNum)) continue;
+
+            var k = BuildDedupKey(e);
+            bool alreadyQueued;
+            lock (QueueLock)
+            {
+                alreadyQueued = (ActiveJob is not null && BuildDedupKey(ActiveJob.Item) == k)
+                    || PendingDisplay.Any(j => BuildDedupKey(j.Item) == k);
+            }
+            if (alreadyQueued) continue;
+            result.Add(e);
+        }
+        return result;
     }
 
     private static List<CatalogItem> FilterMissingEpisodesForAnime(string slug, List<CatalogItem> sorted)
