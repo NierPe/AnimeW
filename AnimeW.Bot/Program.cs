@@ -1053,6 +1053,25 @@ internal static class Program
                 $"📤 *Subiendo al almacén ({sizeMb:F1} MB):* {EscapeMd(item.Title)}\n`{RenderBar(100)}` 100%", null, ct);
 
             var caption = $"🎬 *{EscapeMd(item.Title)}*\n📺 1080p FHD · {sizeMb:F1} MB";
+
+            if (job.BatchId is not null && ActiveBatches.TryGetValue(job.BatchId, out var preBatch) && preBatch.Kind == BatchKind.Anime)
+            {
+                if (preBatch.TryMarkHeaderStarted())
+                {
+                    await PublishAnimeHeaderBeforeEpisodesAsync(preBatch, item, ct);
+                }
+            }
+            else if (job.BatchId is null && State.StorageChatId is { } stId && stId != targetChat)
+            {
+                var singleStored = await PrepareStoredAnimeMetadataAsync(item, null, ct);
+                if (!singleStored.StorageCardPosted)
+                {
+                    await SendAnimeCardToChatAsync(stId, singleStored, BuildPresentationCaption(singleStored, Math.Max(1, singleStored.Episodes.Count)), replyMarkup: null, ct);
+                    singleStored.StorageCardPosted = true;
+                    await SaveStateAsync();
+                }
+            }
+
             var uploaded = await UploadVideoToTelegramAsync(uploadTarget, outPath, item.Title, caption, ct);
 
             if (job.BatchId is not null && ActiveBatches.TryGetValue(job.BatchId, out var activeBatch))
@@ -1694,6 +1713,186 @@ internal static class Program
             $"Al terminar se publicará su post único con imagen, sinopsis y botón de descarga.", null, ct);
     }
 
+    private static async Task PublishAnimeHeaderBeforeEpisodesAsync(ActiveBatch batch, CatalogItem sample, CancellationToken ct)
+    {
+        try
+        {
+            var stored = await PrepareStoredAnimeMetadataAsync(sample, batch.AnimeName, ct);
+            var displayCount = Math.Max(stored.Episodes.Count, batch.TotalJobs);
+            var caption = BuildPresentationCaption(stored, displayCount);
+
+            // 1. Publicar imagen + ficha primero en el almacén
+            await SendAnimeCardToChatAsync(batch.StorageChatId, stored, caption, replyMarkup: null, ct);
+            stored.StorageCardPosted = true;
+
+            // 2. Publicar también imagen + ficha en el canal público principal
+            if (batch.TargetChatId != batch.StorageChatId)
+            {
+                var deepLink = $"https://t.me/{BotUsername}?start=a_{stored.Slug}";
+                var replyMarkup = new
+                {
+                    inline_keyboard = new[]
+                    {
+                        new[] { new { text = $"📥 Descargar ({displayCount} capítulos)", url = deepLink } }
+                    }
+                };
+                var pubMsgId = await UpsertAnimeCardToChatAsync(batch.TargetChatId, stored, stored.PublicMessageId, caption, replyMarkup, ct);
+                if (pubMsgId > 0) stored.PublicMessageId = pubMsgId;
+            }
+
+            await SaveStateAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Header] Error publicando ficha previa: {ex.Message}");
+        }
+    }
+
+    private static async Task<StoredAnime> PrepareStoredAnimeMetadataAsync(CatalogItem item, string? overrideTitle, CancellationToken ct)
+    {
+        await Artwork.EnrichCatalogItemsAsync([item], ct, onlyMissingCovers: false);
+        var cleanTitle = !string.IsNullOrWhiteSpace(overrideTitle)
+            ? overrideTitle
+            : (!string.IsNullOrWhiteSpace(item.AnimeTitle)
+                ? item.AnimeTitle
+                : AnimeArtworkService.ExtractCleanAnimeTitle(item.Title));
+
+        var cover = item.CoverImageUrl ?? item.BannerImageUrl;
+        var synopsis = item.Synopsis;
+        var genres = item.Genres;
+        var year = item.Year;
+        var score = item.AverageScore;
+
+        if (string.IsNullOrWhiteSpace(cover) || string.IsNullOrWhiteSpace(synopsis))
+        {
+            var hits = await Artwork.SuggestAnimeAsync(cleanTitle, ct);
+            var hit = hits.FirstOrDefault();
+            if (hit is not null)
+            {
+                cover ??= hit.CoverUrl ?? hit.BannerUrl;
+                if (string.IsNullOrWhiteSpace(synopsis)) synopsis = hit.Synopsis;
+                if (genres.Count == 0) genres = hit.Genres;
+                year ??= hit.Year;
+                score ??= hit.AverageScore;
+            }
+        }
+
+        var extraMeta = await FetchAniListExtraMetaAsync(cleanTitle, ct);
+        if (extraMeta is not null)
+        {
+            cover ??= extraMeta.CoverUrl;
+            if (string.IsNullOrWhiteSpace(synopsis)) synopsis = extraMeta.Synopsis;
+            if (genres.Count == 0 && extraMeta.Genres.Count > 0) genres = extraMeta.Genres;
+            year ??= extraMeta.Year;
+        }
+
+        if (cover is not null && cover.StartsWith("/api/proxy-image?url=", StringComparison.OrdinalIgnoreCase))
+        {
+            cover = Uri.UnescapeDataString(cover["/api/proxy-image?url=".Length..]);
+        }
+
+        var slug = MakeSlug(cleanTitle);
+        if (!State.StoredAnimes.TryGetValue(slug, out var stored))
+        {
+            stored = new StoredAnime
+            {
+                Slug = slug,
+                Title = cleanTitle,
+                CoverUrl = cover,
+                Year = year,
+                Score = score,
+                Genres = genres.Take(4).Select(TranslateGenre).ToList(),
+                Synopsis = CleanSynopsis(synopsis),
+                MediaType = extraMeta?.MediaType,
+                SourceMaterial = extraMeta?.SourceMaterial,
+                Studio = extraMeta?.Studio,
+                AiringStatus = extraMeta?.AiringStatus,
+                TotalEpisodes = extraMeta?.TotalEpisodes
+            };
+            State.StoredAnimes[slug] = stored;
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(cover)) stored.CoverUrl ??= cover;
+            if (string.IsNullOrWhiteSpace(stored.Synopsis) && !string.IsNullOrWhiteSpace(synopsis))
+                stored.Synopsis = CleanSynopsis(synopsis);
+            if (stored.Genres.Count == 0 && genres.Count > 0)
+                stored.Genres = genres.Take(4).Select(TranslateGenre).ToList();
+            stored.Year ??= year;
+            stored.MediaType ??= extraMeta?.MediaType;
+            stored.SourceMaterial ??= extraMeta?.SourceMaterial;
+            stored.Studio ??= extraMeta?.Studio;
+            stored.AiringStatus ??= extraMeta?.AiringStatus;
+            stored.TotalEpisodes ??= extraMeta?.TotalEpisodes;
+        }
+
+        return stored;
+    }
+
+    private static async Task<int> UpsertAnimeCardToChatAsync(long chatId, StoredAnime stored, int existingMessageId, string caption, object? replyMarkup, CancellationToken ct)
+    {
+        if (existingMessageId > 0)
+        {
+            var editEndpoint = !string.IsNullOrWhiteSpace(stored.CoverUrl) ? "editMessageCaption" : "editMessageText";
+            object editPayload = !string.IsNullOrWhiteSpace(stored.CoverUrl)
+                ? (replyMarkup is not null
+                    ? new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                    : new { chat_id = chatId, message_id = existingMessageId, caption, parse_mode = "Markdown" })
+                : (replyMarkup is not null
+                    ? new { chat_id = chatId, message_id = existingMessageId, text = caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                    : new { chat_id = chatId, message_id = existingMessageId, text = caption, parse_mode = "Markdown" });
+
+            using var editResp = await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/{editEndpoint}",
+                new StringContent(JsonSerializer.Serialize(editPayload), Encoding.UTF8, "application/json"),
+                ct);
+            if (editResp.IsSuccessStatusCode)
+                return existingMessageId;
+        }
+
+        return await SendAnimeCardToChatAsync(chatId, stored, caption, replyMarkup, ct);
+    }
+
+    private static async Task<int> SendAnimeCardToChatAsync(long chatId, StoredAnime stored, string caption, object? replyMarkup, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(stored.CoverUrl) && Uri.TryCreate(stored.CoverUrl, UriKind.Absolute, out _))
+        {
+            object photoPayload = replyMarkup is not null
+                ? new { chat_id = chatId, photo = stored.CoverUrl, caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+                : new { chat_id = chatId, photo = stored.CoverUrl, caption, parse_mode = "Markdown" };
+
+            using var resp = await BotHttp.PostAsync(
+                $"{BotApiBase}/bot{BotToken}/sendPhoto",
+                new StringContent(JsonSerializer.Serialize(photoPayload), Encoding.UTF8, "application/json"),
+                ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("result", out var r) && r.TryGetProperty("message_id", out var m))
+                    return m.GetInt32();
+                return 0;
+            }
+        }
+
+        object txtPayload = replyMarkup is not null
+            ? new { chat_id = chatId, text = caption, parse_mode = "Markdown", reply_markup = replyMarkup }
+            : new { chat_id = chatId, text = caption, parse_mode = "Markdown" };
+
+        using var txtResp = await BotHttp.PostAsync(
+            $"{BotApiBase}/bot{BotToken}/sendMessage",
+            new StringContent(JsonSerializer.Serialize(txtPayload), Encoding.UTF8, "application/json"),
+            ct);
+        var txtBody = await txtResp.Content.ReadAsStringAsync(ct);
+        if (txtResp.IsSuccessStatusCode)
+        {
+            using var doc = JsonDocument.Parse(txtBody);
+            if (doc.RootElement.TryGetProperty("result", out var r) && r.TryGetProperty("message_id", out var m))
+                return m.GetInt32();
+        }
+        return 0;
+    }
+
     private static async Task FinalizeBatchAsync(ActiveBatch batch, CancellationToken ct)
     {
         var uploaded = batch.GetUploadedSnapshot();
@@ -2199,14 +2398,15 @@ internal static class Program
         }
     }
 
-    private static string BuildPresentationCaption(StoredAnime anime)
+    private static string BuildPresentationCaption(StoredAnime anime, int? overrideEpisodeCount = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"🉑 *Título:* {EscapeMd(anime.Title)}");
         sb.AppendLine($"✔️ *Tipo:* {EscapeMd(anime.MediaType ?? "Serie")}");
-        var epCountText = anime.TotalEpisodes is > 0 && anime.TotalEpisodes > anime.Episodes.Count
-            ? $"{anime.Episodes.Count}/{anime.TotalEpisodes}"
-            : $"{anime.Episodes.Count}";
+        var currentEps = overrideEpisodeCount ?? anime.Episodes.Count;
+        var epCountText = anime.TotalEpisodes is > 0 && anime.TotalEpisodes > currentEps
+            ? $"{currentEps}/{anime.TotalEpisodes}"
+            : $"{currentEps}";
         sb.AppendLine($"👁️ *Episodios:* {epCountText}");
         if (anime.Year is > 0)
             sb.AppendLine($"✔️ *Estreno:* {anime.Year}");
@@ -2784,6 +2984,7 @@ internal static class Program
         private readonly object _sync = new();
         private readonly List<UploadedEpisodeInfo> _uploaded = [];
         private int _completedJobs;
+        private bool _headerStarted;
 
         public required string BatchId { get; init; }
         public required BatchKind Kind { get; init; }
@@ -2794,6 +2995,16 @@ internal static class Program
         public string? AnimeName { get; init; }
         public string? DateDisplay { get; init; }
         public string? DailyKey { get; init; }
+
+        public bool TryMarkHeaderStarted()
+        {
+            lock (_sync)
+            {
+                if (_headerStarted) return false;
+                _headerStarted = true;
+                return true;
+            }
+        }
 
         public void AddUploaded(UploadedEpisodeInfo info)
         {
@@ -2852,6 +3063,7 @@ internal static class Program
         public string? Studio { get; set; }
         public string? AiringStatus { get; set; }
         public int? TotalEpisodes { get; set; }
+        public bool StorageCardPosted { get; set; }
         public int PublicMessageId { get; set; }
         public List<StoredEpisode> Episodes { get; set; } = [];
     }
