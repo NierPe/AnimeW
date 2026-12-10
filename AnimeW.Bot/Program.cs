@@ -40,6 +40,7 @@ internal static class Program
     private static readonly ConcurrentDictionary<string, List<CatalogItem>> SearchCache = new();
     private static readonly ConcurrentDictionary<string, CatalogItem> UserRequestCache = new();
     private static readonly ConcurrentDictionary<string, string> StoragePubCache = new();
+    private static readonly ConcurrentDictionary<string, long> KnownUsernames = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<long, string> PendingAdminInput = new();
     private static readonly ConcurrentDictionary<long, string> PendingUserInput = new();
     private static readonly ConcurrentDictionary<string, ActiveBatch> ActiveBatches = new();
@@ -284,6 +285,11 @@ internal static class Program
         var chatType = chatEl.TryGetProperty("type", out var tyEl) ? tyEl.GetString() ?? "private" : "private";
         var fromId = msg.TryGetProperty("from", out var frEl) && frEl.TryGetProperty("id", out var fidEl) ? fidEl.GetInt64() : chatId;
 
+        if (msg.TryGetProperty("from", out var trackFromEl))
+            TrackTelegramUser(trackFromEl);
+        if (msg.TryGetProperty("reply_to_message", out var trackReplyEl) && trackReplyEl.TryGetProperty("from", out var trackReplyFromEl))
+            TrackTelegramUser(trackReplyFromEl);
+
         if (chatType is "group" or "supergroup")
         {
             if (State.TargetChatId is null)
@@ -319,6 +325,13 @@ internal static class Program
         var parts = text.Split(' ', 2, StringSplitOptions.TrimEntries);
         var cmd = parts[0].Split('@')[0].ToLowerInvariant();
         var arg = parts.Length > 1 ? parts[1].Trim() : string.Empty;
+
+        if (chatType is "group" or "supergroup" && IsAdmin(fromId) &&
+            cmd is "/ban" or "/unban" or "/mute" or "/tmute" or "/unmute")
+        {
+            await HandleGroupModerationCommandAsync(chatId, msg, cmd, arg, ct);
+            return;
+        }
 
         // Cualquier usuario puede abrir /start a_<slug> o /start d_<batchKey> desde el canal público
         if (cmd == "/start" && arg.StartsWith("a_", StringComparison.Ordinal))
@@ -2936,11 +2949,259 @@ internal static class Program
         }
     }
 
+    private static void TrackTelegramUser(JsonElement userEl)
+    {
+        if (!userEl.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.Number)
+            return;
+        var uid = idEl.GetInt64();
+        if (uid <= 0) return;
+        if (userEl.TryGetProperty("username", out var unEl))
+        {
+            var uname = unEl.GetString()?.Trim().TrimStart('@');
+            if (!string.IsNullOrWhiteSpace(uname))
+            {
+                KnownUsernames[uname] = uid;
+                State.KnownUsers[uname] = uid;
+            }
+        }
+    }
+
+    private static async Task HandleGroupModerationCommandAsync(long chatId, JsonElement msg, string cmd, string arg, CancellationToken ct)
+    {
+        int? threadId = msg.TryGetProperty("message_thread_id", out var mtEl) && mtEl.ValueKind == JsonValueKind.Number
+            ? mtEl.GetInt32()
+            : null;
+        var msgId = msg.TryGetProperty("message_id", out var midEl) ? midEl.GetInt32() : 0;
+
+        async Task ReplyAsync(string txt)
+        {
+            object payload = threadId.HasValue
+                ? new { chat_id = chatId, message_thread_id = threadId.Value, reply_to_message_id = msgId, text = txt, parse_mode = "Markdown" }
+                : new { chat_id = chatId, reply_to_message_id = msgId, text = txt, parse_mode = "Markdown" };
+            await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/sendMessage",
+                new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), ct);
+        }
+
+        // Parsear tiempo si es /tmute (ej. 30m, 2h, 7d) y usuario objetivo (reply, text_mention, @username o ID)
+        TimeSpan? muteDuration = null;
+        string? durationLabel = null;
+        var tokens = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var remainingTokens = new List<string>();
+
+        foreach (var tok in tokens)
+        {
+            if (cmd == "/tmute" && muteDuration is null)
+            {
+                var dm = System.Text.RegularExpressions.Regex.Match(tok, @"^(\d+)\s*([mhdMHD])$");
+                if (dm.Success && int.TryParse(dm.Groups[1].Value, out var val) && val > 0)
+                {
+                    var unit = char.ToLowerInvariant(dm.Groups[2].Value[0]);
+                    muteDuration = unit switch
+                    {
+                        'm' => TimeSpan.FromMinutes(val),
+                        'h' => TimeSpan.FromHours(val),
+                        'd' => TimeSpan.FromDays(val),
+                        _ => null
+                    };
+                    durationLabel = unit switch
+                    {
+                        'm' => $"{val} min",
+                        'h' => $"{val} h",
+                        'd' => $"{val} día(s)",
+                        _ => tok
+                    };
+                    continue;
+                }
+            }
+            remainingTokens.Add(tok);
+        }
+
+        if (cmd == "/tmute" && muteDuration is null)
+        {
+            await ReplyAsync("❌ Indica el tiempo para `/tmute`. Ejemplo:\n• `/tmute 30m` (respondiendo al mensaje)\n• `/tmute 2h @usuario`\n• `/tmute 7d @usuario`\nUnidades: `m` = minutos, `h` = horas, `d` = días.");
+            return;
+        }
+
+        long targetUserId = 0;
+        string targetDisplay = string.Empty;
+
+        // 1) Respondiendo a un mensaje
+        if (msg.TryGetProperty("reply_to_message", out var replyEl) &&
+            replyEl.TryGetProperty("from", out var rFromEl) &&
+            rFromEl.TryGetProperty("id", out var rIdEl))
+        {
+            targetUserId = rIdEl.GetInt64();
+            var fn = rFromEl.TryGetProperty("first_name", out var fnEl) ? fnEl.GetString() ?? "Usuario" : "Usuario";
+            var un = rFromEl.TryGetProperty("username", out var unEl) ? unEl.GetString() : null;
+            targetDisplay = !string.IsNullOrWhiteSpace(un) ? $"{fn} (@{un})" : $"{fn} (`{targetUserId}`)";
+        }
+        // 2) Entity text_mention (usuarios sin @username)
+        else if (msg.TryGetProperty("entities", out var entsEl) && entsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var ent in entsEl.EnumerateArray())
+            {
+                if (ent.TryGetProperty("type", out var et) && et.GetString() == "text_mention" &&
+                    ent.TryGetProperty("user", out var uEl) && uEl.TryGetProperty("id", out var uIdEl))
+                {
+                    targetUserId = uIdEl.GetInt64();
+                    var fn = uEl.TryGetProperty("first_name", out var fnEl) ? fnEl.GetString() ?? "Usuario" : "Usuario";
+                    targetDisplay = $"{fn} (`{targetUserId}`)";
+                    break;
+                }
+            }
+        }
+
+        // 3) @username o ID numérico en los argumentos
+        if (targetUserId == 0 && remainingTokens.Count > 0)
+        {
+            var userTok = remainingTokens.FirstOrDefault(t => t.StartsWith('@') || long.TryParse(t, out _));
+            if (!string.IsNullOrWhiteSpace(userTok))
+            {
+                if (long.TryParse(userTok, out var numericId) && numericId > 0)
+                {
+                    targetUserId = numericId;
+                    targetDisplay = $"`{numericId}`";
+                }
+                else
+                {
+                    var cleanUname = userTok.TrimStart('@');
+                    if (KnownUsernames.TryGetValue(cleanUname, out var cachedId) ||
+                        State.KnownUsers.TryGetValue(cleanUname, out cachedId))
+                    {
+                        targetUserId = cachedId;
+                        targetDisplay = $"@{cleanUname}";
+                    }
+                    else
+                    {
+                        await ReplyAsync($"❌ No tengo registrado el ID de `@{EscapeMd(cleanUname)}` todavía. Responde directamente a un mensaje suyo para aplicar `{cmd}`.");
+                        return;
+                    }
+                }
+            }
+        }
+
+        if (targetUserId <= 0)
+        {
+            await ReplyAsync($"ℹ️ Uso de `{cmd}`:\n• Responde a un mensaje del usuario con `{cmd}{(cmd == "/tmute" ? " 30m" : "")}`\n• O menciona su usuario: `{cmd}{(cmd == "/tmute" ? " 30m" : "")} @usuario`");
+            return;
+        }
+
+        if (IsAdmin(targetUserId))
+        {
+            await ReplyAsync("⚠️ No se puede sancionar a un administrador del bot.");
+            return;
+        }
+
+        try
+        {
+            if (cmd == "/ban")
+            {
+                var payload = new { chat_id = chatId, user_id = targetUserId };
+                using var resp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/banChatMember",
+                    new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await resp.Content.ReadAsStringAsync(ct);
+                    await ReplyAsync($"❌ No se pudo banear (verifica que el bot sea admin con permiso de banear):\n`{EscapeMd(err)}`");
+                    return;
+                }
+                await ReplyAsync($"🔨 *Usuario baneado:* {EscapeMd(targetDisplay)}");
+            }
+            else if (cmd == "/unban")
+            {
+                var payload = new { chat_id = chatId, user_id = targetUserId, only_if_banned = true };
+                using var resp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/unbanChatMember",
+                    new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await resp.Content.ReadAsStringAsync(ct);
+                    await ReplyAsync($"❌ No se pudo desbanear:\n`{EscapeMd(err)}`");
+                    return;
+                }
+                await ReplyAsync($"✅ *Usuario desbaneado:* {EscapeMd(targetDisplay)}");
+            }
+            else if (cmd is "/mute" or "/tmute")
+            {
+                var untilUnix = 0L;
+                if (muteDuration is { } dur)
+                {
+                    var effective = dur < TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : dur;
+                    untilUnix = DateTimeOffset.UtcNow.Add(effective).ToUnixTimeSeconds();
+                }
+
+                var payload = new
+                {
+                    chat_id = chatId,
+                    user_id = targetUserId,
+                    until_date = untilUnix,
+                    permissions = new
+                    {
+                        can_send_messages = false,
+                        can_send_audios = false,
+                        can_send_documents = false,
+                        can_send_photos = false,
+                        can_send_videos = false,
+                        can_send_video_notes = false,
+                        can_send_voice_notes = false,
+                        can_send_polls = false,
+                        can_send_other_messages = false,
+                        can_add_web_page_previews = false
+                    }
+                };
+                using var resp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/restrictChatMember",
+                    new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await resp.Content.ReadAsStringAsync(ct);
+                    await ReplyAsync($"❌ No se pudo mutear (verifica que el bot sea admin con permiso de restringir usuarios):\n`{EscapeMd(err)}`");
+                    return;
+                }
+                var labelTxt = durationLabel is not null ? $" durante *{EscapeMd(durationLabel)}*" : " de forma *permanente*";
+                await ReplyAsync($"🔇 *Usuario muteado*{labelTxt}: {EscapeMd(targetDisplay)}");
+            }
+            else if (cmd == "/unmute")
+            {
+                var payload = new
+                {
+                    chat_id = chatId,
+                    user_id = targetUserId,
+                    permissions = new
+                    {
+                        can_send_messages = true,
+                        can_send_audios = true,
+                        can_send_documents = true,
+                        can_send_photos = true,
+                        can_send_videos = true,
+                        can_send_video_notes = true,
+                        can_send_voice_notes = true,
+                        can_send_polls = true,
+                        can_send_other_messages = true,
+                        can_add_web_page_previews = true
+                    }
+                };
+                using var resp = await BotHttp.PostAsync($"{BotApiBase}/bot{BotToken}/restrictChatMember",
+                    new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"), ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var err = await resp.Content.ReadAsStringAsync(ct);
+                    await ReplyAsync($"❌ No se pudo desmutear:\n`{EscapeMd(err)}`");
+                    return;
+                }
+                await ReplyAsync($"🔊 *Usuario desmuteado:* {EscapeMd(targetDisplay)}");
+            }
+        }
+        catch (Exception ex)
+        {
+            await ReplyAsync($"❌ Error aplicando moderación: `{EscapeMd(ex.Message)}`");
+        }
+    }
+
     private static async Task SendAnimeWchatWelcomeAsync(long chatId, JsonElement newMembers, int? messageThreadId, CancellationToken ct)
     {
         var names = new List<string>();
         foreach (var member in newMembers.EnumerateArray())
         {
+            TrackTelegramUser(member);
             if (member.TryGetProperty("is_bot", out var botEl) && botEl.ValueKind == JsonValueKind.True)
                 continue;
 
@@ -5053,6 +5314,7 @@ internal static class Program
         public Dictionary<string, StoredAnime> StoredAnimes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, DailyBatch> DailyBatches { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, PendingAnimeRequest> AnimeRequests { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, long> KnownUsers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public string? ActiveManualStorageSlug { get; set; }
         public long? WelcomeGroupChatId { get; set; }
         public DateTimeOffset? LastGroupPromoAt { get; set; }
