@@ -271,6 +271,18 @@ internal static class Program
                 await SaveStateAsync();
                 await SendMessageAsync(chatId, $"Grupo configurado como destino (`{chatId}`).", ct);
             }
+
+            if (msg.TryGetProperty("new_chat_members", out var newMembers) && newMembers.ValueKind == JsonValueKind.Array)
+            {
+                var chatUsername = chatEl.TryGetProperty("username", out var cuEl) ? cuEl.GetString() : null;
+                if (string.Equals(chatUsername, "AnimeWchat", StringComparison.OrdinalIgnoreCase))
+                {
+                    int? threadId = msg.TryGetProperty("message_thread_id", out var mtEl) && mtEl.ValueKind == JsonValueKind.Number
+                        ? mtEl.GetInt32()
+                        : null;
+                    await SendAnimeWchatWelcomeAsync(chatId, newMembers, threadId, ct);
+                }
+            }
         }
 
         var text = msg.TryGetProperty("text", out var txtEl) ? txtEl.GetString()?.Trim() ?? "" : "";
@@ -2773,6 +2785,66 @@ internal static class Program
                 ? $"⏳ *{EscapeMd(name)}* está siguiente en turno. Iniciando en breve..."
                 : $"⏳ Tu anime *{EscapeMd(name)}* está en cola de subida.\n📍 Posición en la cola: *#{pos}*";
             await EditMessageAsync(reqChat, b.UserStatusMsgId, txt, null, ct);
+        }
+    }
+
+    private static async Task SendAnimeWchatWelcomeAsync(long chatId, JsonElement newMembers, int? messageThreadId, CancellationToken ct)
+    {
+        var names = new List<string>();
+        foreach (var member in newMembers.EnumerateArray())
+        {
+            if (member.TryGetProperty("is_bot", out var botEl) && botEl.ValueKind == JsonValueKind.True)
+                continue;
+
+            var firstName = member.TryGetProperty("first_name", out var fnEl) ? fnEl.GetString() : null;
+            var username = member.TryGetProperty("username", out var unEl) ? unEl.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(firstName))
+                names.Add(!string.IsNullOrWhiteSpace(username) ? $"{firstName} (@{username})" : firstName);
+            else if (!string.IsNullOrWhiteSpace(username))
+                names.Add($"@{username}");
+            else
+                names.Add("Nakama");
+        }
+
+        if (names.Count == 0) return;
+
+        var who = string.Join(", ", names.Select(EscapeMd));
+        var botHandle = string.IsNullOrWhiteSpace(BotUsername) ? "el bot" : $"@{EscapeMd(BotUsername)}";
+        var botUrl = string.IsNullOrWhiteSpace(BotUsername) ? "https://t.me/AnimeW93" : $"https://t.me/{BotUsername}?start=menu";
+
+        var text =
+            $"👋 ¡Bienvenido/a a *AnimeW*, {who}!\n\n" +
+            $"Aquí puedes pedir cualquier anime que quieras ver usando nuestro bot ({botHandle}) de forma súper fácil:\n\n" +
+            $"1️⃣ *Desde el chat privado del bot:*\n" +
+            $"• Toca el botón de abajo para abrir el bot.\n" +
+            $"• Pulsa *📩 Solicitar anime* y escribe el nombre del anime.\n\n" +
+            $"2️⃣ *Escribiendo directamente:*\n" +
+            $"• Envía `#anime` seguido del nombre (ejemplo: `#anime Solo Leveling`).\n\n" +
+            $"✨ *¿Qué pasa después?*\n" +
+            $"• Si el anime está disponible, te saldrá el botón *🚀 Empezar a subir* y podrás ver el progreso en tiempo real (o tu turno si hay otros animes en cola).\n" +
+            $"• Cuando termine, se publicará en el canal y el bot te avisará.\n" +
+            $"• Si no aparece en el catálogo, tu pedido se enviará automáticamente al equipo para buscarlo y avisarte cuando esté listo.";
+
+        var replyMarkup = new
+        {
+            inline_keyboard = new[]
+            {
+                new[] { new { text = "🤖 Ir al bot para pedir anime", url = botUrl } }
+            }
+        };
+
+        object payload = messageThreadId.HasValue
+            ? new { chat_id = chatId, message_thread_id = messageThreadId.Value, text, parse_mode = "Markdown", reply_markup = replyMarkup }
+            : new { chat_id = chatId, text, parse_mode = "Markdown", reply_markup = replyMarkup };
+
+        using var resp = await BotHttp.PostAsync(
+            $"{BotApiBase}/bot{BotToken}/sendMessage",
+            new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            ct);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var err = await resp.Content.ReadAsStringAsync(ct);
+            Console.WriteLine($"[Welcome] Error {(int)resp.StatusCode}: {err}");
         }
     }
 
