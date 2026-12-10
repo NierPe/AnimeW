@@ -1740,24 +1740,32 @@ internal static class Program
 
     private static async Task ShowStorageAnimesPageAsync(long chatId, int msgId, int page, CancellationToken ct)
     {
-        if (State.TargetChatId is { } targetChat)
+        if (page == 0 && State.TargetChatId is { } targetChat)
         {
             var toVerify = State.StoredAnimes.Values
                 .Where(a => (a.Episodes.Count > 0 || !string.IsNullOrWhiteSpace(a.CoverFileId)) && a.PublicMessageId > 0)
                 .OrderByDescending(a => a.UpdatedAt)
-                .Take(20)
+                .Take(5)
                 .ToList();
 
-            var changed = false;
-            foreach (var item in toVerify)
+            if (toVerify.Count > 0)
             {
-                if (!await VerifyPublicMessageExistsAsync(targetChat, item, ct))
+                using var vCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                vCts.CancelAfter(TimeSpan.FromSeconds(3));
+                var results = await Task.WhenAll(toVerify.Select(async item =>
+                    (item, exists: await VerifyPublicMessageExistsAsync(targetChat, item, vCts.Token))));
+
+                var changed = false;
+                foreach (var (item, exists) in results)
                 {
-                    item.PublicMessageId = 0;
-                    changed = true;
+                    if (!exists)
+                    {
+                        item.PublicMessageId = 0;
+                        changed = true;
+                    }
                 }
+                if (changed) await SaveStateAsync();
             }
-            if (changed) await SaveStateAsync();
         }
 
         var list = State.StoredAnimes.Values
